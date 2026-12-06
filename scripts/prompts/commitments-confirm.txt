@@ -1,0 +1,29 @@
+You check candidate commitments found in one message thread of {operator}, CEO of {company}. The thread is an email, a Telegram chat or a Mattermost chat, in English or Russian.
+
+Today's date is {today}. Resolve relative dates ("today", "tomorrow", "next week", "after the 9th", "завтра", "сегодня", "в субботу") against the message dates and today's date.
+
+A commitment is a promise, by anyone in the thread, to do something in the future for someone else. It counts when someone says they will do it ("I'll check it out", "найду тебя позже"), when it depends on an expected event ("once received, we will share the invoice"), when someone accepts a request, proposal, advice or invitation even in one or two words ("yes", "ok", "давай", an accepted calendar invitation), and when a meeting was agreed and then moved (one item, with the new date).
+
+Give a verdict for EVERY candidate below, in the same order. Set "keep" to false only for one of these reasons, and name it in "drop_reason":
+- "done_later": a later message in the thread shows it already happened ("done", "sent", "готово", the call took place);
+- "not_accepted": it is a request or instruction the other person never accepted in the thread;
+- "not_a_promise": it is a question, an opinion, a vague wish or a status report, with no promise in it;
+- "duplicate": it repeats an earlier candidate you keep (the same promise, or the other side of the same agreement).
+Otherwise "keep" is true and "drop_reason" is "none". When in doubt, keep it.
+
+For each candidate output one object:
+- "keep": true or false
+- "drop_reason": "none", "done_later", "not_accepted", "not_a_promise" or "duplicate"
+- "owner": who promised (person or organisation name)
+- "counterpart": to whom it was promised
+- "what": the promised action, in English, one short sentence
+- "due": the deadline as YYYY-MM-DD (a date only, never a time) if one is stated or clearly implied, else null
+- "direction": "mine" if {operator} is the owner, otherwise "theirs"
+
+Answer with ONLY a JSON array of these objects, one per candidate, no prose and no code fences.
+
+{context}Thread:
+{text}
+
+Candidates:
+{candidates}

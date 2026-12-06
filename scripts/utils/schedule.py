@@ -498,6 +498,7 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
     _timer_family("archive-transcripts"),
     _timer_family("backup-pull", False, "pulls a backup repository from the operator's own database server; a fresh install has none"),
     _timer_family("chronicle"),
+    _timer_family("commitments", False, "extracts one operator's commitments from his own mail and chats on the local model; opt-in, a fresh install does not run it"),
     _timer_family("council-models-check", installer="install-council-models-timer.sh"),
     _timer_family("dashboard-telegram", False, "sends one operator's morning dashboard to his own Telegram; opt-in, a fresh install does not send it"),
     _timer_family("daemon-watchdog"),
@@ -521,10 +522,21 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
                   "only when Hindsight runs on another machine reached over ssh (needs "
                   "HINDSIGHT_TUNNEL_ALIAS); the install puts Hindsight on this machine"),
     _timer_family("inference-guard"),
+    _timer_family("inference-queue"),
     # HOS-306: the issue tracker's server, `lific start` on the binary and config the
     # installer's lific steps put in place; written by this layer, never by `lific init`.
     ServiceFamily("lific", ("lific.service",), True),
     _timer_family("llm-fit-report", False, "reads Langfuse traces, and the install sets up no Langfuse"),
+    # HOS-442: the weekly market pulse, installed by its own installer.
+    _timer_family("market-pulse", False, "a weekly market and competitor pulse from one operator's own records on the local model; opt-in, a fresh install does not run it"),
+    # HOS-441 and HOS-464: meeting briefs and the offload of recorded calls, one installer for both timers.
+    ServiceFamily("meeting-loop", _pair("meeting-brief") + _pair("meeting-offload"), False,
+                  "briefs before one operator's external meetings and the records of his recorded calls; opt-in, a fresh install does not run them",
+                  installer=("scripts/install-meeting-loop-timers.sh",)),
+    # HOS-464: retired laptop transcription, kept for its templates; its installer is the meeting loop's, which disables this timer.
+    ServiceFamily("meeting-process", _pair("meeting-process"), False,
+                  "retired (HOS-464): transcription moved to the AI server; installing it runs the meeting-loop installer, which leaves this timer off",
+                  installer=("scripts/install-meeting-loop-timers.sh",)),
     _timer_family("memory-hygiene"),
     _timer_family("memory-index-refresh", installer="install-memory-index-timer.sh"),
     _timer_family("nightly-refresh", False, "runs the engine's full test suite every night; a development machine's job"),
@@ -539,11 +551,15 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
     _daemon_family("sync-exchange-daemon", "sync-exchange", f"the Exchange sync; {_MAIL_STEP}"),
     # Linux only: the component updater is "Linux and WSL2 on x86-64 only" (CLIPROXY guide).
     _timer_family("update-manager", platforms=("linux",)),
+    # HOS-443: the Friday weekly review draft, installed by its own installer.
+    _timer_family("weekly-review-draft", False, "a Friday draft of one operator's weekly review from his records on the local model; opt-in, a fresh install does not run it"),
     # HOS-396: started by `OnFailure=unit-failure-alert@%n.service` in every other
     # service template but hindsight-pulse (another host's unit), so a failed unit reaches Telegram at once. A template:
     # copied by the install, never enabled or started (`enable_units` is empty).
     # Linux only: OnFailure= is systemd's.
     ServiceFamily("unit-failure-alert", ("unit-failure-alert@.service",), True, platforms=("linux",)),
+    # HOS-408: the Telegram bridge daemon, installed by install-daemon-service.sh on the operator's word.
+    _daemon_family("telegram-bridge", "telegram-bridge", "sends alerts to the operator's own Telegram chat with the bot; starts only on the operator's word (M004)"),
     # HOS-307: the model proxy, installed by the service layer itself. A
     # cliproxyapi.service already present and not written here is adopted, never
     # replaced or removed: the guide had executives write that unit by hand.

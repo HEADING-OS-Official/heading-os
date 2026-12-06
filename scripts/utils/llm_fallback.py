@@ -51,7 +51,7 @@ class LLMResult:
     them).
     """
     text: str
-    vendor: str           # "anthropic" | "kimi" | "chatgpt"
+    vendor: str           # "anthropic" | "kimi" | "chatgpt" | "gemini"
     model_id: str
     fallback_triggered: bool
     primary_error: str | None = None
@@ -424,8 +424,9 @@ _vendor_fn_cache: dict[str, Any] = {}
 def _load_consult_fn(script_relpath: str, fn_name: str) -> Any:
     """Load a function from a kebab-case Python script via importlib.
 
-    The council wrappers ship as ``scripts/kimi-consult.py`` and
-    ``scripts/chatgpt-consult.py`` (kebab-case, CLI convention). Python cannot
+    The council wrappers ship as ``scripts/kimi-consult.py``,
+    ``scripts/chatgpt-consult.py`` and ``scripts/gemini-consult.py``
+    (kebab-case, CLI convention). Python cannot
     ``import`` hyphenated module names, so we register them via
     spec_from_file_location. Cached to avoid repeating the spec dance on
     every fallback. Renaming the wrappers would break the /council SKILL.md
@@ -461,32 +462,43 @@ def _load_consult_fn(script_relpath: str, fn_name: str) -> Any:
 #
 # Every wrapper here takes the same keyword signature and routes through
 # `scripts/utils/proxy_transport.call_model`, so the table is complete on its own
-# and a new entry needs no code below it.
+# and a new entry needs no code below it. A vendor trusted for some of its
+# models only also needs a TRUSTED_VENDOR_MODELS entry.
 VENDOR_WRAPPERS = {
     "kimi": ("scripts/kimi-consult.py", "consult_kimi"),
     "chatgpt": ("scripts/chatgpt-consult.py", "consult_chatgpt"),
+    "gemini": ("scripts/gemini-consult.py", "consult_gemini"),
 }
 
 # The vendors a fallback prompt may reach, and the only ones. The prompts are
 # ceo-only (email bodies, calendar subjects), and the operator's named remote
-# trust list admits Moonshot Kimi and OpenAI ChatGPT Astra and no other remote
-# model. Until 2026-10-12 the haiku chain was Gemini then Grok and nothing in
-# code refused them; the yaml was the only thing deciding where a prompt went.
-# This set is checked before every vendor call, separately from
-# VENDOR_WRAPPERS, so re-adding a wrapper or a yaml step is not enough to send
-# anything: the refusal is logged and the chain moves on.
-TRUSTED_FALLBACK_VENDORS = frozenset({"kimi", "chatgpt"})
+# trust list (M009.1) admits Moonshot Kimi, OpenAI ChatGPT Astra and Google
+# Gemini here; Gemini is further limited by TRUSTED_VENDOR_MODELS to
+# gemini-4-neon-xhigh. Grok and every other Gemini model are refused. Until
+# 2026-10-12 the haiku chain was Gemini then Grok and nothing in code refused
+# them; the yaml was the only thing deciding where a prompt went. These sets
+# are checked before every vendor call, separately from VENDOR_WRAPPERS, so
+# re-adding a wrapper or a yaml step is not enough to send anything: the
+# refusal is logged and the chain moves on.
+TRUSTED_FALLBACK_VENDORS = frozenset({"kimi", "chatgpt", "gemini"})
+
+# A vendor listed here is trusted for these models only; any other model,
+# a missing one included, is refused before the wrapper (and its default
+# model) is reached.
+TRUSTED_VENDOR_MODELS = {"gemini": frozenset({"gemini-4-neon-xhigh"})}
 
 
 class UntrustedVendor(ValueError):
-    """A fallback step named a vendor outside TRUSTED_FALLBACK_VENDORS."""
+    """A fallback step named a vendor outside TRUSTED_FALLBACK_VENDORS, or a
+    model outside that vendor's TRUSTED_VENDOR_MODELS set."""
 
 
 def _invoke_vendor(vendor: str, model: str, prompt: str, max_tokens: int, temperature: float) -> str:
     """Dispatch to the matching council wrapper (library-mode, no subprocess).
 
     Refuses, before anything is loaded or sent, a vendor outside
-    TRUSTED_FALLBACK_VENDORS.
+    TRUSTED_FALLBACK_VENDORS, and for a vendor in TRUSTED_VENDOR_MODELS a
+    model outside its set.
     """
     if vendor not in TRUSTED_FALLBACK_VENDORS:
         logger.error(
@@ -495,6 +507,14 @@ def _invoke_vendor(vendor: str, model: str, prompt: str, max_tokens: int, temper
             vendor, model, ", ".join(sorted(TRUSTED_FALLBACK_VENDORS)),
         )
         raise UntrustedVendor(f"untrusted fallback vendor refused: {vendor!r}")
+    allowed_models = TRUSTED_VENDOR_MODELS.get(vendor)
+    if allowed_models is not None and model not in allowed_models:
+        logger.error(
+            "llm_fallback: REFUSED untrusted fallback model %r for vendor %r; "
+            "nothing was sent. Trusted for this vendor: %s",
+            model, vendor, ", ".join(sorted(allowed_models)),
+        )
+        raise UntrustedVendor(f"untrusted fallback model refused: {vendor!r} {model!r}")
     wrapper = VENDOR_WRAPPERS.get(vendor)
     if wrapper is None:
         raise ValueError(

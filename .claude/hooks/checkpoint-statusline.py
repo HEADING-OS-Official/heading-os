@@ -24,8 +24,8 @@ session's or empty. The mod starts no process, so this hook tells it where to
 write: `~/.claude/context-bar/<session id>.json` names that directory.
 
 Thresholds (env-vars, optional), the same for every session:
-  CLAUDE_HANDOFF_SOFT_THRESHOLD   default 45  (% used -> the /second-wind menu)
-  CLAUDE_HANDOFF_HARD_THRESHOLD   default 55  (% used -> the last call)
+  CLAUDE_HANDOFF_SOFT_THRESHOLD   default 35  (% used -> the /second-wind menu)
+  CLAUDE_HANDOFF_HARD_THRESHOLD   default 40  (% used -> the last call)
 
 Each render also records the Claude Code process (`CLAUDE_PID` and its start
 time), the session id and the transcript path, which the SessionStart hook reads

@@ -43,10 +43,10 @@ Pin one item verbatim for this session. The item then reaches two places:
 
 - every handoff this session writes (`/handover`, `/clear-handover`,
   `/second-wind` and the post-compact handoff);
-- what the session start injects after `/clear`, compact and resume.
+- what the session start injects after a `/clear` sent by `/clear-handover` or `/second-wind`, after compact, and on resume;
 
 <!-- Russian on purpose: the Russian remember word, which creates a Lific issue. -->
-A pin lasts for the work. After `/clear` the next session inherits the pins.
+A pin lasts for the work. After `/clear-handover` or `/second-wind` the next session inherits the pins; a plain typed `/clear` starts clean and carries none.
 For a task to do later, "запомни" creates a Lific issue. For a fact that
 outlives the work, write an auto-memory record.
 

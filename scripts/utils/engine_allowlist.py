@@ -43,6 +43,7 @@ NEVER_EXCEPT: frozenset[str] = frozenset({
     "docs/HINDSIGHT.md",
     "docs/INSTALL.md",
     "docs/LIFIC.md",
+    "docs/LOCAL-MODELS.md",
     "docs/RULES-AND-PROTECTIONS.md",
     "docs/SKILLS-COMMUNICATION.md",
     "docs/SKILLS-CONTENT.md",

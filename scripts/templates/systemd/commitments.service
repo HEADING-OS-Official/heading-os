@@ -1,0 +1,25 @@
+[Unit]
+Description=HEADING OS commitments register: extract promises from mail, Telegram and Mattermost on the local model (HOS-440)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+StartLimitIntervalSec=1800
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+Restart=on-failure
+RestartSec=120
+WorkingDirectory={{WORKSPACE}}
+# Reads the operator's own mail cache, Telegram chats and Mattermost channels
+# (read only: nothing is sent, posted, deleted or marked read) and sends each new
+# message, with its earlier context, to the LOCAL model through the inference
+# queue, which refuses any provider but Lemonade. Writes only `commitments.db`
+# under the registry name `commitments`. A message the model did not answer is
+# retried on the next run, so a restart after a failed source read repeats no
+# finished work. Exits 1 when a source read fails, the queue refuses, or no
+# queue call of the run was answered.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/commitments.py extract
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

@@ -2,9 +2,13 @@
 Description=Daily morning-dashboard HTML to the operator's own Telegram sink
 After=network.target
 OnFailure=unit-failure-alert@%n.service
+StartLimitIntervalSec=1800
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=120
 WorkingDirectory={{WORKSPACE}}
 ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/dashboard-telegram-notify.py
 # TZ pins the dashboard's date (the dated output directory, the caption) to the

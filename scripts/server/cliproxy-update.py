@@ -64,7 +64,9 @@ computes per asset. So one pass does this, in order, and stops at the first fail
    7a) with `auth_expired: true`, and a rollback re-check that finds it writes
    `AUTH_EXPIRED`, not `HALT`. `AUTH_EXPIRED` is NOT a halt: `run` keeps running each
    night, and the file is removed only where the checks passed (the end of `check`, a
-   passing pre-flight, a successful update, a passing rollback re-check). `check`
+   passing pre-flight, a successful update, a passing rollback re-check); a `run`
+   with nothing eligible also re-checks while the marker exists and removes it when
+   the light check passes (HOS-459). `check`
    reports an expired login with the login command and exits 77 (EX_NOPERM).
 8. Keep the three newest releases plus the known-good one on disk.
 
@@ -506,6 +508,28 @@ def cmd_run() -> int:
     save_state(state)
     if not rel:
         print(why)
+        if not AUTH_EXPIRED.exists():
+            return 0
+        # Nothing to update, but a login marked expired is re-checked against the
+        # running binary, so a re-login clears the marker without waiting for the
+        # next eligible release (HOS-459).
+        try:
+            checks(cfg, full=False)
+        except CheckAuthExpired as exc:
+            mark_auth_expired(exc)
+            event("auth_expired", provider=exc.provider, reason=str(exc)[:500])
+            print(f"the {exc.provider} login of the proxy expired: log in again "
+                  f"({login_hint(exc.provider)}); no update attempted")
+            return 1
+        except CheckDeferred as exc:
+            event("update_deferred", reason=str(exc)[:500])
+            return 1
+        except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as exc:
+            event("preflight_failed", reason=str(exc)[:500])
+            return 1
+        clear_auth_expired()
+        event("auth_restored")
+        print("the proxy login works again; AUTH_EXPIRED cleared")
         return 0
     # Pre-flight against the running binary (step 7b): an expired login or a transient
     # answer stops here, before anything is downloaded or swapped.

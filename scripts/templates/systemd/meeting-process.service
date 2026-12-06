@@ -1,0 +1,24 @@
+# RETIRED 2026-11-30 (HOS-464): replaced by meeting-offload.timer, which transcribes on the AI server.
+# Not installed by scripts/install-meeting-loop-timers.sh any more; kept on disk as the record of the laptop path.
+[Unit]
+Description=HEADING OS meeting loop: transcript, summary, CRM log proposal and unsent follow-up draft per OBS recording, on the local model (HOS-441)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+# No restart: a restart would repeat model calls. A recording that failed is
+# recorded in processed.jsonl and retried by the next hourly run.
+Restart=no
+WorkingDirectory={{WORKSPACE}}
+# Reads the recordings in MEETING_RECORDINGS_DIR (read only: never moved,
+# renamed, written or deleted), transcribes them on the local Lemonade host,
+# asks the LOCAL model through the inference queue, and writes the transcripts
+# under runtime:meeting-loop and one folder per meeting under the registry names
+# `deliverables` and `drafts`; then runs `commitments.py extract --source meeting`.
+# Sends nothing. Exits 1 when the recordings folder is missing or the queue refuses.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/meeting-loop.py process
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

@@ -23,13 +23,19 @@ import urllib.request
 from scripts.utils.inference_host import is_http_url
 
 
-# The model this workspace embeds with when `config/memory-index.yaml` names
-# none. Kept identical to `scripts/memory-index.py`'s own
-# `cfg.setdefault("model", ...)`. The two must stay equal: fallbacks that
-# disagree would split the corpus on exactly the machine whose config went
-# missing. Nothing has compared them since the 2026-09-21 test-suite split, so
-# changing one means changing the other by hand.
-INDEX_EMBED_MODEL_DEFAULT = "bge-m3"
+# Which slot of the models file (`local-models`, HOS-485) names the embed model.
+# It wins over `model` in `config/memory-index.yaml`. With neither there is no
+# model (HOS-491): "" comes back, and the entry point about to embed stops and
+# names the slot. `scripts/memory-index.py` reads the same two places in the
+# same order, so the builder and every other embed caller cannot disagree.
+EMBED_MODEL_SLOT = 2
+
+
+def _embed_model(config: dict) -> str:
+    """Slot `EMBED_MODEL_SLOT`, then `config["model"]`, else ""."""
+    from scripts.utils import local_models
+
+    return local_models.model(EMBED_MODEL_SLOT) or config.get("model") or ""
 
 # How long ollama holds the embed model resident after a request, when
 # `config/memory-index.yaml` names no `keep_alive`.
@@ -160,7 +166,7 @@ def index_embed_model(*, root=None) -> str:
     class as the hardcoded `EMBED_MODEL_PREFIX` removed on 2026-08-22, one clone
     deeper: a monitor answering about a model the workspace it names does not use.
     """
-    return _index_config(root).get("model") or INDEX_EMBED_MODEL_DEFAULT
+    return _embed_model(_index_config(root))
 
 
 def index_embed_provider(*, root=None) -> str:
@@ -285,8 +291,8 @@ def index_embed_target(*, allow_fallback: bool = False) -> tuple[str, str]:
 
     The host comes from `index_embed_preference()`, which `scripts/memory-index.py`
     also calls, so the builder and every other embed caller cannot disagree about
-    where vectors are computed. `model` comes from `config/memory-index.yaml`,
-    else `INDEX_EMBED_MODEL_DEFAULT`.
+    where vectors are computed. `model` is slot 2 of the models file, then
+    `config/memory-index.yaml`, else "" (no fallback model, HOS-491).
 
     **A configured host is a PIN, not a preference** (operator directive,
     2026-08-23). When one is set and nothing it names answers, this raises
@@ -329,7 +335,7 @@ def index_embed_target(*, allow_fallback: bool = False) -> tuple[str, str]:
     )
 
     config = _index_config()
-    model = config.get("model") or INDEX_EMBED_MODEL_DEFAULT
+    model = _embed_model(config)
     pin = index_embed_preference()
 
     # The probe carries the same credential the embed call will. Without it a

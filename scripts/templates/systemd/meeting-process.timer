@@ -1,0 +1,12 @@
+# RETIRED 2026-11-30 (HOS-464): replaced by meeting-offload.timer, which transcribes on the AI server.
+# Not installed by scripts/install-meeting-loop-timers.sh any more; kept on disk as the record of the laptop path.
+[Unit]
+Description=Hourly meeting recording processing (HOS-441)
+
+[Timer]
+# Hourly. Persistent=true runs a fire missed while the host was off on the next boot.
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

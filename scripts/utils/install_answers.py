@@ -23,7 +23,8 @@ so an exported variable never stands in for what the install wrote.
 
 `read_answers_file` reads the file `heading-install.py --answers` takes (and
 `test-vm.py install` checks before it copies one): a JSON object of strings
-under the keys of ANSWERS_FILE_KEYS, readable by its owner only. Every refusal
+under the keys of ANSWERS_FILE_KEYS (the intake answers, `consent`, and the
+model names `llm_model`, `embed_model` and `stt_model`), readable by its owner only. Every refusal
 is an AnswersFileError whose message names the key or the reason, never a value.
 
 Usage:
@@ -158,10 +159,19 @@ def consent(engine: Path, *, environ: bool = True) -> str | None:
     return value if valid_consent(value) else None
 
 
+def valid_model_name(value: str | None) -> bool:
+    """True for a non-empty name with no line break or other control character; "later" is one (HOS-492)."""
+    return bool(value) and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value)
+
+
+#: The model names of slots 1, 2 and 4 of the models file, asked by the installer's model-names step.
+MODEL_NAME_KEYS = ("llm_model", "embed_model", "stt_model")
+
 #: The keys an answers file may hold, each with its accepted values (None: a zone `valid_zone` accepts;
 #: a function: the values it accepts).
 ANSWERS_FILE_KEYS = {"mail": MAIL_CHOICES, "github_backup": GITHUB_BACKUP_CHOICES, "tz": None,
-                     "proxy_signin": PROXY_SIGNIN_CHOICES, "consent": valid_consent}
+                     "proxy_signin": PROXY_SIGNIN_CHOICES, "consent": valid_consent,
+                     **dict.fromkeys(MODEL_NAME_KEYS, valid_model_name)}
 
 
 class AnswersFileError(ValueError):
@@ -209,5 +219,8 @@ def read_answers_file(path: Path) -> dict[str, str]:
         choices = ANSWERS_FILE_KEYS[key]
         if not (valid_zone(value) if choices is None else
                 choices(value) if callable(choices) else value in choices):
+            if key in MODEL_NAME_KEYS:
+                raise AnswersFileError(f"The answers file's {key} is empty or holds a line break or "
+                                       "another control character.")
             raise AnswersFileError(f"The answers file's {key} is not one of the accepted answers.")
     return data

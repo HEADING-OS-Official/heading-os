@@ -8,8 +8,9 @@
 # The index lives at the registry name `runtime:memory-index/cache` (gitignored,
 # rebuildable -- "hippocampus", not source of truth).
 
-# Local embedder (ollama). bge-m3 is multilingual (RU/EN), 1024-dim.
-model: bge-m3
+# Local embedder (ollama). The MODEL is slot 2 of the models file, registry
+# name `local-models` (HOS-485); `model:` here is read only when that slot is
+# empty, and scripts/memory-index.py has a last-resort default below that.
 # WHERE EMBEDDING RUNS: NOT HERE. This file is tracked and ships to every clone,
 # and a host address is a fact about one computer -- `auto:11434` means "whatever
 # answers at this machine's default gateway", which is the Windows side on a WSL2
@@ -250,7 +251,7 @@ layers:
     # companions sat under roots the nine-family list did not reach.
     glob: "**/*-extract.md"
   - layer: memory
-    names: [auto-memory]  # canonical data auto-memory (kept in sync with the native harness store by .claude/hooks/memory-reconcile.py)
+    names: [auto-memory]  # canonical data auto-memory (the only store; memory-reconcile retired 2026-12-03)
     glob: "*.md"
   # --- hindsight-snapshot collection (HOS-203, 2026-10-05) ---
   # The daily copy of what lives ONLY in the Hindsight bank, written by

@@ -64,7 +64,12 @@ here. One run:
 
 A failure is reported to the operator's own notification sinks, once per change of
 state (ok to failing), not every hour while the laptop is offline; the run still
-exits 1 so the unit shows `failed`. Settings come from the gitignored `.env`, so the
+exits 1 so the unit shows `failed`. Before it is sent, a failure passes the laptop
+presence gate (`scripts/utils/presence.py`, HOS-475): inside the 30-minute grace
+after a sleep, shutdown or network loss it is held, `.last-run-state` is left as it
+was, and the gate's own release sends it later, labelled, if it is still failing;
+a failure that began during such an absence carries the label. A network error the
+pull saw is recorded with the host the ssh alias reaches. Settings come from the gitignored `.env`, so the
 unit names nothing: `HINDSIGHT_BACKUP_HOST` (ssh alias), `HINDSIGHT_BACKUP_DIR`,
 `HINDSIGHT_BACKUP_CIPHER_FILE`, and optionally `HINDSIGHT_BACKUP_KEEP`,
 `HINDSIGHT_BACKUP_STANZA` (default `hindsight`) and `HINDSIGHT_PGBACKREST` (the
@@ -91,6 +96,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.api import load_api_key  # noqa: E402
 from scripts.utils.data_path import data_write_dir  # noqa: E402
+from scripts.utils import presence  # noqa: E402
 from scripts.utils.telegram_notify import notify, own_targets  # noqa: E402
 
 STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
@@ -122,6 +128,10 @@ VANISHED_EXIT_CODE = 24
 # side only: it is never listed, and a copy left in `.incoming` by an older run is
 # still removed by --delete-after, which a plain exclude would protect.
 PGBACKREST_TMP_FILTER = "--filter=H *.pgbackrest.tmp"
+# The presence gate's resource name and the exact heading every message starts with.
+PRESENCE_NAME = "backup-pull"
+HEADING = "HEADING OS backup pull: "
+_NETWORK_EXIT_RE = re.compile(r"\bexit (10|12|30|35|255)\b")
 
 
 class PullError(RuntimeError):
@@ -186,15 +196,50 @@ def _alarm(root: Path, subject: str, detail: str) -> None:
     print(f"backup-pull: {subject}\n{detail}", file=sys.stderr)
     state = root / ".last-run-state"
     previous = state.read_text(encoding="utf-8").strip() if state.exists() else "ok"
+    now = datetime.now(timezone.utc)
+    try:
+        failed_since = presence.mark_failing(PRESENCE_NAME, now)
+        gated = presence.gate(PRESENCE_NAME, failed_since, now, level="critical", summary=subject,
+                              detail=detail, source="backup-pull", channel="notify", heading=HEADING)
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: report as before
+        print(f"backup-pull: presence gate failed ({type(exc).__name__}: {exc}); reporting as before",
+              file=sys.stderr)
+        gated = None
+    if gated is not None and gated.outcome == "hold":
+        # The state stays as it was, so nothing here counts this failure as reported.
+        print(f"backup-pull: held until {gated.until.isoformat()}, the laptop just came back",
+              file=sys.stderr)
+        return
     _write_atomic(state, "failing\n")
+    if gated is not None and gated.outcome == "suppress":
+        print(f"backup-pull: this failure is already {gated.record.get('state')}; not notifying again",
+              file=sys.stderr)
+        return
     if previous == "failing":
         print("backup-pull: already reported; not notifying again", file=sys.stderr)
         return
-    text = f"HEADING OS backup pull: {subject}\n\n{detail}"
+    label = f" ({gated.label})" if gated is not None and gated.label else ""
+    text = f"{HEADING}{subject}{label}\n\n{detail}"
     delivered = sum(1 for t in sorted(own_targets()) if notify(t, text))
     if not delivered:
         print("backup-pull: NO NOTIFICATION SENT, no operator sink is configured or the"
               " transport refused.", file=sys.stderr)
+
+
+def _note_network(alias: str, detail: str) -> None:
+    """Record a network error the pull saw, with the host the ssh alias reaches (HOS-475)."""
+    kind = presence.classify_error(detail)
+    if kind is None and _NETWORK_EXIT_RE.search(detail):
+        kind = "timeout"  # a link failure of no telling class never counts as offline
+    if kind is None:
+        return
+    try:
+        host = presence.ssh_hostname(alias)
+        if host:
+            presence.note_network_failure(PRESENCE_NAME, host, kind)
+    except Exception as exc:  # noqa: BLE001 - the presence record must not stop the alarm
+        print(f"backup-pull: network failure not recorded: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
 
 
 def _verify(snap: Path, stanza: str, binary: str, cipher_file: Path) -> tuple[bool, str, str, bool]:
@@ -266,7 +311,8 @@ def _rsync(cmd: list[str], *, deadline_s: float = RSYNC_TIMEOUT_S, sleep=time.sl
 
 
 def pull(root: Path, host: str, cipher_file: Path, keep: int, stanza: str, binary: str, *,
-         alarm=None, **rsync_opts) -> int:
+         alarm=None, presence_io: bool = True, **rsync_opts) -> int:
+    """One pull. `presence_io=False` (the self-test) leaves the live presence record alone."""
     alarm = alarm or _alarm
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = _stamp(datetime.now(timezone.utc))
@@ -289,6 +335,8 @@ def pull(root: Path, host: str, cipher_file: Path, keep: int, stanza: str, binar
             return 0
         failed = (failed[0], f"{failed[1]}\nnewest verified {verified[-1]} is {age_s / 3600:.1f} h old")
     if failed:
+        if presence_io:
+            _note_network(host, failed[1])
         alarm(root, *failed)
         return 1
     snap = root / stamp
@@ -321,6 +369,12 @@ def pull(root: Path, host: str, cipher_file: Path, keep: int, stanza: str, binar
         return 1
     _write_atomic(root / "LAST_VERIFIED", stamp + "\n")
     _write_atomic(root / ".last-run-state", "ok\n")
+    if presence_io:
+        try:
+            presence.mark_ok(PRESENCE_NAME)
+        except Exception as exc:  # noqa: BLE001 - a stale failure clock only labels a later alert
+            print(f"backup-pull: presence failure clock not cleared: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
 
     for old in to_prune(snapshots(root), keep):
         shutil.rmtree(root / old)
@@ -406,7 +460,7 @@ def _pull_scenarios(ok_out: str, bad_out: str, busy_out: str) -> list[tuple[str,
                 now[0] += seconds
 
             rc = pull(root, "invented-host", cipher, 3, "demo", str(fake_bin / f"pgbackrest-{verify}"),
-                      alarm=lambda _root, subject, _detail: alarms.append(subject),
+                      alarm=lambda _root, subject, _detail: alarms.append(subject), presence_io=False,
                       deadline_s=deadline, sleep=sleep, clock=lambda: now[0], jitter=lambda _a, b: b)
             calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
             return rc, alarms, pauses, calls

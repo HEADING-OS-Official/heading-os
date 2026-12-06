@@ -4,6 +4,53 @@ All notable changes to HEADING OS Official are recorded in this file, newest fir
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 3.1.0 on, releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the tag, the version in `pyproject.toml` and the one the README shows under "Status" are the same number. The first three releases were tagged by date, `v2026.10.1` to `v2026.10.3`, and those tags stay as they are. The same history, written for users with what to do about each change, is [docs/WHATS-NEW.md](docs/WHATS-NEW.md).
 
+## [3.5.0] - 2026-12-06
+
+One file for every local model, a queue that loads and unloads local models, a register of commitments built on the local model, meeting briefs and records, a Friday weekly review draft, a Sunday market pulse, a redesigned morning dashboard, password-protected HTML, and fewer, better-timed bot messages. The Telegram bridge now only alerts. The full explanation, with what to do about each change, is in [docs/WHATS-NEW.md](docs/WHATS-NEW.md).
+
+### Added
+
+- `scripts/utils/local_models.py` and the template `scripts/local-models.example.yaml`: one YAML file at the registry name `local-models` names every local model in 13 numbered slots (`id`, `role`, optional `thinking: true|false`, optional `note`). Slot 1 is the main language model (commitments, meeting loop, market pulse, weekly review draft, chronicle, meeting analysis), slot 2 the embedding model, slot 4 speech to text on Lemonade. Every job reads it at the start of every run, and the reader never raises. The code names no model, not even as a fallback: when the slot a job needs is empty, or the file is missing or broken, the job stops before any model call with exit 2 and one line naming the slot to fill; health checks report the empty slot; transcription with no engine chosen and slot 4 empty uses the local engine. `local_models.py show [--file <path>]` prints what it sees. The pre-commit hook `local-model-ids` (`scripts/check-local-model-ids.py`) refuses a new hard-coded model id.
+- `scripts/inference-queue.py` (`submit`, `drain`, `unload-idle`, `status`, `abandon --created-before <ISO>`) and the mandatory `inference-queue` timer, every minute: requests to a local Lemonade server are served earliest deadline first, a model is loaded when needed and unloaded after 5 idle minutes, fair turns between callers, a silent host defers instead of failing and alerts only after 15 minutes of waiting or 60 minutes of outage. `keep_loaded` in `config/inference-hosts.yaml` exempts named models.
+- `scripts/commitments.py` (`extract`, `list`, `done`, `review keep|drop`, `review --live`) and the opt-in `commitments` timer, daily 06:30: promises made by you and to you, read from your mail cache, Telegram and Mattermost, extracted in two passes on the local model into a SQLite register at the registry name `commitments`. A calendar "Accepted:" reply becomes an "attend the meeting" entry by rule. `extract --source meeting --preview FILE` runs into memory only. `COMMITMENTS_MEETING_HOST`, `COMMITMENTS_MEETING_MODEL` and `COMMITMENTS_MEETING_API_KEY` send the meeting source to another model host. A rule-based pre-filter (`commitments.py sieve`, shadow mode only, skips nothing) and a local anonymiser (`commitments.py anon run|sample`, no send command) ship as groundwork.
+- `scripts/meeting-loop.py brief|process` and `scripts/install-meeting-loop-timers.sh`: at 19:00 a brief for every meeting tomorrow with an external attendee; after a recorded call, a transcript, summary, proposed CRM note and draft follow-up. Nothing is sent and no CRM card is edited. `MEETING_OWN_DOMAINS`, `MEETING_RECORDINGS_DIR`.
+- `scripts/meeting-offload.py` (laptop) and `scripts/meeting-offload-worker.py` (server, standard library only): recordings are transcribed and analysed on another machine over ssh, collected with checksums, and the server copy is removed once collected. `MEETING_OFFLOAD_SSH_HOST` and seven optional `MEETING_OFFLOAD_*` settings; `MEETING_OFFLOAD_ANALYSIS` is `server` (default) or `laptop`, and the worker must come from the same release. The 15-minute `meeting-offload` timer replaces the hourly laptop `meeting-process` timer.
+- `scripts/weekly-review-draft.py run [--dry-run]` and the opt-in Friday 18:00 timer: a draft weekly review from commitments, the pipeline, active threads and the calendar, saved under `drafts`, never under `weekly-reviews`.
+- `scripts/market-pulse.py run [--dry-run]` and the opt-in Sunday 09:00 timer: news on your competitors and target segments, read from your own records, searched through Firecrawl, summarised on the local model.
+- `scripts/html-protect.py protect|self-test` and the `/protect-html` skill: a password-protected copy of an HTML file with StatiCrypt 3.5.4, checked to hold no plain text of the original and to decrypt back to it byte for byte. `STATICRYPT_PASSWORD` (16 characters or more). Needs `npm ci --ignore-scripts` once; the engine's first `package.json`.
+- `scripts/presence.py window|recent|gate-check`: a presence record says when the laptop was asleep, off or offline, and alerts about outside resources wait 30 minutes after it returns, carry the absence window, and are not repeated.
+- `.claude/hooks/memory-index-contract.py`: pointer lines move from `MEMORY.md` to `MEMORY-catalog.md` byte for byte, so the always-loaded index stays small.
+- `scripts/gemini-consult.py`, limited by code to one approved Gemini model.
+
+### Changed
+
+- The Telegram bridge only alerts: a permission prompt or menu on any session's screen, HELM's finished turn whose action section waits on you, a yard comment that escalates or waits 30 minutes, and a relay that stops. Each alert ends "Open Herdr to answer." It no longer reads Telegram or types into sessions; its commands, buttons and topics are gone, and the release gate no longer accepts bridged text as a commit or push authorisation.
+- The morning dashboard follows a new design: a menu of nine tabs, four KPI tiles, three charts, a deal monitor, Today and Unread, "Needs your action", the two promise lists and a company strip. Several older sections were removed. It renders on a fresh, empty data folder.
+- Routine morning messages from seven senders leave together with the 08:00 dashboard; failures stay direct. `push-all` sends nothing at start and nothing after a clean run. Unit failures in one watchdog pass arrive as one grouped alert; a "down" alert repeats every 6 hours. Every send is journalled.
+- Chronicle and the meeting analysis read slot 1 of the local models file.
+- `memory-index.py query` answers from keyword search when no embedder answers, and loads only the layers it searches.
+- The Hindsight recall hook skips a failing server for `HINDSIGHT_INJECT_SKIP_SECONDS` (default 300) and answers from the local snapshot.
+- Yards: `SendMessage` reaches only the yard's own subagents; every brief carries a `Files:` line and overlapping briefs are refused unless `--overlap-ok`; `HEADING_OS_AGENT_CMD` must be Claude Code or read-only Codex.
+- The Exchange sync daemon refreshes the Sent folder every two hours.
+- Sentinel's built-in decline reply is HTML, with the urgent-contact instruction first.
+- A plain `/clear` you type starts a clean session; only `/second-wind` and `/clear-handover` resume.
+- The handoff menu thresholds default to 35% and 40% (were 45% and 55%) in the settings templates, `checkpoint_autonomy.config()` and the context-bar mod; an existing `settings.local.json` keeps its own values.
+
+### Fixed
+
+- Daily jobs that fail right after the laptop wakes retry instead of staying failed; an undelivered failure alert is retried.
+- `heading-services.py` refused every command because of service templates with no family.
+- Uninstalling a timer also stops its running service.
+- The daily Hindsight snapshot works again when the server's page export fails, and a cut-off server answer is retried.
+- A single refused ssh connection no longer reports the memory server unreachable.
+- Long recordings are transcribed in 20-minute pieces (HTTP 413), and recordings on a Windows drive under WSL are copied locally with retries.
+- The market pulse could never notify when run by its timer.
+- `setup-platform.sh` removes registrations of retired hooks, and `--check` fails while one remains.
+- The context-bar mod no longer writes a stray file into the session folder (mod 0.4.4).
+- `prompt-archive.py check` reports a spec waiting on open questions as waiting, exit 0.
+- The meeting model host's key never follows a redirect and never appears in an error.
+- The health check no longer reports the embedding model as present when no model name is set.
+
 ## [3.4.0] - 2026-11-25
 
 A two-way Telegram bridge to every session, telemetry refused by code instead of by habit, a system that watches its own services and timers, the lot-map mod, and support for both versions of Herdr. The full explanation, with what to do about each change, is in [docs/WHATS-NEW.md](docs/WHATS-NEW.md).

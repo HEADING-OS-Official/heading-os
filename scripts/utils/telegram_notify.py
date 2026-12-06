@@ -20,6 +20,14 @@ both pass through the one check in `_own_sink()`; notify_file() additionally
 refuses a relative path, a non-file, anything over the Bot API's 50 MB upload
 limit, and a record whose frontmatter forbids it leaving the machine.
 
+Send journal (HOS-478, bot audit 2026-12-04, rec 8): every call of either
+sender appends one JSONL line to `sends.jsonl` under the git-ignored runtime
+address `runtime:telegram-notify/logs`: when, which function, the outcome
+(`sent`, `failed` or `refused`), the caller, whether the target was an own
+sink, the length of the text and the text cut to 300 characters, and for a
+file its basename. The target, the token and any credential are never written.
+A journal that cannot be written costs a warning in the log, never the send.
+
 Neither sender raises. notify() degrades to False (with a clear, distinct log
 hint) on: a missing token, an empty/falsy target, Telegram's own "me"/"self"/"saved"
 (Saved Messages) sentinels - which have no Bot API equivalent, since a bot
@@ -36,8 +44,11 @@ Usage::
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from scripts.utils.paths import load_env
@@ -215,16 +226,63 @@ def _own_sink(target: str) -> tuple[str, TelegramBot] | None:
     return target, TelegramBot(token)
 
 
-def notify(target: str, message: str) -> bool:
+JOURNAL_NAME = "sends.jsonl"
+_JOURNAL_TEXT_CHARS = 300
+
+
+def _caller(source: str | None, frame_globals: dict) -> str:
+    """The journal's `caller`: `source` when given, else the calling file's basename."""
+    if source:
+        return str(source)
+    caller_file = frame_globals.get("__file__")
+    return os.path.basename(caller_file) if caller_file else "unknown"
+
+
+def _journal(fn: str, outcome: str, caller: str, target_ok: bool | None,
+             text: str, file_name: str | None) -> None:
+    """Append one line to the send journal. Raises on a write failure; the caller handles it."""
+    from scripts.utils.data_path import data_write_dir
+
+    text = text if isinstance(text, str) else str(text or "")
+    line = {
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "fn": fn,
+        "outcome": outcome,
+        "caller": caller,
+        "target_ok": target_ok,
+        "chars": len(text),
+        "text": text[:_JOURNAL_TEXT_CHARS],
+        "file": file_name,
+    }
+    path = data_write_dir("runtime:telegram-notify/logs") / JOURNAL_NAME
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+def notify(target: str, message: str, *, source: str | None = None) -> bool:
     """Send a system notification to the operator's own sink via the bot.
 
     Returns True on a clean send, False on any failure (missing token,
     unresolvable target, a target that is not an own sink, transport/API
     error). NEVER raises. NEVER sends to a target outside ``own_targets()``.
+    Every call writes one line to the send journal; ``source`` names the
+    caller there, else the calling file's basename is used.
     """
+    caller = _caller(source, sys._getframe(1).f_globals)
+    outcome, target_ok = _notify(target, message)
+    try:
+        _journal("notify", outcome, caller, target_ok, message, None)
+    except Exception as exc:  # noqa: BLE001 - a lost journal line never stops a notification
+        logger.warning("telegram_notify: send journal not written: %s: %s",
+                       type(exc).__name__, exc)
+    return outcome == "sent"
+
+
+def _notify(target: str, message: str) -> tuple[str, bool | None]:
+    """(outcome, target_ok) of one text send; see ``notify``."""
     sink = _own_sink(target)
     if sink is None:
-        return False
+        return "refused", False
     target, bot = sink
     try:
         # Plain text (parse_mode=None): system notifications are literal lines
@@ -233,8 +291,8 @@ def notify(target: str, message: str) -> bool:
         bot.send_message(target, message, parse_mode=None, disable_web_page_preview=True)
     except TelegramAPIError as exc:
         logger.warning("telegram_notify: send failed: %s", exc)
-        return False
-    return True
+        return "failed", True
+    return "sent", True
 
 
 # The Bot API's own limits: 50 MB per uploaded file, 1024 characters per caption.
@@ -242,7 +300,7 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_CAPTION_CHARS = 1024
 
 
-def notify_file(target: str, path, caption: str = "") -> bool:
+def notify_file(target: str, path, caption: str = "", *, source: str | None = None) -> bool:
     """Send one file to the operator's own sink via the bot, as a document.
 
     Same boundary as ``notify()``: the target goes through ``_own_sink``, so a
@@ -255,13 +313,28 @@ def notify_file(target: str, path, caption: str = "") -> bool:
     upload). A caption over 1024 characters is cut to 1024.
 
     Returns True on a clean send, False on any refusal or failure. NEVER raises.
-    NEVER sends to a target outside ``own_targets()``.
+    NEVER sends to a target outside ``own_targets()``. Every call writes one
+    line to the send journal, as ``notify`` does.
     """
+    caller = _caller(source, sys._getframe(1).f_globals)
+    outcome, target_ok = _notify_file(target, path, caption)
+    try:
+        file_name = (os.path.basename(os.fspath(path))
+                     if isinstance(path, (str, os.PathLike)) else None)
+        _journal("notify_file", outcome, caller, target_ok, caption, file_name or None)
+    except Exception as exc:  # noqa: BLE001 - a lost journal line never stops a notification
+        logger.warning("telegram_notify: send journal not written: %s: %s",
+                       type(exc).__name__, exc)
+    return outcome == "sent"
+
+
+def _notify_file(target: str, path, caption: str) -> tuple[str, bool | None]:
+    """(outcome, target_ok) of one file send; see ``notify_file``."""
     if not isinstance(path, (str, os.PathLike)) or not Path(path).is_absolute():
         logger.warning(
             "telegram_notify: file path %r is not absolute - nothing sent.", path,
         )
-        return False
+        return "refused", None
     # Every filesystem call before the send sits in this one handler: a
     # directory the process cannot traverse makes resolve, is_file or stat
     # raise PermissionError, and this function must not raise.
@@ -274,34 +347,34 @@ def notify_file(target: str, path, caption: str = "") -> bool:
                    if is_file and size <= MAX_UPLOAD_BYTES else None)
     except OSError as exc:
         logger.warning("telegram_notify: cannot read %s: %s - nothing sent.", path, exc)
-        return False
+        return "refused", None
     if not is_file:
         logger.warning(
             "telegram_notify: %s is not an existing regular file - nothing sent.",
             file_path,
         )
-        return False
+        return "refused", None
     if size > MAX_UPLOAD_BYTES:
         logger.warning(
             "telegram_notify: %s is %d bytes, over the Bot API upload limit of %d "
             "- nothing sent.",
             file_path, size, MAX_UPLOAD_BYTES,
         )
-        return False
+        return "refused", None
     if refusal:
         logger.warning(
             "telegram_notify: refusing to send %s: %s - nothing sent.",
             file_path.name, refusal,
         )
-        return False
+        return "refused", None
 
     sink = _own_sink(target)
     if sink is None:
-        return False
+        return "refused", False
     target, bot = sink
     try:
         bot.send_document(target, file_path, caption=caption[:_MAX_CAPTION_CHARS] or None)
     except (TelegramAPIError, OSError) as exc:
         logger.warning("telegram_notify: send failed: %s", exc)
-        return False
-    return True
+        return "failed", True
+    return "sent", True

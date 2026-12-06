@@ -1,0 +1,13 @@
+You are given web search results about a list of competitors and market segments. Each result has a title, a url and an excerpt of its text.
+
+Write a section called "Summary": five to ten plain sentences on what changed for these competitors and segments, as the results show it.
+
+Rules:
+- Use only the results below. Invent nothing: no fact, number, date, name or event that the results do not state.
+- After each claim, name the url of the result it comes from, in square brackets, for example [https://example.com/article].
+- If the results show nothing new for a competitor or segment, leave it out rather than guess.
+- Plain sentences, no headings, no bullet points, no preamble.
+
+Results:
+
+{results}

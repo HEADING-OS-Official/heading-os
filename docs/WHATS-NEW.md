@@ -2,9 +2,88 @@
 
 This page lists what the Official distribution gained since its first release, newest first. Each entry says what changed for you and, where it matters, what you do about it.
 
-The current version is HEADING OS 3.4. From 3.1 on, one number names a release: the tag on the `HEADING-OS-Official/heading-os` repository (`v3.4.0`) and the version the README shows under "Status" are the same, and they follow Semantic Versioning. The first three releases were tagged by date, `v2026.10.1` to `v2026.10.3`; those tags stay as they are.
+The current version is HEADING OS 3.5. From 3.1 on, one number names a release: the tag on the `HEADING-OS-Official/heading-os` repository (`v3.5.0`) and the version the README shows under "Status" are the same, and they follow Semantic Versioning. The first three releases were tagged by date, `v2026.10.1` to `v2026.10.3`; those tags stay as they are.
 
 To move an existing installation to a newer release, follow "Update" in `INSTALL.md`.
+
+## 3.5.0 (2026-12-06)
+
+Tagged `v3.5.0`; `install.sh` installs it. One file now names every local model, a queue loads and unloads local models for you, and six new jobs run on your own local model: a register of commitments, meeting briefs, meeting records, a Friday weekly review draft, a Sunday market pulse, and meeting analysis on a second machine. The morning dashboard has a new design, HTML files can be password-protected, the bot sends fewer and better-timed messages, and the Telegram bridge now only alerts. Every new job is off until you install it. Every command from 3.4.0 still works, except the Telegram bridge's own commands and buttons, which are gone.
+
+What you do:
+
+- Run `uv sync --all-extras` and `npm ci --ignore-scripts` in the engine folder. The second one installs StatiCrypt, which the HTML protection needs.
+- Run `bash scripts/setup-platform.sh` once, so the new memory index hook is registered and the retired one is removed. `bash scripts/setup-platform.sh --check` confirms it.
+- Create the local models file once and fill slots 1, 2 and 4: `uv run python scripts/data-path.py path local-models` prints where it goes, and `scripts/local-models.example.yaml` is the template to copy there. `LOCAL-MODELS.md` walks through it. Check it with `uv run python scripts/utils/local_models.py show`. Without it, `/recall`, the session summaries and the new jobs stop with a one-line message naming the slot to fill.
+- Install the model queue: `uv run python scripts/heading-services.py install inference-queue`.
+- Reinstall the units whose schedule or retry settings changed: `uv run python scripts/heading-services.py install ops-radar council-models-check unit-failure-alert hindsight-snapshot hindsight-sync`, plus `dashboard-telegram` if you use it.
+- If you run the Telegram bridge, reinstall it with `bash scripts/install-daemon-service.sh telegram-bridge`, then `systemctl --user restart telegram-bridge.service`. Restart the Exchange sync and Sentinel the same way (`sync-exchange-daemon.service`, `sentinel.service`) to get their new behaviour.
+- Install the new jobs you want, each by name with `heading-services.py install`: `commitments`, `meeting-loop`, `weekly-review-draft`, `market-pulse`. Their settings are below.
+
+### New: one file for every local model
+
+The memory index, the commitments scan, the session summaries, meeting transcription and meeting analysis each used to carry its model name in code. Each now reads it from one YAML file of thirteen numbered slots in your data repository. To try another model, you change one `id` and the next run uses it; nothing restarts. A slot can also set thinking on or off for that model. The code names no model any more, not even as a fallback: when the slot a job needs is empty, or there is no file, the job stops before any model call with exit code 2 and one line such as `memory-index: slot 2 of the models file `local-models` is empty; fill it`. Health checks report the empty slot instead. Transcription with no engine chosen and slot 4 empty uses the local engine, as it does when Lemonade does not answer. After a change to slot 2, the embedding model, rebuild the memory index with `uv run python scripts/memory-index.py build --force`.
+
+### New: a queue that loads and unloads your local models
+
+Before, nothing unloaded a model from a local Lemonade server, so every model a job had touched stayed in memory. A queue now sits in front of the server. It serves requests with the nearest deadline first, loads a model when one is needed, and unloads a model that has been idle for 5 minutes. Two jobs take turns fairly instead of one starving the other. When the server is down for a short while, the queue waits instead of failing every minute, and it alerts you only after a request has waited 15 minutes or the outage has lasted an hour. A model you want kept in memory goes in `keep_loaded` in `config/inference-hosts.yaml`. `uv run python scripts/inference-queue.py status` shows what is waiting.
+
+### New: a register of commitments
+
+`scripts/commitments.py` reads your mail cache, Telegram chats and Mattermost, without changing anything in them, and keeps a list of promises: what you promised and to whom, and what others promised you. Your local model reads the messages, so they do not go to a remote service. A calendar "Accepted:" reply becomes "attend the meeting" without a model call. `commitments.py list` shows the open ones, `done` closes one, and `review --live` shows the doubtful entries worth a look. Install the daily 06:30 run with `heading-services.py install commitments`. Your own address is read from `EXCHANGE_EMAIL`.
+
+### New: meeting briefs and meeting records
+
+`scripts/meeting-loop.py` does two things. At 19:00 it writes a brief for every meeting tomorrow that has someone from outside your company: what your calendar, contact card, active threads and recent mail say about them. After a recorded call it writes a transcript, a summary, a proposed note for the contact card and a draft follow-up. Nothing is sent and no contact card is edited; you decide. Set `MEETING_RECORDINGS_DIR` to the folder your recorder writes to, and `MEETING_OWN_DOMAINS` to any mail domains of your own besides the main one.
+
+The heavy part, transcription and analysis, runs on a second machine with a GPU. Every 15 minutes `scripts/meeting-offload.py` sends new audio there over ssh, a small worker on that machine does the work, and the results come back checked. Set `MEETING_OFFLOAD_SSH_HOST` to turn it on; the worker on the other machine is set up by hand, from the same release as the laptop. `MEETING_OFFLOAD_ANALYSIS` takes `server` (the default) or `laptop`; any other value stops the run and names the two. Without a second machine, `meeting-loop.py process` does the same on the laptop when you run it. `heading-services.py install meeting-loop` installs both the evening brief and the 15-minute offload run.
+
+### New: a weekly review draft and a market pulse
+
+Every Friday at 18:00, `scripts/weekly-review-draft.py` drafts your weekly review from the commitments register, the pipeline, active threads and the week's calendar. It saves the draft beside your other drafts, never as a finished review, and sends you one line when it is ready. Every Sunday at 09:00, `scripts/market-pulse.py` searches the news for the competitors and target segments your own records name, and summarises it on your local model. It needs Firecrawl (`FIRECRAWL_API_KEY`). Both are off until you install them, as `weekly-review-draft` and `market-pulse`.
+
+### New: password-protected HTML
+
+`scripts/html-protect.py protect <file>`, or `/protect-html`, writes a copy of an HTML file that opens only with a password, encrypted with StatiCrypt 3.5.4. Before it keeps the copy, it checks that none of the original text can be read in it and that the password gives the original back exactly. The password is `STATICRYPT_PASSWORD` in the engine `.env`, at least 16 characters. PDF and Word files are refused, because StatiCrypt would copy them unencrypted.
+
+### Changed: the morning dashboard
+
+The dashboard has a new layout: a menu of nine tabs, four headline numbers, three charts, a deal monitor, today's meetings and unread mail, what needs your action, and the two lists of promises. Some older sections are gone: the market context box, the stale list, the task list and the footer. A fresh install with an empty data folder no longer crashes it; each panel whose source is missing says so.
+
+### Changed: fewer messages from the bot
+
+Routine morning messages from seven senders now arrive together, as the caption of the 08:00 dashboard, with a line counting commits you have not pushed yet. Failures still arrive at once. A push sends nothing when it starts and nothing when it ends cleanly. When several services fail in one pass you get one grouped message, and a "down" alert repeats every 6 hours instead of every 30 minutes. After the laptop sleeps, is switched off or loses its network, alerts about outside services wait 30 minutes and then say how long it was away. Before, they blamed the server.
+
+### Changed: the Telegram bridge only alerts
+
+The bridge no longer reads Telegram or types into your sessions. It tells you when to open Herdr: a session shows a permission prompt or a menu, the main session finished a turn that waits on you, or a yard asked for help or waited 30 minutes. Every alert ends "Open Herdr to answer." The bridge's commands, buttons and topics are gone. If you used them, answer in Herdr instead.
+
+### Changed: memory keeps working when a server is down
+
+When no embedding server answers, `/recall` now answers from a keyword search and says so, instead of failing. When the Hindsight server fails, the per-prompt recall stops asking it for 5 minutes and answers from the local snapshot; `HINDSIGHT_INJECT_SKIP_SECONDS` changes that, and 0 turns it off. The daily snapshot works again when the server's page export fails. Lines that point to memories now move out of the always-loaded `MEMORY.md` into `MEMORY-catalog.md` by themselves, so the file every session loads stays small.
+
+### Changed: yards stay in their lane
+
+A yard can send messages only to the helpers it started itself, never to the main session or another yard. Every brief names the files its yard will change, and a brief that overlaps another live yard's files is refused unless you say why. A yard starts only Claude Code, or Codex in read-only mode; other agents run outside the session walls and are refused.
+
+### Changed: smaller things you may notice
+
+- A `/clear` you type starts a clean session. Only `/second-wind` and `/clear-handover` carry the work over.
+- The `/second-wind` menu now comes at 35% of the context window and the last call at 40%, down from 45% and 55%, in the main session and every yard alike. An existing `.claude/settings.local.json` keeps its own values; `bash scripts/setup-platform.sh --check` shows any that differ.
+- The Exchange sync also refreshes the Sent folder, every two hours.
+- Sentinel's built-in decline reply puts the "how to reach me urgently" instruction first, in a box.
+- Only the remote models on your trusted list can receive private material, in every place the code checks it. A Gemini consultation script admits one approved Gemini model.
+
+### Fixed
+
+- Daily jobs that failed right after the laptop woke up now retry, and a failure alert that could not be delivered is sent again.
+- `heading-services.py` refused every command; it works again. Removing a timer also stops its running job.
+- Long recordings are transcribed in 20-minute pieces instead of failing, and recordings on a Windows drive under WSL are copied with retries.
+- The market pulse can notify you when its timer runs it.
+- One refused ssh connection no longer reports the memory server unreachable.
+- The context-bar mod no longer leaves a stray file in the session folder. Update it to 0.4.4 with `claude plugin update`.
+- A saved prompt that only waits on open questions is reported as waiting, not as an error.
+- The health check no longer reports the embedding model as present when no model name is set.
 
 ## 3.4.0 (2026-11-25)
 

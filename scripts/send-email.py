@@ -52,6 +52,11 @@ Usage:
         --to "bob@example.org" "carol@example.net" \
         --body "<p>Marlow, Alex, ...</p>"
 
+    # Demo or rehearsal: deliver to an SMTP server on this machine instead of
+    # Exchange (127.0.0.1 or ::1 only; one new message):
+    HEADING_OS_SMTP_SINK=127.0.0.1:1025 python scripts/send-email.py \
+        --to "recipient@example.test" --subject "Test" --body "Hello"
+
     # Most precise: identify the original by exact Exchange item id.
     python scripts/send-email.py --reply --match-id "AAMk..." --body "<p>...</p>"
 
@@ -1178,6 +1183,96 @@ def send_batch(account, messages):
 
 
 # ============================================================
+# Local test inbox (opt-in, loopback only)
+# ============================================================
+
+SINK_ENV = "HEADING_OS_SMTP_SINK"
+
+
+def send_to_local_sink(sink, to, cc, bcc, subject, body, attach):
+    """Deliver one new message to an SMTP server on THIS machine, never Exchange.
+
+    Opt-in by the environment variable named in SINK_ENV, for demos and
+    rehearsals: ``HEADING_OS_SMTP_SINK=127.0.0.1:1025``. Unset, nothing in this
+    script changes. The address must be 127.0.0.1 or ::1 with a port;
+    a host name is refused rather than resolved, because a name can resolve
+    anywhere. The body goes as plain text and no signature is added, because
+    the signature assets are the operator's and a test inbox needs neither.
+    Exits non-zero, having sent nothing, on any refusal or failure.
+    """
+    import ipaddress
+    import mimetypes
+    import smtplib
+    from email.message import EmailMessage
+
+    # Exactly two addresses, not all of 127.0.0.0/8: the switch is for one test
+    # inbox on this machine, and nothing needs a wider allowlist.
+    allowed = {ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("::1")}
+    host, sep, port = sink.rpartition(":")
+    host = host.strip("[]")
+    try:
+        if not sep or ipaddress.ip_address(host) not in allowed:
+            raise ValueError(f"{host!r} is not 127.0.0.1 or ::1")
+        port_n = int(port)
+    except ValueError as e:
+        print(f"[REFUSED] {SINK_ENV}={sink!r}: {e}. It must be 127.0.0.1 or ::1 "
+              f"and a port, for example 127.0.0.1:1025. Nothing was sent.",
+              file=sys.stderr)
+        sys.exit(2)
+
+    msg = EmailMessage()
+    msg["From"] = "heading-os@localhost"
+    msg["To"] = ", ".join(to)
+    if cc:
+        msg["Cc"] = ", ".join(cc)
+    msg["Subject"] = subject
+    msg.set_content(body)
+    # The same record-level refusal the Exchange path applies (build_attachments):
+    # a loopback address says nothing about whether the server on it relays.
+    for raw in attach or []:
+        if not Path(raw).is_file():
+            print(f"[ERROR] attachment not found: {raw}. Nothing was sent.")
+            sys.exit(1)
+        refusal = publish_refusal(Path(raw))
+        if refusal:
+            print(f"[REFUSED] refusing to attach {Path(raw).name}: {refusal}. "
+                  f"Nothing was sent.", file=sys.stderr)
+            sys.exit(2)
+    names = []
+    for raw in attach or []:
+        path = Path(raw)
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            print(f"[ERROR] attachment {raw}: {e}. Nothing was sent.")
+            sys.exit(1)
+        ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        maintype, _, subtype = ctype.partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=path.name)
+        names.append(path.name)
+
+    try:
+        with smtplib.SMTP(host, port_n, timeout=10) as server:
+            refused = server.send_message(
+                msg, to_addrs=list(to) + list(cc or []) + list(bcc or []))
+    except (OSError, smtplib.SMTPException) as e:
+        print(f"[ERROR] the local test inbox at {sink} did not take the message: {e}")
+        sys.exit(1)
+    # send_message raises only when EVERY recipient is refused; a partial
+    # refusal comes back as this dict, and must not print as a success.
+    if refused:
+        print(f"[ERROR] the local test inbox refused: {', '.join(sorted(refused))}")
+        sys.exit(1)
+
+    cc_str = f" (CC: {', '.join(cc)})" if cc else ""
+    print(f"[OK] Email sent to {', '.join(to)}{cc_str}")
+    print(f"     Subject: {subject}")
+    if names:
+        print(f"     Attachments: {len(names)} file(s) - {', '.join(names)}")
+    print(f"     Delivered to the local test inbox at {sink}; nothing left this machine.")
+
+
+# ============================================================
 # Main / CLI
 # ============================================================
 
@@ -1325,6 +1420,17 @@ def main():
         print(f"          body: {len(body)} char(s), "
               f"source={'stdin' if args.body_stdin else '--body'}")
         print(f"          attach={args.attach} batch={args.batch}")
+        return
+
+    # The local test inbox replaces Exchange for one new message, and only
+    # when the operator's environment names it; see send_to_local_sink.
+    sink = os.environ.get(SINK_ENV, "").strip()
+    if sink:
+        if args.batch or threaded_mode:
+            parser.error(f"{SINK_ENV} supports one new message only, not --batch "
+                         f"or a reply or forward")
+        send_to_local_sink(sink, args.to, args.cc, args.bcc, args.subject,
+                           args.body, args.attach)
         return
 
     # Batch mode: amortise exchangelib import + Account build over N messages.

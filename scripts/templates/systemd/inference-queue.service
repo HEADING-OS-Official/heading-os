@@ -1,0 +1,30 @@
+[Unit]
+Description=HEADING OS local inference queue: load, drain and unload Lemonade models (HOS-438)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+# The timer starts this unit every minute, and every one of those starts counts
+# toward the start limit. 600 s and 20 leave a healthy timer far below it (at
+# most 13 starts in one window: 11 minute marks, one shifted by the timer's
+# accuracy, one boot catch-up) and refuse only something starting it about
+# twice as often as the timer does.
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+WorkingDirectory={{WORKSPACE}}
+# Serves every queued request in `runtime:inference-queue/state`, the model with
+# the earliest deadline first. A model stays loaded after its rows; loading
+# another model first unloads it; the idle sweep then unloads any loaded model,
+# pinned or not, idle for five minutes. Models named in keep_loaded in
+# config/inference-hosts.yaml are exempt from both rules (HOS-459). A failed load, unload or health call exits 1 with
+# the rows still queued; there is no Restart=, because the timer runs it again
+# within a minute, and OnFailure= alerts (unit-failure-alert sends one alert
+# for a run of failures, until a pass succeeds or 24 hours pass). A drain
+# already running (the timer's previous pass, or a job serving its own rows)
+# makes this one exit 0 at once.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/inference-queue.py drain
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

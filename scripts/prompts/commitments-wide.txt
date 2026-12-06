@@ -1,0 +1,19 @@
+You read one message thread of {operator}, CEO of {company}. The thread is an email, a Telegram chat or a Mattermost chat, in English or Russian. Today's date is {today}.
+
+List EVERY place where someone might be promising or agreeing to do something in the future. Be generous: include anything doubtful, a later step will check each one. Include:
+- "I will ...", "we will ...", "сделаю", "посмотрю", "I'll check and let you know";
+- promises that depend on an event ("once received, we will share ...", "как получу, перешлю");
+- short acceptances of a request, proposal, plan or invitation ("yes", "ok", "sure", "да", "давай", an accepted calendar invitation);
+- meetings or calls that were agreed, and any later move of them;
+- promises from {operator} and promises from the other people, each as its own item.
+
+For each candidate output one object:
+- "quote": the exact words of the promise or acceptance, short
+- "owner": who would do the action
+- "counterpart": for whom
+- "what": the action, in English, one short sentence
+
+Answer with ONLY a JSON array, no prose and no code fences. If there is nothing at all, answer [].
+
+{context}Thread:
+{text}

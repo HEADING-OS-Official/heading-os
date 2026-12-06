@@ -103,6 +103,20 @@ fi
 # a yard that a human is not sitting at, the asking reached nobody: the agent
 # stalled on a dialog with no reader, which is how a yard came to look alive with
 # nothing happening in it.
+#
+# WHAT `HEADING_OS_AGENT_CMD` MAY NAME (HOS-434). Those walls are Claude Code
+# PreToolUse hooks, so they hold `claude` and nothing else. At step 11,
+# `scripts/utils/yard_agent_command.py` judges the command, and this script
+# starts no agent unless it answers 0. The text may hold only plain characters
+# (letters, digits, `_ . / = : @ + -`, spaces, `; & | ( ) { }`), because it is
+# pasted into the quoted hint lines below. `claude` passes with only
+# `--dangerously-skip-permissions` and `--continue`; `codex` passes only
+# with exactly one `--sandbox read-only` and no flag that lifts or replaces it,
+# because then its OS sandbox holds it; Kimi Code (`kimi`) is refused in every
+# form, because it has no OS sandbox and so no read-only form exists (it
+# reviews through scripts/kimi-consult.py instead); any other program is
+# refused. MEASURED 2026-11-24: yards w146 and w147 ran Kimi and Codex through
+# this variable, outside every wall.
 AGENT_CMD="${HEADING_OS_AGENT_CMD:-claude --dangerously-skip-permissions}"
 AUTOSTART="${HEADING_OS_AUTOSTART:-1}"
 BOOTSTRAP_VERSION="5.0"
@@ -787,6 +801,23 @@ write_status "in_progress" 10
 # ─────────────────────────────────────────────────────────────
 LAST_STEP=11
 write_status "ok" 11
+
+# IS THIS AN AGENT OUR WALLS CAN HOLD? (HOS-434) Asked once, here, before the
+# occupancy scan and both launch branches, so no road starts it. Every exit
+# but 0 refuses, a missing .venv or module included: fail closed. The contour
+# is intact, so the status file keeps `ok` at step 11; the exit is 3, "contour
+# ok, agent not started", and no "start it as" hint is printed, because the
+# command it would print is the one refused.
+AGENT_REFUSAL_FILE="$WT_PATH/.claude/.yard-agent-refusal"
+if ! AGENT_VERDICT="$("$WT_PATH/.venv/bin/python" "$WT_PATH/scripts/utils/yard_agent_command.py" "$AGENT_CMD" 2>&1)"; then
+  log "agent command REFUSED: $AGENT_CMD"
+  log "reason: ${AGENT_VERDICT:-the check could not run}"
+  printf '%s\nreason: %s\n' "$AGENT_CMD" "${AGENT_VERDICT:-the check could not run}" > "$AGENT_REFUSAL_FILE"
+  badge "refused" "YARD ready, agent REFUSED"
+  log "STOP: the yard is provisioned but its agent was refused (see $AGENT_REFUSAL_FILE)"
+  exit 3
+fi
+
 badge "ok" "YARD ready"
 log "contour intact"
 

@@ -65,6 +65,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now odin-propose.timer 2>/dev/null || true
+    systemctl --user stop odin-propose.service 2>/dev/null || true
     rm -f "$DEST_DIR/odin-propose.service" "$DEST_DIR/odin-propose.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] odin-propose.timer uninstalled."

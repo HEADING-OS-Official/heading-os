@@ -15,7 +15,7 @@ lost server WOULD take with it is what exists nowhere else, and that is what thi
 
   - observations: the consolidated memory units (`memories/list?type=observation`);
   - mental models, with their content, and directives, active or not;
-  - the knowledge-base export bundle (pages, their index, their change logs);
+  - the knowledge-base export bundle (pages, their index, their change logs), or, when the export fails, the pages read one by one without their change logs (`knowledge_base_note` in the manifest);
   - documents with no file behind them: every document of the bank except those mirrored
     from a file of the data repository. The split is `hindsight-sync.py`'s own, reused and
     not rewritten: a document is MIRRORED exactly when `owner_mark()` names no other owner
@@ -41,7 +41,7 @@ Layout, under the snapshot directory:
     current/documents/<stem>.pNNN.md   one or more parts per Hindsight-only document
     current/mental-models/<stem>.pNNN.md
     current/directives/<stem>.md
-    current/knowledge-base/...         the export bundle, verbatim
+    current/knowledge-base/...         the export bundle, verbatim, or the per-page fallback
 
 A text over `PART_CHARS` is cut into parts at line ends, so the local index (which embeds
 at most twelve 700-character chunks of one file) reaches all of it. Every file is
@@ -53,7 +53,12 @@ equal the one in `current/` is hard-linked rather than rewritten, so its mtime, 
 what the index's incremental build compares, does not move. Only after every listing came
 back complete (each page carried the same `total` and the distinct ids add up to it, as in
 `hindsight-sync.py list_documents`) and every count was checked is `manifest.json`
-written, `current/` renamed aside and `next-<pid>/` renamed in. Any failure removes
+written. A request the server gave no whole answer to (the link dropped, or its answer
+was cut off) is tried up to four times, `RETRY_WAITS_S` apart, before the run ends as
+incomplete (HOS-474). Observations are the one exception: the bank writes them while they are read,
+so their listing is accepted when its distinct ids reach 99% of the smallest total seen
+during the pass (`list_moving`), and the manifest's `observations_note` says how far the
+total moved. The manifest is then written, `current/` renamed aside and `next-<pid>/` renamed in. Any failure removes
 `next-<pid>/` and leaves the last good snapshot untouched; a crash between the two renames
 is repaired at the start of the next run.
 
@@ -67,6 +72,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -107,6 +113,8 @@ FORMAT = 1
 PART_CHARS = 8000
 PAGE = 1000
 FETCH_WORKERS = 8
+#: Seconds between the attempts of one request the server gave no whole answer to.
+RETRY_WAITS_S = (5, 15, 45)
 KINDS = ("observations", "documents", "mental-models", "directives", "knowledge-base")
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
 MEMORY_INDEX = ROOT / "scripts" / "memory-index.py"
@@ -147,8 +155,25 @@ def is_mirrored(doc: dict, files: set[str], led: dict[str, dict], root: Path, sk
 # ============================================================
 
 
+def _retrying(what: str, fn):
+    """`fn()`, tried again after `ServerUnreachable` up to four attempts in all, else
+    `Incomplete`. An `HTTPError` is an answer and is never retried. Applied in `_get` and
+    around the document listing of `collect` only, so retries never nest."""
+    attempts = len(RETRY_WAITS_S) + 1
+    for n in range(1, attempts + 1):
+        try:
+            return fn()
+        except sync_module().ServerUnreachable as exc:
+            if n == attempts:
+                raise Incomplete(f"{what}: server unreachable after {attempts} attempts") from exc
+            cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "ServerUnreachable"
+            print(f"hindsight-snapshot: retry {n + 1}/{attempts} after {cause}: {what}", file=sys.stderr)
+            time.sleep(RETRY_WAITS_S[n - 1])
+    raise AssertionError("unreachable")  # the loop returns or raises on its last attempt
+
+
 def _get(api: str, path: str, key: str) -> dict:
-    return sync_module()._api("GET", f"{api}{path}", key)
+    return _retrying(path, lambda: sync_module()._api("GET", f"{api}{path}", key))
 
 
 def list_paged(api: str, key: str, path: str, page: int = PAGE, attempts: int = 3) -> list[dict]:
@@ -193,7 +218,11 @@ def list_whole(api: str, key: str, path: str, attempts: int = 3) -> list[dict]:
     (consolidation writes continuously), while a single request with a limit above the
     total came back whole (items equal to its own total, all ids distinct) in 31 s. The
     total is asked first, the limit set above it with room to grow, and the answer is
-    accepted only when it carries every item its own total names."""
+    accepted only when it carries every item its own total names.
+
+    Unused since HOS-473: the server now answers at most 1,000 items per request (MEASURED
+    2026-12-03, "1000 distinct ids in one answer against its own total" of a far larger
+    bank), so one request can no longer hold the whole listing; `list_moving` replaced it."""
     sep = "&" if "?" in path else "?"
     why = "no attempt made"
     for _ in range(attempts):
@@ -209,6 +238,43 @@ def list_whole(api: str, key: str, path: str, attempts: int = 3) -> list[dict]:
             return items
         why = f"{path}: {len(ids)} distinct ids in one answer against its own total of {total}"
     raise Incomplete(why)
+
+
+#: The share of the smallest total seen that a moving listing must reach.
+MOVING_FLOOR = 0.99
+
+
+def list_moving(api: str, key: str, path: str, page: int = PAGE) -> tuple[list[dict], str]:
+    """Every item of a listing that moves while it is paged, with a note, or `Incomplete`.
+
+    Pages with limit/offset until a page comes back empty or the offset reaches the latest
+    total seen, keeping one item per id. The bank writes while it is read, so neither the
+    exact rule of `list_paged` nor the single answer of `list_whole` can hold; the result
+    is accepted when its distinct ids reach `MOVING_FLOOR` of the SMALLEST total seen
+    during the pass. No stable sort or cursor parameter is sent: none is used anywhere in
+    this engine against the server, and none is guessed."""
+    sep = "&" if "?" in path else "?"
+    by_id: dict[str, dict] = {}
+    totals: list[int] = []
+    offset = 0
+    while True:
+        body = _get(api, f"{path}{sep}limit={page}&offset={offset}", key)
+        got, t = body.get("items"), body.get("total")
+        if not isinstance(got, list) or not isinstance(t, int):
+            raise Incomplete(f"{path}: the listing carried no items or no total")
+        totals.append(t)
+        for x in got:
+            if isinstance(x, dict) and str(x.get("id") or ""):
+                by_id.setdefault(str(x["id"]), x)
+        offset += len(got)
+        if not got or offset >= t:
+            break
+    low, high = min(totals), max(totals)
+    if len(by_id) < MOVING_FLOOR * low:
+        raise Incomplete(f"{path}: {len(by_id)} distinct ids against the smallest total seen, {low} "
+                         f"(at least {MOVING_FLOOR:.0%} needed)")
+    return list(by_id.values()), (f"observations: {len(by_id)} captured against a total that moved "
+                                  f"between {low} and {high}")
 
 
 def fetch_document(api: str, bank: str, key: str, doc_id: str) -> dict:
@@ -324,7 +390,7 @@ def directive_files(d: dict) -> dict[str, bytes]:
 
 
 def bundle_files(files: list) -> dict[str, bytes]:
-    """The export bundle verbatim, each path kept inside `knowledge-base/`; a log goes to `logs/`
+    """The export bundle, or the per-page fallback's files, verbatim, each path kept inside `knowledge-base/`; a log goes to `logs/`
     so the index layer (non-recursive there) never embeds a change log."""
     out = {}
     for f in files:
@@ -336,6 +402,55 @@ def bundle_files(files: list) -> dict[str, bytes]:
     return out
 
 
+def _index_lines(nodes: list, depth: int) -> list[str]:
+    """The lines of `index.md` under one level of the pages tree: a folder as a bold line ending
+    `/`, a page as a link with its description, children two spaces deeper per level."""
+    pad = "  " * depth
+    lines = []
+    for n in nodes:
+        name = str(n.get("name") or "")
+        if n.get("kind") == "folder":
+            lines.append(f"{pad}- **{name}/**")
+        else:
+            desc = n.get("description")
+            sep = f" \u2014 {desc}" if desc else ""
+            lines.append(f"{pad}- [{name}](./{n['id']}.md){sep}")
+        lines.extend(_index_lines(n.get("children") or [], depth + 1))
+    return lines
+
+
+def pages_fallback(api: str, bank: str, key: str) -> list[dict]:
+    """The pages read one by one when the export fails: `index.md` built from the tree and one
+    file per page holding its `markdown` verbatim; no change logs. Same shape as the export's
+    `files`, or `Incomplete`: never a bundle with a page missing."""
+    try:
+        roots = _get(api, f"/v1/default/banks/{bank}/pages/tree", key).get("roots")
+    except urllib.error.HTTPError as exc:
+        raise Incomplete(f"pages tree: HTTP {exc.code}") from exc
+    if not isinstance(roots, list):
+        raise Incomplete("the pages tree carried no roots")
+    files = []
+
+    def walk(nodes: list) -> None:
+        for n in nodes:
+            if n.get("kind") == "page":
+                page_id = str(n.get("id"))
+                quoted = urllib.parse.quote(page_id, safe="")
+                try:
+                    body = _get(api, f"/v1/default/banks/{bank}/pages/{quoted}", key)
+                except urllib.error.HTTPError as exc:
+                    raise Incomplete(f"page {page_id!r}: HTTP {exc.code}") from exc
+                if str(body.get("id")) != page_id or not isinstance(body.get("markdown"), str):
+                    raise Incomplete(f"page {page_id!r} came back without its markdown")
+                files.append({"path": f"{page_id}.md", "content": body["markdown"]})
+            walk(n.get("children") or [])
+
+    walk(roots)
+    head = ["---", 'type: "index"', 'title: "Pages"', "---", "", "# Pages", ""]
+    index = "\n".join(head + _index_lines(roots, 0)) + "\n"
+    return [{"path": "index.md", "content": index}, *files]
+
+
 # ============================================================
 # take
 # ============================================================
@@ -345,16 +460,33 @@ def collect(api: str, bank: str, key: str, root: Path) -> tuple[dict[str, bytes]
     """Every file of a snapshot and its manifest, or `Incomplete`. Reads only."""
     sync = sync_module()
     files, led, skip = sync._cleanup_inputs(root)
-    docs, why = sync.list_documents(api, bank, key)
+    docs, why = _retrying("documents listing", lambda: sync.list_documents(api, bank, key))
     if docs is None:
         raise Incomplete(f"documents: {why}")
     only = sorted(i for i, d in docs.items() if not is_mirrored(d, files, led, root, skip))
     with ThreadPoolExecutor(FETCH_WORKERS) as pool:
         fetched = list(pool.map(lambda i: fetch_document(api, bank, key, i), only))
-    observations = list_whole(api, key, f"/v1/default/banks/{bank}/memories/list?type=observation")
+    observations, observations_note = list_moving(api, key, f"/v1/default/banks/{bank}/memories/list?type=observation")
     models = list_paged(api, key, f"/v1/default/banks/{bank}/mental-models?detail=content", page=100)
     directives = list_paged(api, key, f"/v1/default/banks/{bank}/directives?active_only=false", page=100)
-    bundle = _get(api, f"/v1/default/banks/{bank}/knowledge-base/export", key).get("files")
+    knowledge_base_note = None
+    export_path = f"/v1/default/banks/{bank}/knowledge-base/export"
+    cause = None
+    try:
+        bundle = _get(api, export_path, key).get("files")
+    except urllib.error.HTTPError as exc:
+        if not 500 <= exc.code <= 599:
+            raise
+        cause = f"HTTP {exc.code}"
+    except Incomplete as exc:
+        # Only the export's own retries running out; any other Incomplete still fails the run.
+        if not isinstance(exc.__cause__, sync.ServerUnreachable):
+            raise
+        cause = str(exc)
+    if cause is not None:
+        print(f"hindsight-snapshot: pages export failed ({cause}); reading the pages one by one", file=sys.stderr)
+        bundle = pages_fallback(api, bank, key)
+        knowledge_base_note = f"pages export failed ({cause}); pages read one by one, refresh history omitted"
     if not isinstance(bundle, list):
         raise Incomplete("the knowledge-base export carried no files")
     out: dict[str, bytes] = {}
@@ -371,7 +503,8 @@ def collect(api: str, bank: str, key: str, root: Path) -> tuple[dict[str, bytes]
               "directives": len(directives), "knowledge-base-files": len(bundle)}
     manifest = {"format": FORMAT, "bank": bank,
                 "taken_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "counts": counts, "documents_listed": len(docs),
+                "counts": counts, "observations_note": observations_note,
+                "knowledge_base_note": knowledge_base_note, "documents_listed": len(docs),
                 "documents_mirrored_from_files": len(docs) - len(fetched), "files": len(out),
                 "bytes": sum(len(b) for b in out.values()), "sha256": tree_digest(out)}
     return out, manifest
@@ -501,6 +634,8 @@ def cmd_take(args) -> int:
     print(f"snapshot of bank {m['bank']} at {m['taken_at']}: {base / CURRENT}")
     print("  " + ", ".join(f"{k} {v}" for k, v in m["counts"].items()))
     print(f"  documents listed {m['documents_listed']}, mirrored from files {m['documents_mirrored_from_files']}")
+    if m.get("knowledge_base_note"):
+        print(f"  knowledge base: {m['knowledge_base_note']}")
     print(f"  files {m['files']}: unchanged {m['unchanged_files']}, new or changed {m['new_or_changed_files']}, "
           f"removed {m['removed_files']}; {size} bytes")
     return 0
@@ -675,8 +810,8 @@ def recall_hindsight(text: str, top_k: int, timeout: float) -> list[dict]:
 def lookup(text: str, top_k: int = 6, timeout: float = 15.0, base: Path | None = None) -> dict:
     try:
         return {"source": "hindsight", "hits": recall_hindsight(text, top_k, timeout)}
-    except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
-        why = f"{type(exc).__name__}: {exc}"
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError, http.client.HTTPException) as exc:
+        why = f"{type(exc).__name__}: {exc}"  # a cut-off answer (HTTPException) is no answer either
     out = snapshot_answer(text, top_k, base=base)
     out["hindsight_unavailable"] = why
     return out
@@ -956,10 +1091,12 @@ def hook_scenario(tmp: Path, hook_source: Path, api: str, snapshot_delay: float 
 
 
 def _st_the_prompt_hook_answers_from_the_snapshot_when_hindsight_is_down(tmp: Path) -> None:
+    from unittest import mock  # noqa: PLC0415 - self-test only; `query` is on the per-prompt path
     down = hook_scenario(tmp, HOOK, _closed_port())
     ctx = json.loads(down)["hookSpecificOutput"]["additionalContext"]
     assert 'source="hindsight-snapshot"' in ctx and "snapshot of 2026-01-02" in ctx and "obs-001" in ctx, ctx
-    with _serve(_Bank()) as api:
+    # The first run left an outage record; the second must still ask the server (HOS-473).
+    with _serve(_Bank()) as api, mock.patch.dict(os.environ, {"HINDSIGHT_INJECT_SKIP_SECONDS": "0"}):
         up = json.loads(hook_scenario(tmp, HOOK, api))["hookSpecificOutput"]["additionalContext"]
     assert 'source="hindsight"' in up and "snapshot" not in up, up
     runs = [json.loads(x) for x in (tmp / "state" / "runs.jsonl").read_text(encoding="utf-8").splitlines()]

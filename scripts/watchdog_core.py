@@ -52,7 +52,7 @@ logger = logging.getLogger("x31c.watchdog")
 # Defaults when config carries no per-daemon cadence.
 DEFAULT_EXPECTED_S = 60
 DEFAULT_GRACE_S = 120
-DEFAULT_REALERT_MIN = 30
+DEFAULT_REALERT_MIN = 360  # 6 h (HOS-478, bot audit 2026-12-04, rec 11); the first alert stays immediate
 
 # The full fleet the spine knows about. This is the fallback expected set when a
 # host declares no `daemon.watchdog.expect` scope. The fleet is split across
@@ -573,7 +573,9 @@ def _dedup(state: dict, key: str, bad: bool, summary: str, detail: str,
 
 
 def _classify_services(read: dict, state: dict, now: datetime, in_boot_grace: bool,
-                       realert_window: timedelta, alert_fn, counters: _Counters) -> list[dict]:
+                       realert_window: timedelta, alert_fn, counters: _Counters,
+                       in_resume: bool = False) -> list[dict]:
+    """Service rows; a down service inside the boot or the resume grace is `grace` (HOS-475)."""
     rows = []
     for unit, props in sorted(read["services"].items()):
         active, sub = props.get("ActiveState", ""), props.get("SubState", "")
@@ -587,7 +589,7 @@ def _classify_services(read: dict, state: dict, now: datetime, in_boot_grace: bo
         down = not (active == "active" and sub == "running")
         key = f"service:{unit}"
         fired = False
-        if down and in_boot_grace:
+        if down and (in_boot_grace or in_resume):
             status = "grace"
             state.setdefault(key, {"state": "grace"})  # listed if systemd turns unreadable
         else:
@@ -702,7 +704,7 @@ def _check_systemd(reader: SystemdReader, cfg: dict, state: dict, now: datetime,
         boot = None
     in_boot = boot is not None and (now - boot).total_seconds() < BOOT_GRACE_S
     services = _classify_services(read, state, now, in_boot, realert_window,
-                                  alert_fn, counters)
+                                  alert_fn, counters, in_resume=in_resume)
     timers = _classify_timers(read, state, now, in_boot or in_resume, realert_window,
                               alert_fn, counters)
     # Dedup memory of a unit no longer enabled would read `unknown` on the
@@ -724,6 +726,13 @@ def _default_alert():
     return alert.alert
 
 
+def _send_unit_failures(summary: str, detail: str) -> bool:
+    """Send the grouped unit failures; True when Telegram accepted it (HOS-478)."""
+    from scripts.utils.alert import alert
+
+    return bool(alert("critical", summary, detail, source="unit-failure-alert").get("telegram"))
+
+
 def _delivered(result) -> bool:
     """True when an alert reached a channel a human reads.
 
@@ -743,6 +752,98 @@ def _delivered(result) -> bool:
     return any(v for k, v in result.items() if k != "log")
 
 
+def _classify_heartbeats(workspace_root: Path, cadence: dict[str, tuple[int, int]],
+                         threshold_override: float | None, state: dict, now: datetime,
+                         trusted: bool, realert_window: timedelta, alert_fn,
+                         counters: _Counters, in_resume: bool = False) -> list[dict]:
+    """Heartbeat rows for one pass; a silent or missing beat inside the resume grace is `grace`."""
+    daemons: list[dict] = []
+    for name, (expected, grace) in cadence.items():
+        threshold = threshold_override if threshold_override is not None else (expected + grace)
+        record = _read_beat(workspace_root, name)
+        status = classify(record, threshold, now)
+        age = _age_seconds(record, now)
+        prev = state.get(name) if isinstance(state.get(name), dict) else {}
+        prev_state = prev.get("state", "ok")
+        last_alert = parse_iso(prev.get("last_alert_ts"))
+        fired = False
+        starting_since = None
+        if status == "missing" and trusted:
+            if name not in state:
+                # Started, first beat not yet written (HOS-339): no alert yet.
+                starting_since = now
+            elif prev_state == "starting":
+                since = parse_iso(prev.get("since"))
+                if since is not None and (now - since).total_seconds() <= threshold:
+                    starting_since = since
+
+        if starting_since is not None:
+            status = "starting"
+            state[name] = {"state": "starting", "since": starting_since.isoformat()}
+        elif status in ("silent", "missing") and in_resume:
+            # HOS-475: a beat missed across a sleep is not a dead daemon; the
+            # same resume grace services and timers get, written as they write it.
+            status = "grace"
+            state.setdefault(name, {"state": "grace"})
+        elif status in ("silent", "missing"):
+            should_alert = (
+                prev_state != "down"
+                or last_alert is None
+                or (now - last_alert) >= realert_window
+            )
+            if should_alert:
+                if status == "missing":
+                    summary = f"daemon {name} missing - no heartbeat"
+                else:
+                    summary = f"daemon {name} silent {format_age(age or 0)}"
+                detail = (
+                    f"expected a liveness beat within {threshold}s; "
+                    f"watchdog at {now.isoformat()}"
+                )
+                delivered = _delivered(
+                    alert_fn("critical", summary, detail, source="watchdog"))
+                fired = True
+                counters.fired += 1
+                if not delivered:
+                    counters.undelivered += 1
+                state[name] = {
+                    "state": "down",
+                    "condition": status,
+                    "last_alert_ts": now.isoformat(),
+                }
+            else:
+                # Still down, within the re-alert window: keep the prior stamp.
+                state[name] = {
+                    "state": "down",
+                    "condition": status,
+                    "last_alert_ts": prev.get("last_alert_ts"),
+                }
+        else:  # ok
+            if prev_state == "down":
+                # Recovery is `info`, which `alert()` routes to the log ONLY by
+                # design. It is deliberately not counted as undelivered: a
+                # severity that has no other channel cannot fail to use one.
+                alert_fn(
+                    "info",
+                    f"daemon {name} heartbeat resumed",
+                    f"recovered at {now.isoformat()}",
+                    source="watchdog",
+                )
+                fired = True
+                counters.fired += 1
+            state[name] = {"state": "ok"}
+
+        daemons.append({
+            "daemon": name,
+            "status": status,
+            "age_s": int(age) if isinstance(age, (int, float)) else None,
+            "threshold_s": threshold,
+            "fired": fired,
+        })
+
+    return daemons
+
+
 def check_once(
     workspace_root: Path,
     *,
@@ -753,6 +854,7 @@ def check_once(
     realert_min: int | None = None,
     threshold_override: float | None = None,
     systemd: SystemdReader | None = None,
+    presence_io: bool = True,
 ) -> dict:
     """Run one watchdog pass: classify each configured daemon, fire deduped
     alerts on a missed beat, persist dedup state, and return a report.
@@ -764,16 +866,50 @@ def check_once(
 
     Then every enabled user service that is not oneshot (``down`` unless
     active/running) and every enabled user timer (``stale`` past twice its
-    period plus 30 min), with a boot grace and, for timers, a resume grace
-    (HOS-397). ``threshold_override`` applies to heartbeat rows only.
+    period plus 30 min), with a boot grace for services and timers (HOS-397)
+    and a resume grace after a sleep for heartbeats, services and timers
+    (HOS-397, HOS-475). ``threshold_override`` applies to heartbeat rows only.
 
     Args are injectable so tests drive the clock, the alert sink, the state
     file, the cadence and the systemd reader (``systemd``; None reads the live
     user manager) without touching the live workspace or Telegram.
+
+    ``presence_io`` (HOS-475): each pass appends itself to the laptop presence
+    record and sends the held alerts whose grace ended; since HOS-478 it also
+    drains the unit-failure queue (``scripts/utils/unit_failure_queue.py``).
+    False skips all three, for a caller that drives this pass with an injected
+    clock.
     """
     now = now or _now()
     if alert_fn is None:
         alert_fn = _default_alert()
+    if presence_io:
+        from scripts.utils import presence
+
+        # Two calls, two handlers, at the call site (K008): neither may stop a
+        # watchdog pass, and each failure is said in the journal.
+        try:
+            presence.record_pass(now)
+        except Exception as exc:  # noqa: BLE001 - the presence record must never stop a pass
+            logger.warning("watchdog: presence pass not recorded: %s: %s",
+                           type(exc).__name__, exc)
+        try:
+            for key, outcome in presence.release_due(now):
+                logger.info("watchdog: held alert %s %s", key, outcome)
+        except Exception as exc:  # noqa: BLE001 - a failed release is retried next pass
+            logger.warning("watchdog: held alerts not released: %s: %s",
+                           type(exc).__name__, exc)
+        # HOS-478: the queued unit failures go out as one alert, the oldest at
+        # most 10 minutes after it was queued; this pass is the only drain.
+        try:
+            from scripts.utils import unit_failure_queue
+
+            drained = unit_failure_queue.drain(_send_unit_failures, now)
+            if drained:
+                logger.info("watchdog: sent %d queued unit failure(s)", drained)
+        except Exception as exc:  # noqa: BLE001 - an unsent queue is retried next pass
+            logger.warning("watchdog: unit failure queue not drained: %s: %s",
+                           type(exc).__name__, exc)
     if state_path is None:
         try:
             state_path = (data_write_dir("runtime:daemon-watchdog/state")
@@ -809,7 +945,6 @@ def check_once(
             logger.warning("watchdog: dedup state unreadable (%s); no daemon is "
                            "given a start-up grace this pass", type(exc).__name__)
             trusted = False
-    daemons: list[dict] = []
     # `alerts_fired` counts alerts RAISED. `alerts_undelivered` counts the ones
     # that reached no channel beyond the log, which is the number that decides
     # whether a human learned about a dead daemon. `alert()` has always returned
@@ -821,87 +956,18 @@ def check_once(
     alerts_fired = 0
     alerts_undelivered = 0
 
-    for name, (expected, grace) in cadence.items():
-        threshold = threshold_override if threshold_override is not None else (expected + grace)
-        record = _read_beat(workspace_root, name)
-        status = classify(record, threshold, now)
-        age = _age_seconds(record, now)
-        prev = state.get(name) if isinstance(state.get(name), dict) else {}
-        prev_state = prev.get("state", "ok")
-        last_alert = parse_iso(prev.get("last_alert_ts"))
-        fired = False
-        starting_since = None
-        if status == "missing" and trusted:
-            if name not in state:
-                # Started, first beat not yet written (HOS-339): no alert yet.
-                starting_since = now
-            elif prev_state == "starting":
-                since = parse_iso(prev.get("since"))
-                if since is not None and (now - since).total_seconds() <= threshold:
-                    starting_since = since
-
-        if starting_since is not None:
-            status = "starting"
-            state[name] = {"state": "starting", "since": starting_since.isoformat()}
-        elif status in ("silent", "missing"):
-            should_alert = (
-                prev_state != "down"
-                or last_alert is None
-                or (now - last_alert) >= realert_window
-            )
-            if should_alert:
-                if status == "missing":
-                    summary = f"daemon {name} missing - no heartbeat"
-                else:
-                    summary = f"daemon {name} silent {format_age(age or 0)}"
-                detail = (
-                    f"expected a liveness beat within {threshold}s; "
-                    f"watchdog at {now.isoformat()}"
-                )
-                delivered = _delivered(
-                    alert_fn("critical", summary, detail, source="watchdog"))
-                fired = True
-                alerts_fired += 1
-                if not delivered:
-                    alerts_undelivered += 1
-                state[name] = {
-                    "state": "down",
-                    "condition": status,
-                    "last_alert_ts": now.isoformat(),
-                }
-            else:
-                # Still down, within the re-alert window: keep the prior stamp.
-                state[name] = {
-                    "state": "down",
-                    "condition": status,
-                    "last_alert_ts": prev.get("last_alert_ts"),
-                }
-        else:  # ok
-            if prev_state == "down":
-                # Recovery is `info`, which `alert()` routes to the log ONLY by
-                # design. It is deliberately not counted as undelivered: a
-                # severity that has no other channel cannot fail to use one.
-                alert_fn(
-                    "info",
-                    f"daemon {name} heartbeat resumed",
-                    f"recovered at {now.isoformat()}",
-                    source="watchdog",
-                )
-                fired = True
-                alerts_fired += 1
-            state[name] = {"state": "ok"}
-
-        daemons.append({
-            "daemon": name,
-            "status": status,
-            "age_s": int(age) if isinstance(age, (int, float)) else None,
-            "threshold_s": threshold,
-            "fired": fired,
-        })
-
-    # Services and timers (HOS-397). The meta is read before this pass writes it.
+    # The meta is read before this pass writes it; heartbeats, services and
+    # timers share one resume grace (HOS-397, HOS-475).
     meta = state.get("_meta") if isinstance(state.get("_meta"), dict) else {}
     resume_since = _resume_since(meta, now)
+    counters = _Counters()
+    daemons = _classify_heartbeats(workspace_root, cadence, threshold_override, state, now,
+                                   trusted, realert_window, alert_fn, counters,
+                                   in_resume=resume_since is not None)
+    alerts_fired += counters.fired
+    alerts_undelivered += counters.undelivered
+
+    # Services and timers (HOS-397).
     services: list[dict] = []
     timers: list[dict] = []
     systemd_note = None

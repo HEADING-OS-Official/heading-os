@@ -80,6 +80,8 @@ def cmd_retire(args: argparse.Namespace) -> int:
 def cmd_reconcile(args: argparse.Namespace) -> int:
     """Sync the native harness store with canonical auto-memory in CLI mode.
 
+    The hook is retired from SessionStart (2026-12-03, HOS-472); this command is manual only.
+
     Reuses the hook's own native-dir resolver so a bare (hook-stdin) call, which
     no-ops on empty stdin, is never used.
     """

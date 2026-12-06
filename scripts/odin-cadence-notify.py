@@ -302,7 +302,14 @@ def main() -> int:
             rel = p.relative_to(get_data_root())
         except ValueError:
             rel = p
-        if telegram_notify.notify(recipient, f"Odin reflect proposal ready: {rel}"):
+        line = f"Odin reflect proposal ready: {rel}"
+        # HOS-479: the proposal line waits for the next 08:00 morning package;
+        # False means not queued, and it goes directly as before.
+        from scripts.utils import morning_outbox
+
+        if recipient and morning_outbox.add("odin-cadence-notify", line, late="next"):
+            _log(f"propose-only: proposal queued for the next 08:00 morning package: {rel}")
+        elif telegram_notify.notify(recipient, line):
             _log(f"propose-only: proposal delivered to {recipient}: {rel}")
         else:
             _log("propose-only: proposal not delivered (see telegram_notify log)")

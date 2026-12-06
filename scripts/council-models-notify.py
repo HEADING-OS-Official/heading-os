@@ -190,6 +190,15 @@ def _run(args: argparse.Namespace) -> int:
              "OPS_RADAR_TELEGRAM_TARGET, ODIN_CADENCE_TELEGRAM_TARGET all "
              "unset) -- nudge not sent; /prime will backstop")
         return 0
+    # HOS-479: the nudge joins the 08:00 morning package (this timer fires at
+    # 07:50). Queued counts as delivered for the dedup signature; False means
+    # not queued (today's package went, or it is past 09:00) and it goes direct.
+    from scripts.utils import morning_outbox
+
+    if morning_outbox.add("council-models-notify", line, late="direct"):
+        _save_signature(signature)
+        _log(f"nudge queued for the 08:00 morning package: {line}")
+        return 0
     if not telegram_notify.notify(recipient, line):
         _log("nudge not delivered (see telegram_notify log); /prime will backstop")
         return 0

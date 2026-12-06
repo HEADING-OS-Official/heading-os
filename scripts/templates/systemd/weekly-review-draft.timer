@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly review draft (Fridays 18:00, configured timezone; HOS-443)
+
+[Timer]
+# Fridays at 18:00, so the draft is ready for the weekly review. Persistent=true
+# runs a fire missed while the host was off on the next boot.
+OnCalendar=Fri *-*-* 18:00:00 {{TZ}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

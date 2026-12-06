@@ -78,7 +78,7 @@ def _telegram_target(workspace_root: Path) -> str:
     return os.environ.get("ODIN_CADENCE_TELEGRAM_TARGET", "")
 
 
-def _send_telegram(workspace_root: Path, message: str) -> bool:
+def _send_telegram(workspace_root: Path, message: str, source: str = "alert") -> bool:
     """Push a message to Telegram via the dedicated notifications bot.
 
     Returns True on a clean send, False on any failure (missing token,
@@ -97,7 +97,8 @@ def _send_telegram(workspace_root: Path, message: str) -> bool:
     """
     target = _telegram_target(workspace_root)
     try:
-        return telegram_notify.notify(target, message)
+        # `source` names the real caller in the send journal (HOS-478), not this module.
+        return telegram_notify.notify(target, message, source=source or "alert")
     except Exception as exc:  # noqa: BLE001 - a channel failure must not stop an alert
         logger.warning("alert: telegram send failed: %s", exc)
         return False
@@ -143,6 +144,6 @@ def alert(severity: str, summary: str, detail: str = "", *, source: str = "") ->
     tele_msg += f": {summary}"
     if detail:
         tele_msg += f"\n{detail}"
-    fired["telegram"] = _send_telegram(workspace_root, tele_msg)
+    fired["telegram"] = _send_telegram(workspace_root, tele_msg, source or "alert")
 
     return fired

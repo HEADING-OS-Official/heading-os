@@ -17,7 +17,7 @@ x-heading-capability:
     writes the handoff with one command; the Stop hook verifies it and sends
     the command through HERDR.
   when: >
-    At the 45% or 55% menu, or whenever the context feels heavy. For an
+    At the 35% or 40% menu, or whenever the context feels heavy. For an
     always-clear reset use /clear-handover; for a save only use /handover.
 x-heading-routing:
   category: Operations

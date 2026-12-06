@@ -375,6 +375,21 @@ repos:
         pass_filenames: false
         always_run: true
 
+  # One models file (HOS-485). Refuses a local model id hard-coded in engine
+  # code: every local model is a slot of the models file under the registry
+  # name `local-models`, read through scripts/utils/local_models.py. Python is
+  # read through the AST; YAML, JSON, TOML and shell under scripts/ and config/
+  # line by line. No test: see the hook:local-model-ids entry in
+  # scripts/check-gate-integrity.py.
+  - repo: local
+    hooks:
+      - id: local-model-ids
+        name: HEADING OS one models file (no hard-coded local model id)
+        entry: .venv/bin/python scripts/check-local-model-ids.py
+        language: system
+        pass_filenames: true
+        files: '\.(py|ya?ml|json|toml|sh)$'
+
   # Test-vacuity ratchet. Fails when tests/ gains a test whose every assertion
   # sits inside a loop over a corpus that can come back empty -- the shape that
   # passes because the loop body never ran. The campaign that ended 2026-09-02

@@ -243,14 +243,13 @@ def _report_running(pid) -> int:
 
     Job outcome comes from `ops_signals.exchange_sync_from_log`, the classifier
     the ops radar uses, so the two cannot disagree (HOS-294: the panel printed
-    "daemon up" while every job failed on a missing `email` extra).
+    "daemon up" while every job failed on a missing `email` extra). The FAILING
+    line prints the classifier's own summary, which names the stale job, the
+    Sent folder job included, and the last failure (HOS-456): composed here it
+    gave the main job's age while the Sent job was the one failing.
     """
     sync = exchange_sync_from_log(LOG_FILE, unit_present=True)
     last_ok = _last_job_ok()
-    why = ""
-    if sync["last_failure"]:
-        why = (f"; last failure {_ago(sync['last_failure_age_hours'])}: "
-               f"{sync['last_failure']}")
     if not sync["due"]:
         print(f"🔄 Sync-Exchange: ✅ daemon up pid={pid}, last sync {last_ok}")
         return 0
@@ -260,21 +259,10 @@ def _report_running(pid) -> int:
         # Started recently and its first job has not finished either way.
         print(f"🔄 Sync-Exchange: ⏳ daemon up pid={pid}, first sync not finished yet")
         return 0
-    since = f"last success {last_ok}" if last_ok else "no successful sync on record"
     print(f"🔄 Sync-Exchange: ❌ daemon runs (pid={pid}) but the sync is FAILING: "
-          f"{since}{why}")
+          f"{sync['summary']}")
     # Non-zero, like a dead daemon: the process running is not the sync working.
     return 1
-
-
-def _ago(hours: float | None) -> str:
-    if hours is None:
-        return "at an unknown time"
-    mins = int(hours * 60)
-    if mins < 60:
-        return f"{mins}m ago"
-    h, m = divmod(mins, 60)
-    return f"{h}h{m}m ago" if h < 24 else f"{h // 24}d ago"
 
 
 def _uptime_hours() -> float | None:

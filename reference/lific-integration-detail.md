@@ -1,7 +1,7 @@
-<!-- version: 1.0.0 | last-updated: 2026-10-29 -->
+<!-- version: 1.0.0 | last-updated: 2026-11-26 -->
 # Lific integration: the measured detail
 
-Last Updated: 2026-10-29
+Last Updated: 2026-11-26
 
 Detail file for `.claude/rules/lific.md`. The rule carries the conduct that has to fire without anyone going to look something up. Everything here is fetched when it is needed and costs nothing the rest of the time.
 
@@ -100,6 +100,17 @@ So HELM's merge commit carries one `closes <ID>` per issue the branch finished, 
     MIRIM, THIS ISSUE MUST BE MOVED TO DONE
 
 The sentence lives once in code, as `DONE_REQUEST_MARKER` in `scripts/lific-board.py`. Nothing checks that the two agree, so whoever renames the marker updates this page in the same change.
+
+### A yard's finding
+
+A yard that learns something another task needs (an interface, file or config it changed or must change, a decision, a defect outside its own scope) posts it on its OWN issue, through MCP `add_comment`, as a comment whose first line is `[finding] <one line>`, followed by these four lines:
+
+    Affects: <files, interfaces or issues>
+    Base: <the commit the yard's tree stands on>
+    Urgency: info | blocking
+    Ask: none | <the one question for HELM>
+
+A finding is information only. It never asks another yard to act; HELM reads it, decides, and re-briefs whichever yard has to move. `blocking` means the yard stops and waits; when it goes idle, the Telegram bridge reports the wait to the operator. A yard's messages to other sessions are refused by `check_yard_peer_message_guard` in `.claude/hooks/_dispatch.py` (HOS-433), because a yard instructing a yard is a chain in which no link spoke to the operator.
 
 ### The yard's closing comment (rule item 5)
 

@@ -22,7 +22,7 @@ resolved from the same variables `scripts/ops-radar-notify.py` reads
 recipient variable and no new transport; `telegram_notify` refuses anything
 that is not the operator's own sink, so this is a self-notification in the
 sense of `.claude/rules/lethal-trifecta.md` and needs no click. The radar's
-daily 08:00 push still reports the same outage (`ollama-accel: pinned embed host
+daily morning push still reports the same outage (`ollama-accel: pinned embed host
 down`), so this guard only shortens the time to hearing about it from up to a
 day to about ten minutes.
 
@@ -30,7 +30,8 @@ day to about ten minutes.
 consecutive failures, so a single missed probe (the server restarting, a slow
 answer) says nothing. One line is sent when an outage becomes sustained and one
 when the host answers again after that; nothing in between, however long it
-lasts. The wire carries a label and a count and never an address, the same
+lasts. The "answering again" line waits in the morning outbox for the next
+08:00 package (HOS-479); every DOWN line is sent directly. The wire carries a label and a count and never an address, the same
 sovereignty clause the radar's push keeps (`.claude/skills/radar/SKILL.md`,
 NEVER). The addresses go to the journal, where "nothing answered at <url> or
 <url>" is the next step and "the host is down" would not be.
@@ -42,6 +43,13 @@ What it deliberately does NOT do:
   state lives in the runtime store under the `inference-guard` service; a tree
   whose registry has no such row refuses the state and the guard reports only
   to its journal, leaving the radar's daily push as the operator's channel.
+
+Laptop presence (HOS-475): the DOWN line passes the presence gate of
+`scripts/utils/presence.py` as `inference-guard:inference-host`. Inside the
+30-minute grace after a sleep, shutdown or network loss it is held, and the gate's
+release sends it later, labelled, if the host still does not answer; an outage that
+began during such an absence carries the label. No network failure is recorded
+here: the probe returns only whether the host answered.
 
 Usage:
     python scripts/inference-guard.py check          # probe only; exit 0 up, 1 down. Writes nothing, sends nothing.
@@ -58,6 +66,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -77,6 +86,10 @@ SUSTAINED_FAILURES = AUTOHEAL_ESCALATE
 
 # The recipient chain `scripts/ops-radar-notify.py` resolves, in its order.
 RECIPIENT_ENV_VARS = ("OPS_RADAR_TELEGRAM_TARGET", "ODIN_CADENCE_TELEGRAM_TARGET")
+
+# The presence gate's resource name (HOS-475). One name for the whole set of
+# addresses: an outage here means none of them answered.
+PRESENCE_NAME = "inference-guard:inference-host"
 
 
 @dataclass
@@ -197,11 +210,69 @@ def report(up: bool, *, state_path=_state_path, notify=None) -> None:
 
     previous = _load_state(path)
     state, line = next_state(previous, up)
-    if line and not _deliver(line, notify):
+    if up:
+        try:
+            from scripts.utils import presence
+            presence.mark_ok(PRESENCE_NAME)
+        except Exception as exc:  # noqa: BLE001 - a stale clock only labels a later alert
+            _log(f"presence failure clock not cleared ({type(exc).__name__}: {exc})")
+    elif line:
+        line, notified = _gate_outage(line)
+        state["notified"] = notified
+    if line and up and _queue_recovery(line):
+        # HOS-479: the recovery line waits for the next 08:00 morning package;
+        # queued counts as delivered. Every DOWN line stays a direct send.
+        pass
+    elif line and not _deliver(line, notify):
         # The streak still advances; only `notified` stays as it was, so the
         # next fire computes the same line and tries again.
         state["notified"] = previous.get("notified") is True
     _save_state(path, state)
+
+
+def _gate_outage(line: str) -> tuple[str, object]:
+    """The DOWN line through the presence gate: (line to send now, `notified` to store).
+
+    `notified` is True once the line is sent or the gate's release sent it, and
+    "held" while the gate holds it; `next_state` only treats True as sent, so a
+    held outage that ends sends no "answering again" line for a DOWN line never
+    sent. A gate that cannot run leaves the line to be sent as before.
+    """
+    try:
+        from scripts.utils import presence
+        now = datetime.now(timezone.utc)
+        since = presence.mark_failing(PRESENCE_NAME, now)
+        gated = presence.gate(PRESENCE_NAME, since, now, level="critical", summary=line,
+                              detail="", source="inference-guard", channel="alert")
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: report as before
+        _log(f"presence gate failed ({type(exc).__name__}: {exc}); reporting as before")
+        return line, True
+    if gated.outcome == "hold":
+        _log(f"held until {gated.until.isoformat()}, the laptop just came back: {line}")
+        return "", "held"
+    if gated.outcome == "suppress":
+        rec = gated.record or {}
+        if rec.get("state") == "sent" and not rec.get("released"):
+            # This guard's own send of it was not delivered (a delivered one sets
+            # `notified` and computes no line): try again, as before HOS-475.
+            label = rec.get("label") or ""
+            return (f"{line} ({label})" if label else line), True
+        return "", (True if rec.get("state") == "sent" else "held")
+    if gated.label:
+        return f"{line} ({gated.label})", True
+    return line, True
+
+
+def _queue_recovery(line: str) -> bool:
+    """The "answering again" line into the morning outbox (HOS-479). False: send it directly."""
+    if not _recipient():
+        return False
+    from scripts.utils import morning_outbox
+
+    if morning_outbox.add("inference-guard", line, late="next"):
+        _log(f"queued for the next 08:00 morning package: {line}")
+        return True
+    return False
 
 
 def _deliver(line: str, notify) -> bool:

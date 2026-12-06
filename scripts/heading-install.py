@@ -23,6 +23,8 @@ Usage:
                                     [--repo-name NAME] [--ref TAG]
                                     [--from GIT_URL] [--dry-run]
                                     [--consent all|no|GROUPS]
+                                    [--llm-model NAME] [--embed-model NAME]
+                                    [--stt-model NAME]
   python scripts/heading-install.py --control pause|stop [--target DIR]
 
   --target DIR     where engine/ and data/ go (default: ~/HeadingOS)
@@ -56,6 +58,16 @@ Usage:
                    of a kind not agreed to stops the run and asks first; a run
                    from --answers takes it from the file's `consent` key and
                    never asks. Kept in .env (a "no" never is)
+  --llm-model NAME an install answer: the main language model's name, exactly
+                   as your model server lists it, for slot 1 of your models
+                   file; later leaves it empty
+  --embed-model NAME
+                   an install answer: the embedding model's name, exactly as
+                   your model server lists it, for slot 2 of your models file;
+                   later leaves it empty
+  --stt-model NAME an install answer: the Lemonade speech to text model's name,
+                   exactly as your model server lists it, for slot 4 of your
+                   models file; later leaves it empty
   --control pause|stop
                    ask the install running in --target to pause or stop after
                    the step it is running now; it changes nothing else
@@ -181,6 +193,19 @@ class NeedConsent(Exception):
         self.group = group
 
 
+class NeedModelName(Exception):
+    """Slot `slot` of the models file is empty and no name was given (HOS-492); `flag` asks for it.
+
+    Not a StepFailed, OSError or RuntimeError, so no handler of a step failure catches it.
+    """
+
+    def __init__(self, slot: int, flag: str, role: str):
+        super().__init__(f"slot {slot}")
+        self.slot = slot
+        self.flag = flag
+        self.role = role
+
+
 # ============================================================
 # Context and state
 # ============================================================
@@ -199,6 +224,9 @@ class Ctx:
     consent: str | None = None
     google_client: str | None = None
     google_audience: str | None = None
+    llm_model: str | None = None
+    embed_model: str | None = None
+    stt_model: str | None = None
     bin_dirs: list[Path] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -932,7 +960,7 @@ def run_cliproxy_signin(ctx: Ctx) -> None:
 
 
 # ---- HOS-305: local semantic index ------------------------------------------
-# ollama and bge-m3 in user space, the first build, the hourly refresh; the
+# ollama and the slot 2 embedding model in user space, the first build, the hourly refresh; the
 # logic is in scripts/utils/install_index.py, standard library only.
 
 from scripts.utils import install_index as _index  # noqa: E402
@@ -947,7 +975,148 @@ def run_embedding_server(ctx: Ctx) -> None:
         raise StepFailed(str(exc)) from exc
 
 
-@step("embedding-model", "Search language model bge-m3 (about 1.2 GB, resumes if interrupted)",
+# ---- HOS-492: the names of the local models, in the user's models file -----
+# The engine names no model (HOS-491); slots 1, 2 and 4 of the models file
+# (`local-models`) are filled here from a flag, the answers file or a question.
+
+#: (slot, flag, Ctx field, role in plain words), in the order asked.
+MODEL_SLOTS = ((1, "--llm-model", "llm_model", "the main language model"),
+               (2, "--embed-model", "embed_model", "the embedding model for search"),
+               (4, "--stt-model", "stt_model", "the Lemonade speech to text model"))
+LATER = "later"
+
+
+def models_file(ctx: Ctx) -> Path:
+    """The user's models file, resolved by the installed engine's `scripts/data-path.py`, never joined by hand."""
+    cmd = [str(ctx.python), str(ctx.engine / "scripts" / "data-path.py"), "path", "local-models"]
+    if not ctx.python.exists():
+        raise StepFailed(f"`{' '.join(cmd)}` cannot run: {ctx.python} does not exist yet")
+    proc = subprocess.run(cmd, cwd=str(ctx.engine), env=ctx.env(), capture_output=True, text=True,
+                          errors="replace")
+    lines = (proc.stdout or "").strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        tail = ((proc.stdout + proc.stderr).strip().splitlines() or ["(no output)"])[-1]
+        raise StepFailed(f"`{' '.join(cmd)}` exited {proc.returncode}: {tail}")
+    return Path(lines[-1].strip())
+
+
+def slot_ids(ctx: Ctx, path: Path) -> dict[int, str]:
+    """The `id` of slots 1, 2 and 4 in `path`, read through the engine's interpreter, never this process."""
+    slots = [n for n, *_ in MODEL_SLOTS]
+    code = ("import json, sys; from pathlib import Path; from scripts.utils.local_models import model; "
+            f"print(json.dumps({{n: model(n, path=Path(sys.argv[1])) or '' for n in {slots!r}}}))")
+    proc = subprocess.run([str(ctx.python), "-c", code, str(path)], cwd=str(ctx.engine), env=ctx.env(),
+                          capture_output=True, text=True, errors="replace")
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        tail = ((proc.stdout + proc.stderr).strip().splitlines() or ["(no output)"])[-1]
+        raise StepFailed(f"reading the models file {path} exited {proc.returncode}: {tail}")
+    return {int(k): str(v) for k, v in json.loads(lines[-1]).items()}
+
+
+_SLOT_KEY = re.compile(r"""^(\s+)(?:(\d+)|"(\d+)"|'(\d+)')\s*:\s*(?:#.*)?$""")
+_ID_LINE = re.compile(r"""^(\s+id\s*:)\s*(?:""|'')?\s*(#.*)?$""")
+
+
+def ensure_models_file(path: Path, template: Path) -> None:
+    """Create `path` from `template` when absent: a `.tmp` beside it, then os.replace."""
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(template.read_bytes())
+    os.replace(tmp, path)
+
+
+def fill_slot(path: Path, slot: int, name: str, template: Path) -> bool:
+    """Write `name` into slot `slot`'s empty `id` line of `path`, as text; True when written.
+
+    Creates `path` from `template` when absent. Every other byte stays as it
+    was; an `id` that already holds a value is left alone (False). The write is
+    a `.tmp` beside the file, then os.replace.
+    """
+    ensure_models_file(path, template)
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    in_slots, key_at, indent = False, None, ""
+    for i, line in enumerate(lines):
+        if re.match(r"^slots\s*:", line):
+            in_slots = True
+            continue
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue  # a blank or comment line, at any indentation, ends nothing
+        if in_slots and not line[0].isspace():
+            break  # left the slots map
+        m = _SLOT_KEY.match(line.rstrip("\r\n")) if in_slots else None
+        if m and int(next(g for g in m.groups()[1:] if g)) == slot:
+            key_at, indent = i, m.group(1)
+            break
+    id_at = None
+    if key_at is not None:
+        for j in range(key_at + 1, len(lines)):
+            body = lines[j].rstrip("\r\n")
+            if not body.strip() or body.lstrip().startswith("#"):
+                continue
+            if len(body) - len(body.lstrip()) <= len(indent):
+                break  # the next slot or the end of the map
+            if re.match(r"^\s+id\s*:", body):
+                id_at = j
+                break
+    if id_at is None:
+        raise StepFailed(f"slot {slot} of {path} has no `id` line to fill; set it by hand, then run this again",
+                         rerun_helps=False)
+    body = lines[id_at].rstrip("\r\n")
+    ending = lines[id_at][len(body):]
+    m = _ID_LINE.match(body)
+    if not m:
+        return False  # it already names a model: the file wins
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in name):
+        raise StepFailed(f"the name given for slot {slot} holds a line break or another control character; "
+                         "give the name exactly as your model server lists it", rerun_helps=False)
+    quoted = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    lines[id_at] = f"{m.group(1)} {quoted}" + (f"  {m.group(2)}" if m.group(2) else "") + ending
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(lines), encoding="utf-8")
+    os.replace(tmp, path)
+    return True
+
+
+def check_model_names(ctx: Ctx) -> bool:
+    if not ctx.python.exists():
+        return False
+    try:
+        path = models_file(ctx)
+    except StepFailed:
+        return False
+    if not path.is_file():
+        return False
+    ids = slot_ids(ctx, path)
+    return all(ids.get(n) or getattr(ctx, dest) == LATER for n, _flag, dest, _role in MODEL_SLOTS)
+
+
+@step("model-names", "Names of your local models, kept in your models file", check_model_names, group="home")
+def run_model_names(ctx: Ctx) -> None:
+    path = models_file(ctx)
+    template = ctx.engine / "scripts" / "local-models.example.yaml"
+    ensure_models_file(path, template)  # before any slot, so `later` for all three still leaves the file
+    later = []
+    for n, flag, dest, role in MODEL_SLOTS:
+        value = getattr(ctx, dest)
+        current = slot_ids(ctx, path).get(n, "")
+        if current:
+            if value and value != LATER:
+                print(f"  slot {n}: kept {current}; the file wins over the flag")
+        elif value and value != LATER:
+            fill_slot(path, n, value, template)
+        elif value == LATER:
+            later.append(str(n))
+        else:
+            raise NeedModelName(n, flag, role)
+    if later:
+        print(f"  slots {', '.join(later)} left empty in {path}; fill them there, "
+              "or run this again with --llm-model / --embed-model / --stt-model")
+
+
+@step("embedding-model", "Search language model from slot 2 of your models file (resumes if interrupted)",
       _index.check_model, group="downloads")
 def run_embedding_model(ctx: Ctx) -> None:
     try:
@@ -1432,7 +1601,8 @@ RERUN_FLAGS = (("--target", "target"), ("--mail", "mail"), ("--github-backup", "
                ("--tz", "tz"), ("--proxy-signin", "proxy_signin"), ("--answers", "answers"),
                ("--repo-name", "repo_name"), ("--ref", "ref"), ("--from", "source"),
                ("--google-client", "google_client"), ("--google-audience", "google_audience"),
-               ("--consent", "consent"))
+               ("--consent", "consent"), ("--llm-model", "llm_model"), ("--embed-model", "embed_model"),
+               ("--stt-model", "stt_model"))
 
 MAIL_QUESTION = ("Which mail system do you use? HEADING OS reads your mail and calendar, and nothing "
                  "is ever sent without your approval. You can also connect mail later.",
@@ -1502,6 +1672,9 @@ def fill_answers(ctx: Ctx, args: argparse.Namespace,
     # Never asked here: a step whose group it does not cover asks (run_step, HOS-340).
     ctx.consent = (args.consent or filed.get("consent")
                    or install_answers.consent(ctx.engine, environ=False))
+    # The model names (HOS-492): asked by the model-names step itself, never here.
+    for _slot, _flag, dest, _role in MODEL_SLOTS:
+        setattr(ctx, dest, getattr(args, dest) or filed.get(dest))
     if ctx.mail is None:
         return ("--mail", *MAIL_QUESTION)
     if ctx.github_backup is None:
@@ -1584,7 +1757,7 @@ INSTALLED: dict[str, list[tuple[str, str, str]]] = {
     "cliproxy-signin": [("Your model sign-ins for CLIProxyAPI", "{home}/.cli-proxy-api", "")],
     "embedding-server": [("ollama, the local search engine", "{home}/.local/share/heading-os/ollama", ""),
                          ("ollama in the background", SERVICES_OF + "embedding-server", "")],
-    "embedding-model": [("The search language model bge-m3", "{home}/.local/share/heading-os/ollama/models", "")],
+    "embedding-model": [("The search language model from slot 2", "{home}/.local/share/heading-os/ollama/models", "")],
     "index-build": [("The hourly search index refresh", SERVICES_OF + "memory-index-refresh", "")],
     "lific-binary": [("Lific", "{home}/.local/bin/lific", "")],
     "lific-init": [("Lific's settings and Claude's key for it", "{home}/.config/lific", "")],
@@ -1915,6 +2088,19 @@ def step_loop(ctx: Ctx, ap: argparse.ArgumentParser, args: argparse.Namespace, s
             say = f"The next step, {s.title}, belongs to {words}, which you have not agreed to yet. Do you agree?"
             return status_line("need-answer", say, rerun_command(ap, args, ask="--consent"),
                                consent_options(ctx.consent, need.group))
+        except NeedModelName as need:
+            if args.answers is not None:
+                dest = need.flag.lstrip("-").replace("-", "_")
+                refusal = (f"The answers file gives no {dest}, and an install run from a file never stops "
+                           "to ask. Give a model name, or later.")
+                progress.write(ctx, "failed", i, total, s.title, consent=agreed)
+                print(refusal)
+                return status_line("failed", refusal, "", code=2)
+            progress.write(ctx, "need-answer", i, total, s.title, consent=agreed)
+            say = (f"Which model should slot {need.slot} of your models file use, {need.role}? Type its name "
+                   "exactly as your model server lists it, or choose Later to fill it in yourself.")
+            return status_line("need-answer", say, rerun_command(ap, args, ask=need.flag),
+                               [{"label": "Type the name", "value": FREE}, {"label": "Later", "value": LATER}])
         except WaitingForPerson as wait:
             progress.write(ctx, "waiting-for-person", i, total, s.title, consent=agreed)
             return status_line("waiting-for-person", str(wait), rerun_command(ap, args))
@@ -1968,6 +2154,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--consent", type=_consent_arg, default=None, metavar="all|no|GROUPS",
                     help="the kinds of change you agree to: all, no, or a comma list of "
                          + ", ".join(install_answers.CONSENT_GROUPS))
+    ap.add_argument("--llm-model", default=None, metavar="NAME",
+                    help="an install answer: the main language model's name, exactly as your model server "
+                         "lists it, for slot 1 of your models file; later leaves it empty")
+    ap.add_argument("--embed-model", default=None, metavar="NAME",
+                    help="an install answer: the embedding model's name, exactly as your model server "
+                         "lists it, for slot 2 of your models file; later leaves it empty")
+    ap.add_argument("--stt-model", default=None, metavar="NAME",
+                    help="an install answer: the Lemonade speech to text model's name, exactly as your model "
+                         "server lists it, for slot 4 of your models file; later leaves it empty")
     ap.add_argument("--control", choices=progress.CONTROL_REQUESTS, default=None,
                     help="ask the install running in --target to pause or stop after its current step")
     args = ap.parse_args(argv)

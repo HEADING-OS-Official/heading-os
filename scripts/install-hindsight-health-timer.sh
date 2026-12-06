@@ -67,6 +67,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now hindsight-health.timer 2>/dev/null || true
+    systemctl --user stop hindsight-health.service 2>/dev/null || true
     rm -f "$DEST_DIR/hindsight-health.service" "$DEST_DIR/hindsight-health.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] hindsight-health.timer uninstalled."

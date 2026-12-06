@@ -111,8 +111,10 @@ MACHINE_HOST_ROLES = ("embed", "generate")
 # addresses. `<job>_provider` names the PROGRAM answering at that job's address
 # ("ollama", "lemonade"); `<job>_api_key_env` names the environment variable
 # holding that program's bearer token, and never the token. `generate_model`
-# names the model the generation job asks for. All are optional and all default
-# to today's behaviour when absent: ollama, unauthenticated, `gemma3:4b`.
+# names the model the generation job asks for when slot 1 of the models file
+# (`local-models`) names none. All are optional; absent, the provider is ollama
+# and the request is unauthenticated, and the model is slot 1 or nothing, never
+# a name written here (HOS-491).
 #
 # The generation three arrived 2026-09-23, when the operator asked for the
 # NPU-backed model. They sit beside the addresses rather than in a tracked file
@@ -128,11 +130,6 @@ MACHINE_SETTING_KEYS = (
 # before it builds one; see the module docstring.
 PROVIDER_OLLAMA = "ollama"
 PROVIDER_LEMONADE = "lemonade"
-
-# What `generate_model` means when nothing declares one. This is the literal
-# `scripts/chronicle.py` carried as `MODEL` until 2026-09-23, kept as the default
-# so a clone that declares nothing summarizes exactly as it did before.
-GENERATION_MODEL_DEFAULT = "gemma3:4b"
 
 # Kept short on purpose: this runs before real work, in daemons that must not
 # hang when the Windows side is simply not running.
@@ -619,6 +616,37 @@ def machine_setting(key: str, *, root=None) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+# List-valued machine-local facts, read by `machine_list_setting`. Kept apart
+# from `MACHINE_SETTING_KEYS` because `machine_setting` returns one string.
+MACHINE_LIST_SETTING_KEYS = ("keep_loaded",)
+
+
+def machine_list_setting(key: str, *, root=None) -> list[str]:
+    """One list-valued machine-local fact from `config/inference-hosts.yaml`. [] when unset.
+
+    A value that is not a list of non-empty strings is reported on stderr and
+    read as [], never raised: a bad value then only restores the behaviour of
+    an unset one, and never stops the inference queue or a caller waiting on it.
+
+    Raises:
+        ValueError: unknown key, for the reason `machine_hosts` gives.
+    """
+    if key not in MACHINE_LIST_SETTING_KEYS:
+        raise ValueError(
+            f"unknown inference host list setting {key!r}; "
+            f"expected one of {MACHINE_LIST_SETTING_KEYS}"
+        )
+    value = _machine_payload(root).get(key)
+    if value is None:
+        return []
+    if isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value):
+        return [v.strip() for v in value]
+    sys.stderr.write(
+        f"inference: {key} in {MACHINE_HOSTS_FILE} must be a list of model names; ignoring it\n"
+    )
+    return []
+
+
 def generation_provider(*, root=None) -> str:
     """Which PROGRAM serves the generation host: "ollama" (default) or "lemonade".
 
@@ -656,14 +684,24 @@ def generation_api_key_env(*, root=None) -> str:
     return machine_setting("generate_api_key_env", root=root)
 
 
-def generation_model(*, root=None) -> str:
-    """The model the local summarizer asks for. `GENERATION_MODEL_DEFAULT` when unset.
+# Which slot of the models file (`local-models`, HOS-485) names the generate
+# model. Read here and nowhere else, so every caller moves with it. Slot 1 is
+# the main LLM, shared with commitments (HOS-488).
+GENERATE_MODEL_SLOT = 1
 
-    A second hard-coded constant would be the first one wearing the other hat,
-    so this is read from configuration and moving between models is an edit to
-    `config/inference-hosts.yaml` rather than to code.
+
+def generation_model(*, root=None) -> str:
+    """The model the local summarizer asks for, read at every call.
+
+    Slot `GENERATE_MODEL_SLOT` of the models file first; then `generate_model`
+    in `config/inference-hosts.yaml`; else "" (no fallback model, HOS-491): the
+    entry point about to call the model stops and names the slot.
     """
-    return machine_setting("generate_model", root=root) or GENERATION_MODEL_DEFAULT
+    from scripts.utils import local_models
+
+    return (local_models.model(GENERATE_MODEL_SLOT)
+            or machine_setting("generate_model", root=root)
+            or "")
 
 
 def generation_auth_headers(*, root=None) -> dict:

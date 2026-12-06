@@ -43,6 +43,15 @@ keeps only whether the last window had such requests, under
 (ssh alias of the monitor user), `HINDSIGHT_HEALTH_UI_NAME` (the FQDN served
 through the tunnel), `HINDSIGHT_HEALTH_API_URL` (default http://127.0.0.1:8888),
 `HINDSIGHT_BACKUP_DIR` (shared with backup-pull.py).
+
+Laptop presence (HOS-475): the three problems only the laptop's view raises (the
+tunnel, the web UI, the ssh snapshot) pass the presence gate of
+`scripts/utils/presence.py`. Inside the 30-minute grace after a sleep, shutdown or
+network loss such a problem is held: it is left out of the message and of the saved
+problem set, and the gate's release sends it later, labelled, if it is still failing.
+One that began during such an absence carries the label. The server's own rules pass
+ungated. Network errors these three saw are recorded with the host reached, and the
+backup age line says how many minutes of it the laptop was absent.
 """
 from __future__ import annotations
 
@@ -54,6 +63,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -62,11 +72,41 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.api import load_api_key  # noqa: E402
+from scripts.utils import presence  # noqa: E402
 from scripts.utils.telegram_notify import notify, own_targets  # noqa: E402
 
 STATE = Path.home() / ".local" / "state" / "hindsight-health.json"
 SSH_TIMEOUT_S = 60
+# The memory server's firewall limits ssh connections per 30 seconds per address, so one refused connection is retried once after the window (HOS-460).
+SSH_RETRY_AFTER_S = 35
 EXTRACT_PRIMARY = "gpt-6.1-sol"
+HEADING = "HEADING OS memory server:\n- "
+# The problems only the laptop's view raises, by the text they start with, and the
+# presence resource each is gated as (HOS-475). The server's rules are not here.
+LAPTOP_PROBLEMS = (
+    ("tunnel down or API not ready", "hindsight-health:tunnel"),
+    ("Hindsight API not ready", "hindsight-health:tunnel"),
+    ("web UI", "hindsight-health:webui"),
+    ("server unreachable for the health check", "hindsight-health:snapshot"),
+)
+
+
+def _laptop_key(problem: str) -> str | None:
+    return next((key for prefix, key in LAPTOP_PROBLEMS if problem.startswith(prefix)), None)
+
+
+def _note_network(host: str | None, err, *, ssh: bool = False) -> None:
+    """Record a network error one of the laptop-side checks saw (HOS-475)."""
+    kind = presence.classify_error(err)
+    if kind is None and (isinstance(err, subprocess.TimeoutExpired) or (ssh and "exit 255" in str(err))):
+        kind = "timeout"  # no telling class; a timeout never counts as offline
+    if kind is None or not host:
+        return
+    try:
+        presence.note_network_failure("hindsight-health", host, kind)
+    except Exception as exc:  # noqa: BLE001 - the presence record must not stop the check
+        print(f"hindsight-health: network failure not recorded: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
 
 
 def _setting(name: str, default: str | None = None) -> str:
@@ -96,8 +136,12 @@ server_problems = _load_status_module().problems
 
 
 def _snapshot(host: str, since: str, until: str) -> dict:
-    proc = subprocess.run(["ssh", host, "--", "--since", since, "--until", until], capture_output=True, text=True,
-                          timeout=SSH_TIMEOUT_S, check=False)
+    """Read the server's status snapshot over ssh, retrying once after exit 255 (HOS-460)."""
+    cmd = ["ssh", host, "--", "--since", since, "--until", until]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=SSH_TIMEOUT_S, check=False)
+    if proc.returncode == 255:
+        time.sleep(SSH_RETRY_AFTER_S)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=SSH_TIMEOUT_S, check=False)
     if proc.returncode != 0:
         raise OSError(f"ssh {host} exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
     return json.loads(proc.stdout)
@@ -157,11 +201,13 @@ def extraction_notice(failing_before: bool | None, unrecovered: dict | None,
     return False, None
 
 
-def evaluate(now: datetime, state: dict) -> tuple[list[str], list[dict], dict | None, bool]:
+def evaluate(now: datetime, state: dict, *, record: bool = False
+             ) -> tuple[list[str], list[dict], dict | None, bool]:
     """(problems, proxy events, unrecovered extraction requests, snapshot read). The third
     is None when the server's snapshot does not carry it (an older status script, or a
     read that failed, which then raises its own problem). The last is False when the
-    snapshot could not be read at all, so the caller keeps the window open."""
+    snapshot could not be read at all, so the caller keeps the window open. `record`
+    writes the network errors seen into the presence record (HOS-475)."""
     problems: list[str] = []
     api = _setting("HINDSIGHT_HEALTH_API_URL", "http://127.0.0.1:8888")
     if not api.startswith(("http://", "https://")):
@@ -172,9 +218,13 @@ def evaluate(now: datetime, state: dict) -> tuple[list[str], list[dict], dict | 
                 problems.append(f"Hindsight API not ready ({r.status})")
     except (urllib.error.URLError, OSError) as exc:
         problems.append(f"tunnel down or API not ready: {exc}")
+        if record and not isinstance(exc, urllib.error.HTTPError):
+            _note_network(presence.url_host(api), exc)
     ui = _ui_ok(_setting("HINDSIGHT_HEALTH_UI_NAME"))
     if ui:
         problems.append(ui)
+        if record and ui.startswith("web UI not reachable"):
+            _note_network(presence.url_host("https://127.0.0.1"), ui)
     root = Path(_setting("HINDSIGHT_BACKUP_DIR")).expanduser()
     max_h = float(_setting("HINDSIGHT_HEALTH_BACKUP_MAX_H", "26"))
     last = root / "LAST_VERIFIED"
@@ -184,7 +234,13 @@ def evaluate(now: datetime, state: dict) -> tuple[list[str], list[dict], dict | 
         taken = datetime.strptime(last.read_text(encoding="utf-8").strip(), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
         age_h = (now - taken).total_seconds() / 3600
         if age_h > max_h:
-            problems.append(f"newest verified backup copy here is {age_h:.0f} h old")
+            try:
+                absent = presence.absent_minutes(taken, now)
+            except Exception as exc:  # noqa: BLE001 - the age line stands without the note
+                print(f"hindsight-health: presence not read: {type(exc).__name__}: {exc}", file=sys.stderr)
+                absent = 0
+            note = f" (laptop absent {absent} min of it)" if absent > 0 else ""
+            problems.append(f"newest verified backup copy here is {age_h:.0f} h old{note}")
     events: list[dict] = []
     failures: dict | None = None
     read = False
@@ -199,6 +255,8 @@ def evaluate(now: datetime, state: dict) -> tuple[list[str], list[dict], dict | 
         failures = unrecovered_from(snap)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         problems.append(f"server unreachable for the health check: {exc}")
+        if record and not isinstance(exc, json.JSONDecodeError):
+            _note_network(presence.ssh_hostname(_setting("HINDSIGHT_HEALTH_HOST")), exc, ssh=True)
     return problems, events, failures, read
 
 
@@ -209,11 +267,55 @@ def _send(text: str) -> None:
               " transport refused.", file=sys.stderr)
 
 
+def _gate_laptop_problems(problems: list[str], now: datetime) -> tuple[set[str], set[str], dict[str, str]]:
+    """(held, already sent, labels) for the laptop-side problems, through the presence gate.
+
+    "Already sent" is a problem whose failure the gate suppresses because it was
+    sent before, by this check or by the gate's release: one failure, one
+    message, whatever its wording says this run.
+
+    Every laptop-side check with no problem this run has its failure clock cleared, so
+    a held one resolves rather than being sent. A gate that cannot run leaves the
+    problem to be reported as before.
+    """
+    held: set[str] = set()
+    already: set[str] = set()
+    labels: dict[str, str] = {}
+    seen: set[str] = set()
+    for p in problems:
+        key = _laptop_key(p)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        try:
+            since = presence.mark_failing(key, now)
+            g = presence.gate(key, since, now, level="critical", summary=p, detail="",
+                              source="hindsight-health", channel="notify", heading=HEADING)
+        except Exception as exc:  # noqa: BLE001 - presence unreadable: report as before
+            print(f"hindsight-health: presence gate failed for {key}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            continue
+        rec = g.record or {}
+        if g.outcome == "hold" or (g.outcome == "suppress" and rec.get("state") == "held"):
+            held.add(p)
+        elif g.outcome == "suppress":
+            already.add(p)
+        elif g.label:
+            labels[p] = g.label
+    for key in {k for _, k in LAPTOP_PROBLEMS} - seen:
+        try:
+            presence.mark_ok(key, now)
+        except Exception as exc:  # noqa: BLE001 - a stale clock only labels a later alert
+            print(f"hindsight-health: presence clock of {key} not cleared: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+    return held, already, labels
+
+
 def cmd_check(args) -> int:
     now = _now()
     state = json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
     since = state.get("last_run", "1970-01-01T00:00:00+00:00")
-    problems, events, failures, read = evaluate(now, state)
+    problems, events, failures, read = evaluate(now, state, record=not args.dry)
     failing, notice = extraction_notice(state.get("extraction_unrecovered_failing"), failures, since)
     for p in problems:
         print(f"PROBLEM {p}")
@@ -222,10 +324,16 @@ def cmd_check(args) -> int:
     print(f"EXTRACTION failing={'unknown' if failing is None else failing} {failures}"
           + (f" {notice}" if notice else ""))
     if not args.dry:
+        held, already, labels = _gate_laptop_problems(problems, now)
+        reported = [p for p in problems if p not in held]
         before = set(state.get("problems", []))
         lines = []
-        if set(problems) != before:
-            lines += [f"- {p}" for p in problems] if problems else ["all clear again"]
+        if set(reported) != before:
+            # A laptop-side failure already sent is never listed again, even when
+            # its wording changed or another problem changed the set.
+            lines += ([f"- {p}" + (f" ({labels[p]})" if p in labels else "")
+                       for p in reported if p not in already]
+                      if reported else ["all clear again"])
         lines += [f"- proxy {ev.get('event')}: {ev.get('tag', '')} {ev.get('reason', '')}".rstrip() for ev in events]
         if notice:
             lines.append(notice)
@@ -235,7 +343,8 @@ def cmd_check(args) -> int:
         tmp = STATE.with_name(STATE.name + ".tmp")
         # An unread snapshot keeps the previous window start, so what happened on the server
         # meanwhile is reported by the next run that reaches it (HOS-417).
-        new_state = {"problems": problems, "extraction_unrecovered_failing": failing}
+        # A held problem stays out of the saved set, so the next run still sees it as new.
+        new_state = {"problems": reported, "extraction_unrecovered_failing": failing}
         last_run = now.isoformat(timespec="seconds") if read else state.get("last_run")
         if last_run is not None:
             new_state["last_run"] = last_run

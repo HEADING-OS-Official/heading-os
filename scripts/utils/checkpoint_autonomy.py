@@ -65,10 +65,10 @@ def config() -> dict:
     73 menus were followed by more work). A `soft >= hard` pair falls back to
     the defaults.
     """
-    soft = CP.env_int("CLAUDE_HANDOFF_SOFT_THRESHOLD", 45)
-    hard = CP.env_int("CLAUDE_HANDOFF_HARD_THRESHOLD", 55)
+    soft = CP.env_int("CLAUDE_HANDOFF_SOFT_THRESHOLD", 35)
+    hard = CP.env_int("CLAUDE_HANDOFF_HARD_THRESHOLD", 40)
     if soft >= hard:
-        soft, hard = 45, 55
+        soft, hard = 35, 40
     # Where a menu held for a pause shows anyway (HOS-387): `hard + 3`, from the
     # hard threshold in force (HELM's decision 2026-11-19, after a fixed 58 let
     # a held menu wait 18 points past this machine's hard threshold of 40).

@@ -171,7 +171,7 @@ A long session fills Claude's context. When it is full, Claude Code compacts it:
 | `/clear-handover [note]` | Saves the handoff, then clears the context. The next session starts with the handoff and the master instruction. Needs Herdr (`HERDR.md`). If something runs in the background, such as `/loop` or a background agent, it sends nothing and says so, because a clear would stop it. |
 | `/second-wind [note]` | Saves the handoff and frees the context in the safest way: a clear when nothing runs in the background, a compaction when something does, so it keeps running. Needs Herdr. |
 
-When the context reaches 45% full, and once more at 55%, HEADING OS shows a menu that offers `/second-wind` or to continue as is. You pick one.
+When the context reaches 35% full, and once more at 40%, HEADING OS shows a menu that offers `/second-wind` or to continue as is. You pick one.
 
 ### Unattended mode
 

@@ -93,7 +93,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -c \"import sys,runpy;from pathlib import Path;n='memory-reconcile.py';p=next((str(d/'.claude'/'hooks'/n) for d in [Path.cwd(),*Path.cwd().parents] if (d/'.claude'/'hooks'/n).is_file()),None)\nif p: sys.argv=[p]+sys.argv[1:]; runpy.run_path(p,run_name='__main__')\"",
+            "command": "python3 -c \"import sys,runpy;from pathlib import Path;n='memory-index-contract.py';p=next((str(d/'.claude'/'hooks'/n) for d in [Path.cwd(),*Path.cwd().parents] if (d/'.claude'/'hooks'/n).is_file()),None)\nif p: sys.argv=[p]+sys.argv[1:]; runpy.run_path(p,run_name='__main__')\"",
             "timeout": 10
           }
         ]
@@ -290,6 +290,16 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import sys,runpy;from pathlib import Path;n='memory-index-contract.py';p=next((str(d/'.claude'/'hooks'/n) for d in [Path.cwd(),*Path.cwd().parents] if (d/'.claude'/'hooks'/n).is_file()),None)\nif p: sys.argv=[p]+sys.argv[1:]; runpy.run_path(p,run_name='__main__')\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [
           {
@@ -337,8 +347,8 @@
     "refreshInterval": 2
   },
   "env": {
-    "CLAUDE_HANDOFF_SOFT_THRESHOLD": "45",
-    "CLAUDE_HANDOFF_HARD_THRESHOLD": "55",
+    "CLAUDE_HANDOFF_SOFT_THRESHOLD": "35",
+    "CLAUDE_HANDOFF_HARD_THRESHOLD": "40",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "635000",
     "CLAUDE_HANDOFF_UNATTENDED_WAIT": "10",
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "2"

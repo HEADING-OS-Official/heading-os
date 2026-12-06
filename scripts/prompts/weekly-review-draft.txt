@@ -1,0 +1,26 @@
+You draft two sections of a CEO's weekly review for the week of {week}. Use only the inputs below. Invent nothing: no deal, name, number, date or event that is not written in the inputs. Where an input says there is nothing, say so plainly.
+
+Write in English, plain sentences, no marketing words.
+
+Answer with exactly these two headings, in this order, each followed by its text, and nothing before, between or after them:
+
+## Pipeline Movement
+Two to five plain sentences on the pipeline moves listed under "Pipeline moves". If there are no moves, or no earlier draft to compare with, say that in one sentence.
+
+## This Week's Top 3 Priorities
+Three numbered lines (1., 2., 3.), each one priority drawn from the commitments, meetings, threads and pipeline below.
+
+Pipeline summary now:
+{pipeline}
+
+Pipeline moves since the earlier draft:
+{moves}
+
+Commitments (due this week, done this week):
+{commitments}
+
+Meetings held this week:
+{meetings}
+
+Active business threads:
+{threads}

@@ -1,6 +1,6 @@
 # Memory discipline — the Economy half, written out
 
-Last Updated: 2026-11-02
+Last Updated: 2026-12-03
 
 Companion to the always-on `.claude/rules/memory-discipline.md`, which keeps the
 Fidelity half resident. This file carries the Economy half: the convention that
@@ -38,6 +38,8 @@ Hindsight unchanged: ask the store, not a list of what was sent, and never read
 "no answer" as "nothing missing".
 
 ## Economy — what a line in the index costs
+
+Since 2026-12-03 (HOS-472) the index is held to its fixed contract by `.claude/hooks/memory-index-contract.py`, on every write to it and at every session start: each pointer line (`- [Title](file.md)`) is moved, verbatim, into `MEMORY-catalog.md` beside it, which is not loaded at session start, and every other line stays as written. The reason is mechanical: the harness tells every session to append a pointer per memory, so a written rule asking for a short router could not hold. `.claude/hooks/memory-reconcile.py` is retired from SessionStart the same day; its two-way copy resurrected deleted or renamed records.
 
 **Why conduct stays resident.** A rule needed in the moment of work retrieves
 far worse than a fact asked for by name, so habits stay resident and facts go to

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Sync-Exchange daemon — in-process scheduler for Exchange calendar + email sync.
 
-Owns ONE responsibility: run `python scripts/sync-exchange.py --calendar --emails`
-every 2 hours, plus once at boot. Does not share code with any other daemon;
+Owns two jobs, each every 2 hours plus once at boot: `sync-exchange` runs
+`python scripts/sync-exchange.py --calendar --emails` (calendar and Inbox), and
+`sync-exchange-sent` runs `python scripts/sync-exchange.py --emails --folder Sent`
+(the Sent folder, read by scripts/commitments.py). Does not share code with any other daemon;
 duplication is intentional — one daemon per concern.
 
 Subcommands:
@@ -75,7 +77,7 @@ def _bind_files(*, create: bool) -> None:
     STARTED_AT_FILE, STOP_SENTINEL = files.started_at, files.stop
     START_LOCK_FILE = files.start_lock
 
-# Single job spec - this daemon owns one task.
+# Two job specs: calendar + Inbox, and the Sent folder (HOS-456).
 # next_run_time=NOW makes the first sync fire immediately on scheduler.start();
 # IntervalTrigger then takes over for the 2h cadence.
 JOB_SPECS: dict[str, dict] = {
@@ -89,6 +91,19 @@ JOB_SPECS: dict[str, dict] = {
             str(WORKSPACE / "scripts" / "sync-exchange.py"),
             "--calendar",
             "--emails",
+        ],
+        "timeout_s": 600,
+    },
+    # Sent mail for scripts/commitments.py: writes `sent-latest.md` under
+    # registry name `exchange-email-cache`. `--emails` alone syncs no calendar.
+    "sync-exchange-sent": {
+        "interval_hours": 2,
+        "fire_at_start": True,
+        "subprocess": [
+            str(WORKSPACE / "scripts" / "sync-exchange.py"),
+            "--emails",
+            "--folder",
+            "Sent",
         ],
         "timeout_s": 600,
     },

@@ -52,7 +52,15 @@ HINDSIGHT_INJECT_BANK (main), HINDSIGHT_INJECT_KEY_FILE
 (~/.config/hindsight/secrets/hindsight-api-key), HINDSIGHT_INJECT_BUDGET (low),
 HINDSIGHT_INJECT_MAX_TOKENS (1200), HINDSIGHT_INJECT_TOP (6),
 HINDSIGHT_INJECT_TIMEOUT (10), HINDSIGHT_INJECT_BUDGET_S (11.5),
-HINDSIGHT_INJECT_STATE_DIR.
+HINDSIGHT_INJECT_SKIP_SECONDS (300; 0 disables), HINDSIGHT_INJECT_STATE_DIR.
+
+An outage is remembered (HOS-473). A request that times out, cannot connect, or gets
+an HTTP 5xx writes `outage.json` in the state directory; for the next
+HINDSIGHT_INJECT_SKIP_SECONDS no request is made and the snapshot answers at once,
+outcome `skipped-snapshot` or `skipped-none`. Any 2xx answer removes the file. An
+HTTP 4xx is a configuration fault, not an outage, and writes nothing. The reason,
+MEASURED 2026-12-03: recalls took about 8 s and several prompts that day each paid the
+full 10 s wait on a server that was not answering.
 """
 
 import json
@@ -62,7 +70,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -135,6 +143,73 @@ def _state_dir() -> Path:
     return hook_state_dir("hindsight-recall")
 
 
+OUTAGE = "outage.json"
+
+
+def _skip_seconds() -> float:
+    raw = os.environ.get("HINDSIGHT_INJECT_SKIP_SECONDS", "300")
+    try:
+        return max(float(raw), 0.0)
+    except ValueError as exc:
+        _log(f"HINDSIGHT_INJECT_SKIP_SECONDS is not a number ({raw!r}), using 300", exc)
+        return 300.0
+
+
+def _outage_since() -> datetime | None:
+    """When the last outage started, while it is inside the skip window; else None.
+    A missing, unreadable or malformed file means "not skipped"."""
+    window = _skip_seconds()
+    if window <= 0:
+        return None
+    path: Path | str = OUTAGE
+    try:
+        path = _state_dir() / OUTAGE
+        if not path.is_file():
+            return None   # no outage recorded: the normal state
+        data = json.loads(path.read_text(encoding="utf-8"))
+        failed = datetime.fromisoformat(str(data["failed_at"]))
+    except Exception as exc:  # noqa: BLE001 - the record must never cost the prompt its answer
+        _log(f"{path} unreadable ({type(exc).__name__}), not skipping", exc)
+        return None
+    if failed.tzinfo is None:
+        return None
+    age = (datetime.now(timezone.utc) - failed).total_seconds()
+    return failed if 0 <= age < window else None
+
+
+def _write_outage(why: str) -> None:
+    try:
+        state = _state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        tmp = state / f".{OUTAGE}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps({"failed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                   "why": why}), encoding="utf-8")
+        os.replace(tmp, state / OUTAGE)
+    except Exception as exc:  # noqa: BLE001 - the record must never cost the prompt its answer
+        _log("could not write the outage record", exc)
+
+
+def _clear_outage() -> None:
+    try:
+        (_state_dir() / OUTAGE).unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - the record must never cost the prompt its answer
+        _log("could not remove the outage record", exc)
+
+
+def _outage_reason(exc: BaseException) -> str | None:
+    """The outage reason for a failed request, or None when it is not an outage:
+    a timeout, a failed connection or an HTTP 5xx is one; an HTTP 4xx or an answer
+    that is not JSON is not."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}" if exc.code >= 500 else None
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return f"URLError ({type(reason).__name__})" if isinstance(reason, BaseException) else "URLError"
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        return type(exc).__name__
+    return None
+
+
 def _mark_turn(session: str, facts: int) -> None:
     """Tell the Stop hook `hindsight-shown.py` whether this turn carried Hindsight facts.
 
@@ -184,6 +259,12 @@ def _stop(proc: subprocess.Popen | None) -> None:
         proc.communicate(timeout=2)
     except (OSError, subprocess.TimeoutExpired) as exc:
         _log("could not stop the snapshot query", exc)
+
+
+def _pointers(block: str) -> int:
+    """1 when a snapshot block carries pointers, else 0: "Nothing in the snapshot matched"
+    gives the Stop hook nothing to show, so the turn is not marked."""
+    return 1 if "<memory_pointers" in block else 0
 
 
 def _snapshot_block(proc: subprocess.Popen | None, why: str, started: float) -> str:
@@ -247,6 +328,20 @@ def main() -> None:
         _log(f"HINDSIGHT_INJECT_URL must be http(s): {url}")
         _emit("")
     bank = os.environ.get("HINDSIGHT_INJECT_BANK", "main")
+    failed = _outage_since()
+    if failed is not None:
+        retry = failed + timedelta(seconds=_skip_seconds())
+        at, after = failed.strftime("%H:%M"), retry.astimezone(timezone.utc).strftime("%H:%M")
+        block = _snapshot_block(_start_snapshot(prompt),
+                                f"Hindsight skipped: it failed at {at} UTC, retry after {after} UTC", started)
+        if not _pointers(block):   # "Nothing in the snapshot matched" is no answer either
+            block = f"Hindsight skipped: it failed at {at} UTC; the snapshot had no answer."
+            _record("skipped-none", started, None, "skipped")
+            _mark_turn(session, 0)
+        else:
+            _record("skipped-snapshot", started, None, "skipped")
+            _mark_turn(session, 1)
+        _emit(block)
     snapshot = _start_snapshot(prompt)
     body = {"query": prompt[:800], "budget": os.environ.get("HINDSIGHT_INJECT_BUDGET", "low"),
             "max_tokens": int(os.environ.get("HINDSIGHT_INJECT_MAX_TOKENS", "1200"))}
@@ -257,12 +352,16 @@ def main() -> None:
     asked = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=float(os.environ.get("HINDSIGHT_INJECT_TIMEOUT", "10"))) as r:  # noqa: S310
+            _clear_outage()   # a 2xx answer: the server is up, whatever the body holds
             results = json.load(r).get("results") or []
     except (urllib.error.URLError, OSError, ValueError) as exc:
         _log("recall failed or timed out", exc)
+        outage = _outage_reason(exc)
+        if outage is not None:
+            _write_outage(outage)
         block = _snapshot_block(snapshot, f"{type(exc).__name__}: {exc}", started)
-        _record("snapshot" if block else "none", started, None, type(exc).__name__)
-        _mark_turn(session, 1 if block else 0)
+        _record("snapshot" if _pointers(block) else "none", started, None, type(exc).__name__)
+        _mark_turn(session, _pointers(block))
         _emit(block)
     hindsight_s = time.monotonic() - asked
     _stop(snapshot)

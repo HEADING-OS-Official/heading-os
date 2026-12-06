@@ -3982,7 +3982,26 @@ def _program_candidates(seg: str) -> list[str]:
     is how a wall teaches agents a detour, after which it guards nothing.
     """
     out: list[str] = []
-    for raw in seg.split():
+    for _i, word in _program_walk(seg.split()):
+        base = word.rsplit("/", 1)[-1]
+        out.append(base)
+        if "." in base and not base.endswith(".py"):
+            # `python -m scripts.<name>` runs `<name>.py`, and a basename match
+            # never saw it (MEASURED 2026-08-31: None, for a push path of that
+            # day). No push-capable entry point has a hyphen-free name today;
+            # this keeps a future one inside the wall.
+            out.append(base.rsplit(".", 1)[-1] + ".py")
+    return out
+
+
+def _program_walk(words: list[str]) -> list[tuple[int, str]]:
+    """(index, full word) of each word `_program_candidates` keeps, in order.
+
+    The one walk behind `_program_candidates` (which reduces it to basenames)
+    and `_shell_scripts` (which needs the full path and its position).
+    """
+    out: list[tuple[int, str]] = []
+    for i, raw in enumerate(words):
         word = raw.strip(_WORD_TRIM)
         if not word or word.startswith("-"):
             continue
@@ -3995,15 +4014,8 @@ def _program_candidates(seg: str) -> list[str]:
             continue
         if word.replace(".", "", 1).isdigit():
             continue
-        base = word.rsplit("/", 1)[-1]
-        out.append(base)
-        if "." in base and not base.endswith(".py"):
-            # `python -m scripts.<name>` runs `<name>.py`, and a basename match
-            # never saw it (MEASURED 2026-08-31: None, for a push path of that
-            # day). No push-capable entry point has a hyphen-free name today;
-            # this keeps a future one inside the wall.
-            out.append(base.rsplit(".", 1)[-1] + ".py")
-        if base not in _WRAPPERS:
+        out.append((i, word))
+        if word.rsplit("/", 1)[-1] not in _WRAPPERS:
             break
     return out
 
@@ -4039,6 +4051,265 @@ def _strip_inert_heredocs(cmd: str) -> str:
         if any(c in _SHELLS for c in _program_candidates(seg)):
             return cmd
     return outside
+
+
+# HOS-493: the shell scripts a command runs, read so the release gate judges
+# their text as it judges the command line. MEASURED 2026-12-06: `bash wrap.sh`,
+# where wrap.sh ran scripts/send-email.py, returned None from
+# `outbound_send_target`, and `./push.sh` holding `git push` returned None from
+# `release_action`: the gate saw `bash` and a file name, never the send or the
+# push inside.
+_SCRIPT_MAX_BYTES = 1 << 20
+_SCRIPT_MAX_DEPTH = 3
+_SHELL_SHEBANG_RE = re.compile(
+    r"^#!\s*(\S*/)?(env(\s+-\S+)*\s+)?(bash|sh|zsh|dash|ksh|fish)(\s|$)")
+_SHELL_SOURCERS = frozenset({"source", "."})
+_REDIRECT_OPS = frozenset({"<", ">", ">>", "<<", "<<<", "2>"})
+_REDIRECT_WORD_RE = re.compile(r"^(?:[<>]|\d+[<>])")
+_SHELL_OPT_GROUP_RE = re.compile(r"^[-+][A-Za-z]+$")
+_SHELL_OPTS_WITH_VALUE = frozenset({"-o", "-O", "+o", "+O"})
+_SHELL_LONG_OPTS_WITH_VALUE = frozenset({"--rcfile", "--init-file"})
+# A program word after one of these is run BY that interpreter, so a file with
+# no shebang there is Python (or Perl...) source, not a shell script.
+_NON_SHELL_INTERPRETER_RE = re.compile(
+    r"^(?:python[\d.]*|py|pypy3?|perl|ruby|node)$")
+
+
+def _segments_with_offsets(text: str) -> list[tuple[int, str]]:
+    """`_SEGMENT_SPLIT_RE.split(text)`, each segment with its start offset."""
+    out, start = [], 0
+    for m in _SEGMENT_SPLIT_RE.finditer(text):
+        out.append((start, text[start:m.start()]))
+        start = m.end()
+    out.append((start, text[start:]))
+    return out
+
+
+def _script_words(seg: str) -> list[str]:
+    """The words of one segment, unquoted, with every redirection dropped."""
+    import shlex  # local, as everywhere in this hook
+
+    try:
+        raw = shlex.split(seg)
+    except ValueError:
+        # An unbalanced quote: the segment was cut inside a quoted span, or
+        # the command is malformed. A whitespace split still finds the words.
+        raw = seg.split()
+    words, skip = [], False
+    for word in raw:
+        if skip:
+            skip = False
+            continue
+        if word in _REDIRECT_OPS:
+            skip = True
+            continue
+        if _REDIRECT_WORD_RE.match(word):
+            continue
+        words.append(word)
+    return words
+
+
+def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
+    """(offset, word, kind) for each shell script a segment of `command` runs.
+
+    `command` is the line after `_strip_inert_heredocs` and BEFORE any quote
+    blanking, so `bash "push.sh"` yields `push.sh`. `kind` is `"shell"` for a
+    script handed to a shell (`bash x.sh`, `timeout 30 sh x.sh`, `source x.sh`,
+    `. x.sh`) and `"path"` for a program word holding a `/` (`./x.sh`,
+    `nohup ./x.sh`, `env ./x.sh`), which `_read_shell_script` keeps only when it
+    is a shell script. With `cwd` None nothing is read and this returns [].
+
+    Not found, by design: a `-c` string (judged as part of the command line, as
+    before), `bash -n` (parses, runs nothing), and a script a shell reads from
+    stdin (`cat x.sh | bash`, `bash < x.sh`, `curl ... | sh`).
+    """
+    if cwd is None:
+        return []
+    # Segment boundaries come from the line with quoted spans masked (same
+    # length), the words from the raw text. MEASURED 2026-12-06 with a plain
+    # split: `python3 -c '...("bash a.sh", ...)'` cut the payload at `(`, read
+    # `a.sh","bash` as a script handed to bash, and refused the command as a
+    # send. A separator inside quotes separates nothing for the shell either.
+    masked = _QUOTED_RE.sub(lambda m: "_" * len(m.group(0)), command)
+    found: list[tuple[int, str, str]] = []
+    for offset, mseg in _segments_with_offsets(masked):
+        seg = command[offset:offset + len(mseg)]
+        words = _script_words(seg)
+        # One walk, left to right. A python/perl/ruby/node interpreter is the
+        # program from there on: every later word is its script or an argument,
+        # so none of them selects a shell or a path. MEASURED 2026-12-06 (review
+        # round 1): with the shell searched over the whole walk first,
+        # `python3 ./bash missing.sh` read missing.sh as a script handed to
+        # bash and refused a harmless Python call as a send.
+        # An interpreter word right after an option may be that option's VALUE
+        # (`exec -a python bash push.sh`, `env -u node ...`, `sudo -u perl ...`),
+        # so it ends the search only when no option stands before it; otherwise
+        # the walk goes on, which errs toward reading, never toward releasing.
+        # MEASURED 2026-12-06 (security review of the line above): with the
+        # break unconditional, `exec -a python bash push.sh` returned None from
+        # `release_action`; the first commit had returned 'push'.
+        # The interpreter rule trusts a NAME, so it holds only for a bare word,
+        # which the shell finds on PATH. A path word named like an interpreter
+        # may be anything (a copy of `env`, or a file the same command creates),
+        # so after one the walk goes on looking for a shell, as the first commit
+        # did, but never reads a later path word as a script: that is the
+        # interpreter's own script. MEASURED 2026-12-06 (security re-review 3,
+        # `./python` a copy of /usr/bin/env): `./python bash push.sh`,
+        # `sub/python3 bash push.sh` and `cp /usr/bin/env ./py && ./py bash
+        # push.sh` returned None, where the first commit had returned 'push'.
+        after_interp = False
+        for i, word in _program_walk(words):
+            base = word.rsplit("/", 1)[-1]
+            if after_interp:
+                if base in _SHELLS or word in _SHELL_SOURCERS:
+                    script = _shell_operand(words[i + 1:])
+                    if script is not None:
+                        found.append((offset, script, "shell"))
+                    break
+                if base in _WRAPPERS:
+                    continue
+                break
+            # A path word named like a wrapper or an interpreter that is in fact
+            # a shell script (`./python` holding `exec "$@"`) is read as one, and
+            # the walk goes on past it, because it may run the words after it.
+            # A real binary (`/usr/bin/env`, `.venv/bin/python`) falls through
+            # to the two rules below. MEASURED 2026-12-06 (security re-review):
+            # without this, `./python bash push.sh` returned None, where the
+            # first commit had returned 'push', and `./env` holding `git push`
+            # was never read in either version. A path word named like a shell
+            # (`./bash` holding `git push`) is read too, and its operand still
+            # goes to the shell rule below.
+            if ("/" in word and (base in _WRAPPERS or _NON_SHELL_INTERPRETER_RE.match(base))
+                    and _names_shell_file(word, cwd)):
+                found.append((offset, word, "path"))
+                if base not in _SHELLS:
+                    continue
+            if _NON_SHELL_INTERPRETER_RE.match(base) and "/" in word:
+                after_interp = True
+                continue
+            if (_NON_SHELL_INTERPRETER_RE.match(base)
+                    and not (i > 0 and words[i - 1].startswith("-"))):
+                break
+            if base in _SHELLS or word in _SHELL_SOURCERS:
+                script = _shell_operand(words[i + 1:])
+                if script is not None:
+                    found.append((offset, script, "shell"))
+                break
+            if base in _WRAPPERS:
+                continue
+            if "/" in word:
+                found.append((offset, word, "path"))
+            break
+    return found
+
+
+def _shell_operand(rest: list[str]) -> str | None:
+    """The script a shell is given in `rest`, its words after the shell, or None."""
+    j = 0
+    while j < len(rest):
+        word = rest[j]
+        if word == "--":
+            j += 1
+            break
+        if word.startswith("--"):
+            j += 2 if word in _SHELL_LONG_OPTS_WITH_VALUE else 1
+            continue
+        if _SHELL_OPT_GROUP_RE.match(word):
+            letters = word[1:]
+            if "c" in letters or "n" in letters:
+                # `-c`: the string is a command line, judged as before.
+                # `-n`: the shell parses the script and runs nothing.
+                return None
+            j += 2 if word in _SHELL_OPTS_WITH_VALUE else 1
+            continue
+        break
+    if j >= len(rest) or rest[j] == "-":
+        return None  # no operand: the shell reads stdin
+    return rest[j]
+
+
+def _resolve_script_word(word: str, cwd: str) -> Path | None:
+    """The file `word` names, relative to `cwd`, or None when it cannot be known."""
+    if "$" in word or "`" in word:
+        return None
+    path = Path(os.path.expanduser(word))
+    if not path.is_absolute():
+        path = Path(cwd) / path
+    return path
+
+
+def _is_shell_text(first_line: bytes) -> bool:
+    """True when a file whose first line is `first_line` runs as a shell script.
+
+    A NUL before the first newline is a compiled program (bash refuses it as
+    binary; the kernel runs it); a shebang naming anything but a shell is that
+    program's script.
+    """
+    if b"\x00" in first_line:
+        return False
+    first = first_line.decode("utf-8", errors="replace")
+    return not first.startswith("#!") or bool(_SHELL_SHEBANG_RE.match(first))
+
+
+def _names_shell_file(word: str, cwd: str) -> bool:
+    """True when `word` names an existing, readable file that runs as a shell script."""
+    path = _resolve_script_word(word, cwd)
+    if path is None or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    return _is_shell_text(head.split(b"\n", 1)[0])
+
+
+def _read_shell_script(word: str, kind: str, cwd: str, depth: int,
+                       seen: set[str]) -> tuple[str, str | None] | None:
+    """`(label, text)` for a script to judge, `text` None when it could not be read.
+
+    None means there is nothing to judge: a `"path"` word that is not an
+    existing shell script (a missing file fails before running anything; a
+    Python or Node shebang is not read), or a file already read in this call.
+
+    FAIL-CLOSED: a script handed to a shell that cannot be read (missing, a
+    word holding `$` or a backtick, unreadable, over 1 MiB, or at a depth past
+    `_SCRIPT_MAX_DEPTH`) comes back with text None, which the send reader turns
+    into a send. A relative path resolves against the payload `cwd`, nested
+    scripts included: a `cd` inside a script is not seen.
+    """
+    path = _resolve_script_word(word, cwd)
+    if kind == "path" and (path is None or not path.is_file()):
+        return None
+    label = str(path) if path is not None else word
+    if path is None or not path.is_file():
+        return label, None
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        head = None
+    if head is None:
+        # A `"path"` file nothing can exec; a shell's operand it cannot read.
+        return None if kind == "path" else (label, None)
+    if kind == "path" and not _is_shell_text(head.split(b"\n", 1)[0]):
+        # A compiled program (`/usr/bin/git status`) or another language's
+        # script. MEASURED 2026-12-06 before the NUL check: `/usr/bin/git
+        # status` came back as a send through an unreadable script. Not applied
+        # to a shell's operand: dash drops NUL bytes and runs what remains.
+        return None
+    key = str(path.resolve())
+    if key in seen:
+        return None
+    seen.add(key)
+    if depth > _SCRIPT_MAX_DEPTH:
+        return label, None
+    try:
+        if path.stat().st_size > _SCRIPT_MAX_BYTES:
+            return label, None
+        return label, path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return label, None
 
 
 def _executable_segments(bare: str) -> list[str]:
@@ -4274,7 +4545,8 @@ def _segment_commits(seg: str) -> bool:
     return False
 
 
-def release_action(command: str) -> str | None:
+def release_action(command: str, *, cwd: str | None = None, _depth: int = 0,
+                   _seen: set[str] | None = None) -> str | None:
     """`"push"`, `"commit"`, or None. Pure, so both directions are measurable.
 
     Coverage this establishes, and no more: SHELL command lines. It reads what
@@ -4287,16 +4559,33 @@ def release_action(command: str) -> str | None:
     looks at it. That is a deliberate boundary, not an oversight -- parsing
     Python out of a shell string would be a second language to get wrong -- but
     it is the shape to remember when reasoning about what this wall promises.
+
+    With `cwd` given, the shell scripts the command runs (`_shell_scripts`) are
+    read and judged by this same function, to `_SCRIPT_MAX_DEPTH` (HOS-493). A
+    push anywhere, line or script, outranks a commit anywhere, as it does
+    between segments. A script that cannot be read is NOT a release here: the
+    send reader holds it, so one operator word releases it. Python scripts,
+    interpreter payloads and a script a shell reads from stdin (`cat x.sh |
+    bash`, `bash < x.sh`, `curl ... | sh`) are still not read.
     """
-    bare = _strip_quoted(_strip_inert_heredocs(command or ""))
+    stripped = _strip_inert_heredocs(command or "")
+    bare = _strip_quoted(stripped)
     segments = _executable_segments(bare)
     for seg in segments:
         if _segment_pushes(seg):
             return "push"
-    for seg in segments:
-        if _segment_commits(seg):
-            return "commit"
-    return None
+    commit = any(_segment_commits(seg) for seg in segments)
+    if cwd is not None:
+        seen = set() if _seen is None else _seen
+        for _off, word, kind in _shell_scripts(stripped, cwd):
+            got = _read_shell_script(word, kind, cwd, _depth + 1, seen)
+            if got is None or got[1] is None:
+                continue
+            inner = release_action(got[1], cwd=cwd, _depth=_depth + 1, _seen=seen)
+            if inner == "push":
+                return "push"
+            commit = commit or inner == "commit"
+    return "commit" if commit else None
 
 
 # An outbound message as the operator, through the clients that can send one:
@@ -4371,50 +4660,116 @@ def _runs_client(words: list[str], i: int) -> bool:
     return prev == "run" and j > 0 and Path(words[j - 1]).name == "uv"
 
 
-def outbound_send_target(command: str) -> str | None:
-    """The channel a command sends a message through, or None. Pure."""
-    return _client_action_target(command, _SEND_CLIENT_RES, with_email=True)
+def outbound_send_target(command: str, *, cwd: str | None = None) -> str | None:
+    """The channel a command sends a message through, or None.
+
+    Pure but for reading the shell scripts the command runs, which happens only
+    with `cwd` given (HOS-493).
+    """
+    return _client_action_target(command, _SEND_CLIENT_RES, with_email=True, cwd=cwd)
 
 
-def message_delete_target(command: str) -> str | None:
-    """The channel a command deletes a message in, or None. Pure."""
-    return _client_action_target(command, _DELETE_CLIENT_RES, with_email=False)
+def message_delete_target(command: str, *, cwd: str | None = None) -> str | None:
+    """The channel a command deletes a message in, or None; `cwd` as above."""
+    return _client_action_target(command, _DELETE_CLIENT_RES, with_email=False, cwd=cwd)
 
 
-def _client_action_target(command: str, patterns, *, with_email: bool) -> str | None:
-    """The first channel in `patterns` a segment of `command` runs, or None."""
-    bare = _QUOTED_RE.sub(_keep_client_quotes,
-                          _strip_inert_heredocs(command or ""))
-    for seg in _SEGMENT_SPLIT_RE.split(bare):
-        words = seg.split()
-        if not words or Path(words[0]).name in _INSPECTORS:
+def _quote_sub_with_origin(text: str) -> tuple[str, list[int]]:
+    """`_QUOTED_RE.sub(_keep_client_quotes, text)`, and for each character of
+    the result the offset in `text` it came from."""
+    parts: list[str] = []
+    origin: list[int] = []
+    last = 0
+    for m in _QUOTED_RE.finditer(text):
+        parts.append(text[last:m.start()])
+        origin.extend(range(last, m.start()))
+        rep = _keep_client_quotes(m)
+        parts.append(rep)
+        origin.extend([m.start()] * len(rep))
+        last = m.end()
+    parts.append(text[last:])
+    origin.extend(range(last, len(text)))
+    return "".join(parts), origin
+
+
+def _segment_client_target(seg: str, patterns, with_email: bool) -> str | None:
+    """The channel one segment of the quote-processed line runs, or None."""
+    words = seg.split()
+    if not words or Path(words[0]).name in _INSPECTORS:
+        return None
+    for i, word in enumerate(words):
+        name = Path(word).name
+        if name not in _SEND_CLIENT_NAMES or not _runs_client(words, i):
             continue
-        for i, word in enumerate(words):
-            name = Path(word).name
-            if name not in _SEND_CLIENT_NAMES or not _runs_client(words, i):
-                continue
-            rest = " ".join([name, *words[i + 1:]])
-            for channel, pattern in patterns:
-                if pattern.match(rest):
-                    return channel
-            if (with_email and name == "send-email.py"
-                    and not _SEND_EMAIL_INERT_RE.search(rest)):
-                return "e-mail"
+        rest = " ".join([name, *words[i + 1:]])
+        for channel, pattern in patterns:
+            if pattern.match(rest):
+                return channel
+        if (with_email and name == "send-email.py"
+                and not _SEND_EMAIL_INERT_RE.search(rest)):
+            return "e-mail"
     return None
 
 
-def mattermost_send_action(command: str) -> str | None:
-    """`"send"` when the command sends an outbound message, else None. Pure.
+def _client_action_target(command: str, patterns, *, with_email: bool,
+                          cwd: str | None = None, _depth: int = 0,
+                          _seen: set[str] | None = None) -> str | None:
+    """The first channel in `patterns` a segment of `command` runs, or None.
+
+    With `cwd` given, each shell script the command runs (`_shell_scripts`) is
+    read and judged by this same function, to `_SCRIPT_MAX_DEPTH` (HOS-493).
+    Segments and scripts are judged left to right and the first hit wins.
+
+    FAIL-CLOSED: a script handed to a shell that cannot be read (see
+    `_read_shell_script`) is a send, `"a shell script it could not read
+    (<path>)"`, so it waits for the operator's send word; it is one action, so
+    it never trips the combined-action refusals of `check_release_gate` alone.
+    The delete reader (`with_email` False) does not count it. Python scripts,
+    interpreter payloads and a script a shell reads from stdin (`cat x.sh |
+    bash`, `bash < x.sh`, `curl ... | sh`) are still not read.
+    """
+    stripped = _strip_inert_heredocs(command or "")
+    bare, origin = _quote_sub_with_origin(stripped)
+    first_off, first_hit = None, None
+    for start, seg in _segments_with_offsets(bare):
+        hit = _segment_client_target(seg, patterns, with_email)
+        if hit is not None:
+            first_off = origin[start] if start < len(origin) else len(stripped)
+            first_hit = hit
+            break
+    if cwd is not None:
+        seen = set() if _seen is None else _seen
+        for off, word, kind in _shell_scripts(stripped, cwd):
+            if first_off is not None and off >= first_off:
+                break
+            got = _read_shell_script(word, kind, cwd, _depth + 1, seen)
+            if got is None:
+                continue
+            label, text = got
+            if text is None:
+                if with_email:
+                    return f"a shell script it could not read ({label})"
+                continue
+            inner = _client_action_target(text, patterns, with_email=with_email,
+                                          cwd=cwd, _depth=_depth + 1, _seen=seen)
+            if inner is not None:
+                return inner
+    return first_hit
+
+
+def mattermost_send_action(command: str, *, cwd: str | None = None) -> str | None:
+    """`"send"` when the command sends an outbound message, else None.
 
     Named for the first client it covered; it now covers every client in
-    `_SEND_CLIENT_RES` and `send-email.py`.
+    `_SEND_CLIENT_RES` and `send-email.py`, and with `cwd` the shell scripts
+    the command runs.
     """
-    return "send" if outbound_send_target(command) else None
+    return "send" if outbound_send_target(command, cwd=cwd) else None
 
 
-def message_delete_action(command: str) -> str | None:
-    """`"delete"` when the command deletes a message (HOS-266), else None. Pure."""
-    return "delete" if message_delete_target(command) else None
+def message_delete_action(command: str, *, cwd: str | None = None) -> str | None:
+    """`"delete"` when the command deletes a message (HOS-266), else None."""
+    return "delete" if message_delete_target(command, cwd=cwd) else None
 
 
 # An MCP tool that reaches outside (HOS-272): Gmail, Drive, Lific, Hindsight and
@@ -5182,7 +5537,7 @@ def _relayed_hc_word(transcript_path: str) -> tuple[str, str, str, str] | None:
 def _journal_entries(path: Path) -> list[dict]:
     """A journal's entries in file order, each with `_outcomes`, the set of its outcome lines.
 
-    The format the relay and the bridge share: one entry line with an `id`, then
+    The relay journal's format: one entry line with an `id`, then
     outcome lines `{"id", "outcome"}`. An outcome line before its entry is
     ignored. Raises OSError when the file cannot be read.
     """
@@ -5203,124 +5558,8 @@ def _journal_entries(path: Path) -> list[dict]:
     return entries
 
 
-#: HOS-408. Where the Telegram bridge (`scripts/telegram-bridge.py`, run in HELM
-#: only) journals every text it types into a session, under both Herdr
-#: versions: HELM's checkout, beside the relay journal, where
-#: `check_yard_write_guard` refuses a yard's writes. An entry holds the text's
-#: SHA-256, never the text.
-_BRIDGE_JOURNAL_REL = Path(".claude") / ".bridge-journal.jsonl"
-#: Claude Code wraps a long paste in this pair around the hc envelope. MEASURED
-#: 2026-11-22 in yard w126-tg-bridge's own transcript: two multi-line `hc send`
-#: briefs arrived as typed records whose content opens with two newlines and
-#: the `pasted_content` tag, holds the envelope ending in a newline before its
-#: closing tag, and closes with the matching `pasted_content` tag and a
-#: newline; `last-prompt` did not move. Which lengths get the wrapper: NOT
-#: MEASURED.
-_PASTE_WRAP_RE = re.compile(
-    r'\s*<pasted_content id="(?P<pid>[0-9A-Za-z]{1,16})">\n(?P<body>.*)\n'
-    r'</pasted_content id="(?P=pid)">\s*', re.DOTALL)
-#: The envelope of any hc-sent text. `from` is the caller's own claim and is
-#: never compared for a bridge text: the bridge is a daemon, not a terminal, and
-#: hc then names "the calling process's parent" (DOCUMENTED 2026-11-19, `hc
-#: schema`). The exact `from` form for such a send: NOT MEASURED.
-_HC_TEXT_RE = re.compile(r'<hc from="(?P<addr>[^"<>\n]{1,64})">(?P<text>.*)</hc>', re.DOTALL)
-
-
-def _hc_inner_text(content: str) -> str | None:
-    """The text inside one hc envelope, unwrapping Claude Code's paste wrapper once; None if not one."""
-    wrapped = _PASTE_WRAP_RE.fullmatch(content)
-    body = wrapped.group("body") if wrapped else content
-    match = _HC_TEXT_RE.fullmatch(body)
-    return match.group("text") if match else None
-
-
-def _text_digests(text: str) -> set[str]:
-    """The SHA-256 of the text, and of it minus one trailing newline.
-
-    MEASURED 2026-11-22: a multi-line hc send arrived with a newline before the
-    closing tag; whether hc adds it or the text carried it is NOT MEASURED, so
-    both readings are accepted and nothing else is.
-    """
-    digests = {hashlib.sha256(text.encode("utf-8")).hexdigest()}
-    if text.endswith("\n"):
-        digests.add(hashlib.sha256(text[:-1].encode("utf-8")).hexdigest())
-    return digests
-
-
-def _bridged_hc_text(transcript_path: str) -> tuple[str, str, str, str] | None:
-    """(text, envelope, journal id, record uuid) for text the Telegram bridge typed, or None.
-
-    A FOURTH SOURCE, HOS-408, and the relay's twin. The operator decided on
-    2026-11-22 that text the bridge types from his verified Telegram account is
-    his own word, unmarked, commit and push included. Under the old Herdr TUI
-    that text arrives as a plain typed record with a `last-prompt`, and nothing
-    here is involved. Under herdr-core it arrives inside an hc envelope with no
-    `last-prompt`, like the relay's word, and only this reader can confirm it:
-    HELM's bridge journal must hold an entry for THIS terminal with the text's
-    SHA-256, outcome `sent` and nothing else, written at most 90 s before the
-    record, and the record must be the first typed one in that window carrying
-    the same text. The caller claims the entry for the record's uuid.
-
-    WEAKER THAN THE RELAY BY ONE CHECK, said here so nobody reads it as equal:
-    the relay also proves that `from` is HELM's live Claude terminal. The bridge
-    is not a terminal, so there is no sender to prove. What stands behind an
-    entry is that only HELM-side code writes HELM's checkout and the yard walls
-    refuse a yard's writes there; same UID, same machine.
-    """
-    if not transcript_path:
-        return None
-    path = Path(transcript_path)
-    if not path.is_file():
-        return None
-    found = _hc_boundary(path)
-    if found is None:
-        return None
-    boundary, typed, horizon = found
-    if boundary.get("promptSource") != "typed":
-        return None
-    uuid_ = boundary.get("uuid")
-    if not isinstance(uuid_, str) or not uuid_:
-        return None
-    content = (boundary.get("message") or {}).get("content")
-    if not isinstance(content, str):
-        return None
-    text = _hc_inner_text(content)
-    if text is None:
-        return None
-    stamp = _relay_time(boundary.get("timestamp"))
-    if stamp is None:
-        return None
-    me = os.environ.get("HC_TERMINAL_ID")
-    if not me:
-        return None
-    digests = _text_digests(text)
-
-    def same_text(other) -> bool:
-        inner = _hc_inner_text(other) if isinstance(other, str) else None
-        return inner is not None and bool(_text_digests(inner) & digests)
-
-    from datetime import timedelta
-    window = timedelta(seconds=_RELAY_WINDOW_S)
-    helm = _relay_main_clone().resolve()
-    # A missing journal raises here, and the call site refuses on it.
-    for entry in reversed(_journal_entries(helm / _BRIDGE_JOURNAL_REL)):
-        if entry.get("target") != me:
-            continue
-        if entry.get("sha256") not in digests:
-            continue
-        if entry.get("_outcomes") != {"sent"}:
-            continue
-        at = _relay_time(entry.get("at"))
-        if at is None or not (at <= stamp <= at + window):
-            continue
-        if not _journal_binds_first(boundary, typed, horizon, same_text, at, window):
-            return None
-        return text, content, entry["id"], uuid_
-    return None
-
-
 #: HOS-408. The journal entries the gate has accepted, one line each: `source`
-#: (`relay` or `bridge`), `id`, the `uuid` of the transcript record it
+#: (`relay`; `bridge` in rows written before HOS-432), `id`, the `uuid` of the transcript record it
 #: authorised, `at`. Beside the authorised-release log, in the data
 #: repository, so HELM and every yard read one file. Append-only, never pruned.
 _CONSUMED_NAME = "consumed-journal-entries.jsonl"
@@ -5383,20 +5622,20 @@ def _journaled_hc_text(transcript_path: str) -> tuple[str, str, str, str, str] |
     """(text, envelope, source, journal id, record uuid) when a HELM journal confirms this turn.
 
     The one reader `check_release_gate` calls for an enveloped turn: the relay
-    rule first, then the bridge rule, each its own policy over one boundary
-    reader and one journal format. A reader that fails is reported and refuses.
+    rule, over HELM's relay journal. A reader that fails is reported and
+    refuses. HOS-432 (2026-11-26): the Telegram bridge types nothing any more,
+    so its journal authorises nothing and is no longer read.
     """
-    for source, reader in (("relay", _relayed_hc_word), ("bridge", _bridged_hc_text)):
-        try:
-            found = reader(transcript_path)
-        except Exception as exc:  # noqa: BLE001 - reported, and means refuse
-            print(f"[_dispatch] {source} journal reader failed ({type(exc).__name__}: "
-                  f"{exc})", file=sys.stderr)
-            continue
-        if found is not None:
-            text, content, entry_id, record_uuid = found
-            return text, content, source, entry_id, record_uuid
-    return None
+    try:
+        found = _relayed_hc_word(transcript_path)
+    except Exception as exc:  # noqa: BLE001 - reported, and means refuse
+        print(f"[_dispatch] relay journal reader failed ({type(exc).__name__}: "
+              f"{exc})", file=sys.stderr)
+        return None
+    if found is None:
+        return None
+    text, content, entry_id, record_uuid = found
+    return text, content, "relay", entry_id, record_uuid
 
 
 def _journaled_release(transcript_path: str, action: str, command: str) -> bool:
@@ -5558,10 +5797,12 @@ def check_release_gate(payload: dict) -> dict | None:
     command = (tool_name if action is not None
                else (payload.get("tool_input") or {}).get("command") or "")
     release = send = delete = None
+    # HOS-493: with the session's cwd, the shell scripts the command runs are read too.
+    cwd = payload.get("cwd")
     if action is None:
-        release = release_action(command)
-        send = mattermost_send_action(command)
-        delete = message_delete_action(command)
+        release = release_action(command, cwd=cwd)
+        send = mattermost_send_action(command, cwd=cwd)
+        delete = message_delete_action(command, cwd=cwd)
     if send and release:
         # Russian on purpose: the comment names a prompt word that is both a send word and a push word.
         # One prompt word would otherwise authorise both: "отправь" is a push
@@ -5570,7 +5811,7 @@ def check_release_gate(payload: dict) -> dict | None:
             "decision": "block",
             "_policy_deny": True,
             "reason": (f"RELEASE GATE: this command both sends a message "
-                       f"({outbound_send_target(command)}) and does a {release}. "
+                       f"({outbound_send_target(command, cwd=cwd)}) and does a {release}. "
                        f"Run them as separate commands."),
         }
     if delete and (send or release):
@@ -5580,7 +5821,7 @@ def check_release_gate(payload: dict) -> dict | None:
             "decision": "block",
             "_policy_deny": True,
             "reason": (f"RELEASE GATE: this command both deletes a message "
-                       f"({message_delete_target(command)}) and does a "
+                       f"({message_delete_target(command, cwd=cwd)}) and does a "
                        f"{send or release}. Run them as separate commands."),
         }
     action = action or send or delete or release
@@ -5604,9 +5845,8 @@ def check_release_gate(payload: dict) -> dict | None:
             _record_release(action, command, mid)
             return None
         # HOS-380: a word HELM relayed through hc after the slash command is the
-        # newest boundary; only the relay journal can confirm it. HOS-408: or
-        # text the Telegram bridge typed, confirmed by the bridge journal. One
-        # entry authorises one record (`_claim_journal_entry`).
+        # newest boundary; only the relay journal can confirm it. One entry
+        # authorises one record (`_claim_journal_entry`).
         if _journaled_release(transcript, action, command):
             return None
         return {
@@ -5626,8 +5866,6 @@ def check_release_gate(payload: dict) -> dict | None:
         }
     # HOS-380: an hc-relayed word never gets a `last-prompt`, so it always
     # lands here. HELM's relay journal confirms it, or nothing does.
-    # HOS-408: the same for text the Telegram bridge typed, through the
-    # bridge journal.
     if (prompt is None and why in (_PROMPT_UNCONFIRMED, _PROMPT_MISMATCH)
             and _journaled_release(transcript, action, command)):
         return None
@@ -9186,6 +9424,141 @@ def check_yard_agent_start_guard(payload: dict) -> dict | None:
     return None
 
 
+# HOS-433. The tools that start a subagent, and the SendMessage fields that
+# name a recipient. MEASURED 2026-11-26 on Claude Code 2.1.332, from this yard's
+# own transcript after one Agent call and one SendMessage continuing it:
+#   - the SendMessage `tool_input` carries `to`, `message`, `summary`; the
+#     transcript copy of the same call also carries `recipient` (equal to `to`),
+#     `recipient_kind` ("agent"), `content` and `type`. `to` names the target.
+#   - the Agent call's result entry carries the id in its top-level
+#     `toolUseResult.agentId`, on the same line as the `tool_result` block whose
+#     `tool_use_id` is the Agent call's `id`.
+#   - the subagent's own calls are written to a sidecar,
+#     `<dir>/<session-id>/subagents/agent-<id>.jsonl`; a subagent's PreToolUse
+#     carries the PARENT's `transcript_path` and its own `agent_id` (MEASURED
+#     2026-08-29, see `actor_id`).
+_YARD_AGENT_TOOLS = ("Agent", "Task")
+_YARD_MESSAGE_TARGET_FIELDS = ("to", "recipient")
+
+
+def _yard_own_subagent_ids(path: Path) -> set[str] | None:
+    """The subagent ids recorded in one transcript file, or None when unreadable.
+
+    An id counts only when an `Agent`/`Task` tool_use and a result entry carrying
+    `toolUseResult.agentId` are paired by `tool_use_id`. The text of the result
+    is never read for an id: a synchronous subagent's final answer is part of
+    that text, and the subagent chose it. A streaming reader of its own rather
+    than `session_scope._blocks`, because `_blocks` returns only the message's
+    content blocks and drops the entry's top-level `toolUseResult`, which is
+    where the id lives. Corrupt lines are skipped; a file with no parsable
+    line, an empty or whitespace-only one included, is None. Stricter than
+    `session_scope._scan`, which answers set() for an empty file: here an
+    empty PARENT transcript must refuse rather than fall through to the
+    sidecars (HOS-433 review round 1). The caller keeps sidecars lenient.
+    """
+    calls: set[str] = set()
+    results: dict[str, str] = {}
+    parsed_any = False
+    try:
+        handle = path.open(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    with handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            parsed_any = True
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            outcome = entry.get("toolUseResult")
+            agent_id = outcome.get("agentId") if isinstance(outcome, dict) else None
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use" and block.get("name") in _YARD_AGENT_TOOLS:
+                    if isinstance(block.get("id"), str):
+                        calls.add(block["id"])
+                elif (block.get("type") == "tool_result"
+                        and isinstance(block.get("tool_use_id"), str)
+                        and isinstance(agent_id, str) and agent_id):
+                    results[block["tool_use_id"]] = agent_id
+    if not parsed_any:
+        return None
+    return {agent for use, agent in results.items() if use in calls}
+
+
+def check_yard_peer_message_guard(payload: dict) -> dict | None:
+    """HOS-433: in a yard, SendMessage reaches only this session's own subagents.
+
+    Claude Code delivers a cross-session message between two sessions that both
+    bypass permission prompts with no hold, and HELM and every yard do. So a
+    yard could instruct another yard, or HELM, in a chain in which no link spoke
+    to the operator. The rule is an ALLOWLIST OF IDS: the target must equal a
+    subagent id this session's transcript (or one of its subagent sidecars)
+    records as the result of its own Agent call. A NAME is never accepted, since
+    a yard names its own subagents and could pick a peer's name. `ListAgents`
+    only lists and is not refused. Outside a yard this returns None.
+    """
+    if payload.get("tool_name") != "SendMessage":
+        return None
+    try:
+        if not _yard_in_a_yard():
+            return None                       # HELM. This wall stays silent.
+    except Exception as exc:  # noqa: BLE001
+        return _yard_deny(
+            f"YARD peer-message guard: intentional policy block, not an error. "
+            f"Whether this checkout is a yard could not be established "
+            f"({type(exc).__name__}: {exc}), so SendMessage is refused in the "
+            f"safe direction.")
+
+    remedy = (
+        "A yard does not message other sessions (another yard, HELM, any "
+        "peer): a yard instructing a yard is a chain in which no link spoke "
+        "to the operator. Post what another task needs on this yard's own "
+        "Lific issue as a `[finding]` comment (reference/"
+        "lific-integration-detail.md § 7, \"A yard's finding\"); HELM wakes "
+        "on the yard through scripts/herdr-wait.py and decides. SendMessage "
+        "stays open for continuing this session's own subagents, by the id "
+        "the Agent tool returned.")
+    tool_input = payload.get("tool_input") or {}
+    targets = [tool_input.get(field) for field in _YARD_MESSAGE_TARGET_FIELDS
+               if field in tool_input]
+    if not isinstance(tool_input.get("to"), str) or not tool_input["to"].strip() \
+            or not all(isinstance(t, str) for t in targets):
+        return _yard_deny(
+            f"YARD peer-message guard: intentional policy block, not an error. "
+            f"This SendMessage names no target in `to`, so whether it stays in "
+            f"this session cannot be established.\n\n{remedy}")
+
+    raw = payload.get("transcript_path") or ""
+    allowed = _yard_own_subagent_ids(Path(raw)) if raw else None
+    if allowed is None:
+        return _yard_deny(
+            f"YARD peer-message guard: intentional policy block, not an error. "
+            f"This session's transcript is missing or unreadable, so the "
+            f"subagents it started cannot be established.\n\n{remedy}")
+    from scripts.utils.session_scope import _subagent_transcripts
+    # A sidecar that cannot be read only withholds ids, which refuses more.
+    for sidecar in _subagent_transcripts(Path(raw)) or []:
+        allowed |= _yard_own_subagent_ids(sidecar) or set()
+
+    stray = [t for t in targets if t not in allowed]
+    if stray:
+        return _yard_deny(
+            f"YARD peer-message guard: intentional policy block, not an error. "
+            f"`{stray[0]}` is not the id of a subagent this session started, so "
+            f"the message would leave this session.\n\n{remedy}")
+    return None
+
+
 def check_herdr_wait_wrapper(payload: dict) -> dict | None:
     """Refuse a raw `herdr agent wait`, in HELM and in yards alike (HOS-269).
 
@@ -9349,6 +9722,7 @@ CHECKS = [
     check_yard_write_guard,
     check_yard_deletion_guard,
     check_yard_agent_start_guard,
+    check_yard_peer_message_guard,
     check_herdr_wait_wrapper,
     check_cwd_anchor,
     check_slow_shell,

@@ -75,6 +75,13 @@ send; 4 delivery not verified; 5 no checkout or transcript directory for the
 pane, no session id (TUI) or not a Claude session in a checkout (herdr-core),
 or (herdr-core) no sender, no target address or no journal entry written;
 6 timed out waiting; 7 the pane is gone.
+
+A4 (HOS-432). Whenever this script stops with exit 5, 6 or 7, after printing
+its reason, it sends one notice to the operator's own Telegram sink
+(TELEGRAM_BRIDGE_OPERATOR_ID when set, else the first of NOTICE_TARGET_VARS):
+`HEADING OS: the relay stopped before typing "<word>" into <pane>: <reason>.
+Exit <code>.` Exit 2 (refused text, a yard, bad arguments) sends nothing.
+`telegram_notify.notify` refuses any target that is not an own sink.
 """
 from __future__ import annotations
 
@@ -110,6 +117,8 @@ UNREADABLE_PREFIX = "input line unreadable"
 NOTICE_TARGET_VARS = ("CHECKPOINT_TELEGRAM_TARGET", "OPS_RADAR_TELEGRAM_TARGET",
                       "ODIN_CADENCE_TELEGRAM_TARGET")
 JOURNAL_REL = Path(".claude") / ".relay-journal.jsonl"
+#: The reason `wait_until_ready` last stopped on (exit 6 or 7), for the A4 notice.
+_wait_stop = {"reason": ""}
 
 
 def _load_brief():
@@ -230,6 +239,35 @@ def notice_unreadable(pane: str) -> None:
               f"log line).{RESET}", file=sys.stderr)
 
 
+def notice_stopped(word: str, pane: str, reason: str, code: int) -> None:
+    """A4 (HOS-432): one self-notification that the relay stopped before typing (exit 5, 6, 7).
+
+    Every failure is reported in red on stderr; the exit code stays the caller's.
+    """
+    try:
+        load_env()
+    except Exception as exc:  # noqa: BLE001 - the target may already be in the environment
+        print(f"{RED}herdr-relay: .env not loaded for the stop notice ({exc}).{RESET}",
+              file=sys.stderr)
+    target = os.environ.get("TELEGRAM_BRIDGE_OPERATOR_ID", "").strip() or next(
+        (os.environ[var].strip() for var in NOTICE_TARGET_VARS if os.environ.get(var, "").strip()), "")
+    if not target:
+        print(f"{RED}herdr-relay: no Telegram target is set, so no stop notice was sent.{RESET}",
+              file=sys.stderr)
+        return
+    message = (f'HEADING OS: the relay stopped before typing "{word}" into {pane}: '
+               f"{reason.rstrip('.')}. Exit {code}.")
+    try:
+        sent = telegram_notify.notify(target, message)
+    except Exception as exc:  # noqa: BLE001 - notify reaches load_env, which can raise
+        print(f"{RED}herdr-relay: the stop notice failed ({type(exc).__name__}: {exc}).{RESET}",
+              file=sys.stderr)
+        return
+    if not sent:
+        print(f"{RED}herdr-relay: the stop notice was not sent (see the telegram_notify "
+              f"log line).{RESET}", file=sys.stderr)
+
+
 def wait_until_ready(pane: str, timeout_s: float) -> int:
     """0 when ready, 6 on timeout, 7 when the pane is gone.
 
@@ -247,7 +285,8 @@ def wait_until_ready(pane: str, timeout_s: float) -> int:
         try:
             reason = not_ready(pane)
         except HA.PaneGone:
-            print(f"{RED}herdr-relay: pane {pane} is gone. Nothing sent.{RESET}", file=sys.stderr)
+            _wait_stop["reason"] = f"pane {pane} is gone. Nothing sent."
+            print(f"{RED}herdr-relay: {_wait_stop['reason']}{RESET}", file=sys.stderr)
             return 7
         if reason is None:
             return 0
@@ -265,8 +304,8 @@ def wait_until_ready(pane: str, timeout_s: float) -> int:
             unreadable_since = None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            print(f"{RED}herdr-relay: still not ready after {int(timeout_s)}s ({reason}). "
-                  f"Nothing sent.{RESET}", file=sys.stderr)
+            _wait_stop["reason"] = f"still not ready after {int(timeout_s)}s ({reason}). Nothing sent."
+            print(f"{RED}herdr-relay: {_wait_stop['reason']}{RESET}", file=sys.stderr)
             return 6
         time.sleep(min(POLL_S, remaining))
 
@@ -296,6 +335,12 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
+    def stopped(code: int, reason: str) -> int:
+        """Print why the relay stops, send the A4 notice, return the exit code (5, 6 or 7)."""
+        print(f"{RED}herdr-relay: {reason}{RESET}", file=sys.stderr)
+        notice_stopped(args.text, args.pane, reason, code)
+        return code
+
     require_main_clone(__file__)
     brief = _load_brief()
     core = HA.backend_for(args.pane) == "core"
@@ -308,19 +353,16 @@ def main() -> int:
 
     checkout = brief.checkout_for_pane(args.pane, brief.herdr_workspaces())
     if core and (checkout is None or not HA.is_claude_terminal(args.pane)):
-        print(f"{RED}herdr-relay: {args.pane} is not a Claude session in a checkout "
-              f"(herdr-core). Nothing sent.{RESET}", file=sys.stderr)
-        return 5
+        return stopped(5, f"{args.pane} is not a Claude session in a checkout "
+                          f"(herdr-core). Nothing sent.")
     if checkout is None:
-        print(f"{RED}herdr-relay: REFUSED. herdr reports no workspace owning {args.pane}, "
-              f"so delivery cannot be verified.{RESET}", file=sys.stderr)
-        return 5
+        return stopped(5, f"REFUSED. herdr reports no workspace owning {args.pane}, "
+                          f"so delivery cannot be verified.")
     projects_root = Path(args.projects_root) if args.projects_root else None
     target = brief.target_dir(checkout, projects_root)
     if target is None:
-        print(f"{RED}herdr-relay: REFUSED. No transcript directory for {checkout} on this "
-              f"platform, so delivery cannot be verified.{RESET}", file=sys.stderr)
-        return 5
+        return stopped(5, f"REFUSED. No transcript directory for {checkout} on this "
+                          f"platform, so delivery cannot be verified.")
 
     # Sender and address are checked BEFORE the wait below: a relay that cannot
     # journal refuses at once rather than after up to `--timeout` seconds.
@@ -328,43 +370,38 @@ def main() -> int:
     if core:
         sender = os.environ.get("HC_TERMINAL_ID")
         if not sender:
-            print(f"{RED}herdr-relay: REFUSED. HC_TERMINAL_ID is not set, so the relay "
-                  f"journal cannot name the sender. Nothing sent.{RESET}", file=sys.stderr)
-            return 5
+            return stopped(5, "REFUSED. HC_TERMINAL_ID is not set, so the relay "
+                              "journal cannot name the sender. Nothing sent.")
         try:
             address = HA._hc_get(args.pane).get("address")
         except (HA.PaneGone, HA.HerdrUnavailable) as exc:
-            print(f"{RED}herdr-relay: REFUSED. hc get {args.pane} failed "
-                  f"({type(exc).__name__}: {exc}). Nothing sent.{RESET}", file=sys.stderr)
-            return 5
+            return stopped(5, f"REFUSED. hc get {args.pane} failed "
+                              f"({type(exc).__name__}: {exc}). Nothing sent.")
         if not isinstance(address, str) or not address:
-            print(f"{RED}herdr-relay: REFUSED. hc get {args.pane} carries no address. "
-                  f"Nothing sent.{RESET}", file=sys.stderr)
-            return 5
+            return stopped(5, f"REFUSED. hc get {args.pane} carries no address. Nothing sent.")
 
     # HOS-408: the last readiness check and the send happen under the pane's
-    # shared input lock, which the Telegram bridge and herdr-brief.py take too. Held from here until the process exits, which
+    # shared input lock, which herdr-brief.py takes too (the Telegram bridge
+    # no longer types, HOS-432). Held from here until the process exits, which
     # releases it; a lock another typist holds means wait and check again.
     lock = HA.input_lock(args.pane)
     deadline = time.monotonic() + args.timeout
     while True:
         status = wait_until_ready(args.pane, max(1.0, deadline - time.monotonic()))
         if status != 0:
+            notice_stopped(args.text, args.pane, _wait_stop["reason"] or "not ready", status)
             return status
         if lock.__enter__():
             try:
                 again = not_ready(args.pane)
             except HA.PaneGone:
-                print(f"{RED}herdr-relay: pane {args.pane} is gone. Nothing sent.{RESET}",
-                      file=sys.stderr)
-                return 7
+                return stopped(7, f"pane {args.pane} is gone. Nothing sent.")
             if again is None:
                 break
             lock.__exit__()
         if time.monotonic() >= deadline:
-            print(f"{RED}herdr-relay: the pane's input lock or readiness never held together "
-                  f"within {int(args.timeout)}s. Nothing sent.{RESET}", file=sys.stderr)
-            return 6
+            return stopped(6, f"the pane's input lock or readiness never held together "
+                              f"within {int(args.timeout)}s. Nothing sent.")
         time.sleep(POLL_S)
 
     entry = None
@@ -384,26 +421,23 @@ def main() -> int:
     # the checkout can receive the same bare word (HOS-296 review).
     session = None if core else pane_session(args.pane)
     if session is None and not core:
-        print(f"{RED}herdr-relay: REFUSED. herdr reports no session id for {args.pane}, so "
-              f"delivery could not be confirmed in that session's transcript. Nothing "
-              f"sent.{RESET}", file=sys.stderr)
-        return 5
+        return stopped(5, f"REFUSED. herdr reports no session id for {args.pane}, so "
+                          f"delivery could not be confirmed in that session's transcript. "
+                          f"Nothing sent.")
     since = brief.transcript_sizes(root)
     # A transcript missing from `since` would be read from byte 0, where an older
     # record with the same word proves nothing: refuse rather than verify falsely.
     unsized = [p for p in brief.transcripts(target) if p not in since]
     if unsized:
-        print(f"{RED}herdr-relay: REFUSED. Could not size {len(unsized)} transcript(s) in "
-              f"{target.name} before sending, so delivery could not be told from an older "
-              f"record. Nothing sent.{RESET}", file=sys.stderr)
-        return 5
+        return stopped(5, f"REFUSED. Could not size {len(unsized)} transcript(s) in "
+                          f"{target.name} before sending, so delivery could not be told from "
+                          f"an older record. Nothing sent.")
     if entry is not None:
         try:
             append_journal(entry)
         except OSError as exc:
-            print(f"{RED}herdr-relay: REFUSED. The relay journal could not be written "
-                  f"({exc}). Nothing sent.{RESET}", file=sys.stderr)
-            return 5
+            return stopped(5, f"REFUSED. The relay journal could not be written "
+                              f"({exc}). Nothing sent.")
     if core:
         try:
             result = HA.type_text(args.pane, args.text)

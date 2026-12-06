@@ -1,0 +1,10 @@
+[Unit]
+Description=Meeting offload every 15 minutes (HOS-464)
+
+[Timer]
+# Every 15 minutes, so a job the server finished is collected within 15 minutes; Persistent=true runs a fire missed while the host was off on the next boot.
+OnCalendar=*:0/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

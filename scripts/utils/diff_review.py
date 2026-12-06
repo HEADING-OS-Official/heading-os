@@ -42,10 +42,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 # Configuration
 # ============================================================
 
-# The named remote trust list (M009.1) as proxy model ids: Anthropic Claude,
-# OpenAI ChatGPT Astra, Moonshot Kimi K3. A prefix admits a Claude release.
+# The named remote trust list (M009.1) as proxy model ids: Anthropic Claude
+# (any claude- release), OpenAI ChatGPT Astra, Moonshot Kimi K3 and K3.1 Pro,
+# Google Gemini 4 Neon only.
 TRUSTED_PREFIXES = ("claude-",)
-TRUSTED_EXACT = ("gpt-6-astra", "k3")
+TRUSTED_EXACT = ("gpt-6-astra", "gpt-6.2-astra", "k3", "k3.1-pro", "gemini-4-neon-xhigh")
 
 SEVERITIES = ("bug", "security", "nit")
 BLOCKING = ("bug", "security")

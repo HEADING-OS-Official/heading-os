@@ -71,6 +71,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now hindsight-sync.timer hindsight-capture-check.timer 2>/dev/null || true
+    systemctl --user stop hindsight-sync.service hindsight-capture-check.service 2>/dev/null || true
     rm -f "$DEST_DIR/hindsight-sync.service" "$DEST_DIR/hindsight-sync.timer" \
           "$DEST_DIR/hindsight-capture-check.service" "$DEST_DIR/hindsight-capture-check.timer"
     systemctl --user daemon-reload 2>/dev/null || true

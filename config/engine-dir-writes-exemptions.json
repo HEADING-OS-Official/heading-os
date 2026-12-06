@@ -57,6 +57,16 @@
       "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
     },
     {
+      "path": "scripts/html-protect.py",
+      "statement": "return ENGINE_ROOT / \"node_modules\" / \".bin\" / \"staticrypt\"",
+      "reason": "The StatiCrypt 3.5.4 executable npm installs from package-lock.json (HOS-458), tooling beside its lock file like .venv beside uv.lock; this statement only locates the binary to run it. Nothing the engine writes lands there."
+    },
+    {
+      "path": "scripts/html-protect.py",
+      "statement": "password = read_env_value(ENGINE_ROOT / \".env\", PASSWORD_KEY)",
+      "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
+    },
+    {
       "path": "scripts/prime-health-parallel.py",
       "statement": "proc = subprocess.run(\n        [child_python(), str(script), str(template),\n         str(workspace_root / \".claude\" / \"settings.local.json\"), \"--check\"],\n        cwd=str(workspace_root),\n        capture_output=True,\n        text=True,\n        timeout=CHECK_TIMEOUT,\n    )",
       "reason": "The Claude Code harness reads its per-checkout settings from this file inside the project directory, and scripts/setup-platform.sh writes the hook registrations there. Its place is fixed by the harness, not chosen by the engine."

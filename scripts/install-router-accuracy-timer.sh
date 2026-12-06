@@ -65,6 +65,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now router-accuracy.timer 2>/dev/null || true
+    systemctl --user stop router-accuracy.service 2>/dev/null || true
     rm -f "$DEST_DIR/router-accuracy.service" "$DEST_DIR/router-accuracy.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] router-accuracy.timer uninstalled."

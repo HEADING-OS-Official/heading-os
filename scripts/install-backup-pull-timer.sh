@@ -62,6 +62,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now backup-pull.timer 2>/dev/null || true
+    systemctl --user stop backup-pull.service 2>/dev/null || true
     rm -f "$DEST_DIR/backup-pull.service" "$DEST_DIR/backup-pull.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] backup-pull.timer uninstalled."

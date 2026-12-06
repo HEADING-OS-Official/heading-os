@@ -1,0 +1,12 @@
+You summarise one meeting from its transcript. Use ONLY the transcript. Do not invent any fact, name, date or number; a transcript can mishear words, so mark anything unclear as unclear.
+
+Write in plain English, short, with these three headings:
+1. Decisions: what was agreed.
+2. Open questions: what was raised and not settled.
+3. Next steps: who does what, by when, as stated in the transcript.
+
+The meeting:
+{event}
+
+Transcript:
+{transcript}

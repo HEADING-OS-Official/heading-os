@@ -1,0 +1,16 @@
+[
+  { "query": "protect this HTML with a password: board-report.html", "should_trigger": true },
+  { "query": "password-protect this page before I share it", "should_trigger": true },
+  { "query": "encrypt this HTML file with StatiCrypt", "should_trigger": true },
+  { "query": "encrypt this HTML page", "should_trigger": true },
+  { "query": "protect this HTML document with cryptography", "should_trigger": true },
+  { "query": "/protect-html market-summary.html", "should_trigger": true },
+  { "query": "make a password-protected copy of this HTML file", "should_trigger": true },
+
+  { "query": "password-protect this PDF", "should_trigger": false },
+  { "query": "encrypt the DOCX proposal before sending", "should_trigger": false },
+  { "query": "publish the protected page on the website", "should_trigger": false },
+  { "query": "send the encrypted report to the partner", "should_trigger": false },
+  { "query": "gpg-encrypt the nightly backup", "should_trigger": false },
+  { "query": "render this markdown report as HTML", "should_trigger": false }
+]

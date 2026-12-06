@@ -7,6 +7,10 @@ module docstring says so).
 So a memory removed on one store alone is resurrected from the other at the next
 SessionStart. retire_memory removes a file from ALL stores at once, the only delete
 that sticks.
+
+Since 2026-12-03 (HOS-472) that hook is retired from SessionStart, so the
+resurrection stops once the native copies are no longer synced. retire_memory is
+unchanged: it still removes a file from every store at once.
 """
 import sys
 from pathlib import Path

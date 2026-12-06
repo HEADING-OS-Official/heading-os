@@ -32,6 +32,7 @@ import math
 import re
 from pathlib import Path
 
+from scripts.utils.content_denylist import INDEX_FILE_NAMES
 from scripts.utils.claude_md_chain import (
     HARNESS_MAX_DEPTH,
     HOOK_STDOUT_UTF16_LIMIT,
@@ -543,12 +544,19 @@ def scan_volatile_hooks(memory_dir) -> dict:
         }
     """
     memory_dir = Path(memory_dir)
-    memory_file = memory_dir / "MEMORY.md"
     flagged: list[dict] = []
     pointers_scanned = 0
-    if memory_file.exists():
+    # The pointer lines live in TWO files since HOS-472 (2026-12-03):
+    # `.claude/hooks/memory-index-contract.py` moves each one out of MEMORY.md
+    # into MEMORY-catalog.md. Reading the index alone would scan 0 pointers
+    # after the move and report that as a clean pass.
+    texts: list[str] = []
+    for name in sorted(INDEX_FILE_NAMES):
+        index_file = memory_dir / name
+        if not index_file.exists():
+            continue
         try:
-            text = memory_file.read_text(encoding="utf-8", errors="ignore")
+            texts.append(index_file.read_text(encoding="utf-8", errors="ignore"))
         except OSError as exc:
             return {
                 "ok": False,
@@ -556,8 +564,9 @@ def scan_volatile_hooks(memory_dir) -> dict:
                 "flagged_descriptions": [],
                 "pointers_scanned": 0,
                 "descriptions_scanned": 0,
-                "note": f"unreadable MEMORY.md: {exc}",
+                "note": f"unreadable {name}: {exc}",
             }
+    for text in texts:
         for raw in text.splitlines():
             if not raw.lstrip().startswith("-"):
                 continue  # not an index bullet, so it names no memory to open
@@ -593,7 +602,7 @@ def scan_volatile_hooks(memory_dir) -> dict:
     flagged_desc: list[dict] = []
     descriptions_scanned = 0
     for p in sorted(memory_dir.glob("*.md")):
-        if p.name == "MEMORY.md":
+        if p.name in INDEX_FILE_NAMES:
             continue
         desc = _extract_description(p)
         if not desc:
@@ -969,7 +978,7 @@ def compute_memory_defects(memory_dir: Path, *, in_hindsight=_HINDSIGHT_UNSET) -
           "orphans_evaluated": bool,    # the bank answered, so a record it does
                                         # not hold is genuinely unreachable
           "hindsight_named_records": int,  # corpus records the bank names
-          "hindsight_corpus_records": int, # fact files on disk (MEMORY.md excluded)
+          "hindsight_corpus_records": int, # fact files on disk (INDEX_FILE_NAMES excluded)
           "hindsight_coverage_floor": int, # records it had to name to count as an answer
           "index_readable": bool,       # MEMORY.md exists and could be read
           "index_problem": str,         # why not, "" when it could
@@ -1038,7 +1047,7 @@ def compute_memory_defects(memory_dir: Path, *, in_hindsight=_HINDSIGHT_UNSET) -
     now = datetime.datetime.now(get_default_tz())
     stale: list[tuple[str, int]] = []
     for p in files:
-        if p.name == "MEMORY.md":
+        if p.name in INDEX_FILE_NAMES:
             continue
         try:
             mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime, tz=get_default_tz())
@@ -1080,7 +1089,19 @@ def compute_memory_defects(memory_dir: Path, *, in_hindsight=_HINDSIGHT_UNSET) -
     # 443 records on the strength of a store that was 0.7% built. See
     # `HINDSIGHT_COVERAGE_FLOOR_FRACTION` for the policy and what was rejected.
     linked = index_link_targets(content)
-    record_names = {p.name for p in files if p.name != "MEMORY.md"}
+    # A record linked from the pointer catalog counts as linked, exactly as one
+    # linked from the index: the catalog is where
+    # `.claude/hooks/memory-index-contract.py` moves the index's pointer lines
+    # (HOS-472). An unreadable catalog links nothing; the bank still decides.
+    catalog_file = memory_dir / "MEMORY-catalog.md"
+    if catalog_file.is_file():
+        try:
+            linked |= index_link_targets(
+                catalog_file.read_text(encoding="utf-8", errors="ignore"))
+        except OSError as exc:
+            logger.warning("%s could not be read (%s); its links are not counted",
+                           catalog_file, exc)
+    record_names = {p.name for p in files if p.name not in INDEX_FILE_NAMES}
     bank_asked = in_hindsight is _HINDSIGHT_UNSET
     if bank_asked:
         in_hindsight = hindsight_record_names()
@@ -1098,7 +1119,7 @@ def compute_memory_defects(memory_dir: Path, *, in_hindsight=_HINDSIGHT_UNSET) -
     bank_consulted = in_hindsight is not None
     if bank_consulted:
         for p in files:
-            if p.name == "MEMORY.md":
+            if p.name in INDEX_FILE_NAMES:
                 continue
             if p.name not in linked and p.name not in in_hindsight:
                 orphans.append(p.name)
@@ -1163,7 +1184,7 @@ def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -
     The corpus is READ before the embedder is resolved, so an unreadable memory
     file is named and counted even on a run that has no embedder at all. See the
     comment at the walk for the measurement behind that order."""
-    files = sorted(p for p in Path(memory_dir).glob("*.md") if p.name != "MEMORY.md")
+    files = sorted(p for p in Path(memory_dir).glob("*.md") if p.name not in INDEX_FILE_NAMES)
     if len(files) < 2:
         return {"ok": True, "pairs": [], "note": "fewer than 2 memory files"}
     # The corpus is READ BEFORE the embedder is resolved: a pinned embedder that
@@ -1191,6 +1212,10 @@ def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -
             from scripts.utils.embeddings import embed, index_embed_target
 
             host, model = index_embed_target()
+            if not model:
+                return {"ok": False, "pairs": [],
+                        "note": "embedder unavailable: slot 2 of the models file "
+                                f"`local-models` is empty{skipped}"}
 
             def embedder(ts):
                 return embed(ts, model=model, host=host, timeout=timeout)

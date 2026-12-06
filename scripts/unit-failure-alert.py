@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Send one Telegram alert when a HEADING OS user unit fails (HOS-396).
+"""Alert once when a HEADING OS user unit fails (HOS-396), grouped (HOS-478).
 
 Started by systemd through `OnFailure=unit-failure-alert@%n.service`, which
 every service template but hindsight-pulse (it runs on another host) carries,
 with the failed unit's name as the argument.
 It reads the unit's result and its last journal lines, adds the update state
-when the unit is `update-manager.service`, and sends one critical alert through
-`scripts/utils/alert.py`, deduplicated per unit in `alerts.json` under the
-runtime store `runtime:unit-failure-alert/state`:
+when the unit is `update-manager.service`, and raises one critical alert,
+deduplicated per unit in `alerts.json` under the runtime store
+`runtime:unit-failure-alert/state`:
 
 - a unit with no entry is alerted;
 - a oneshot unit is alerted again once its journal shows a successful run
@@ -17,24 +17,50 @@ runtime store `runtime:unit-failure-alert/state`:
 - any unit still failing 24 hours after its last alert is alerted again, the
   detail starting `still failing since <first_alert>`.
 
-The state is written only after Telegram accepted the message. A failed send
-leaves it unchanged, prints `NOT SENT: <unit>` to stderr and exits 1, so the
-next failure tries again and this unit itself shows in `systemctl --user
---failed`. Its own template carries no `OnFailure=`, so a failing alert run
-never starts another one.
+Queue, then the watchdog (HOS-478, bot audit 2026-12-04, rec 10, the operator's
+10-minute grouping window). While the daemon watchdog's last pass is under
+5 minutes old, the alert is not sent here: it is queued in `pending.json`
+beside `alerts.json` (`scripts/utils/unit_failure_queue.py`), prints
+`queued: <unit>` and exits 0, and the watchdog's next pass that finds the
+oldest entry 8 minutes old sends every queued failure as ONE alert and writes
+`alerts.json` for each. The watchdog's own failure (`daemon-watchdog.service`),
+a watchdog with no recent pass, and a queue that could not be written are sent
+directly here as before, so a first failure is delayed at most by the grouping
+and never dropped.
+
+A direct send writes the state only after Telegram accepted the message. A
+failed send leaves it unchanged, prints `NOT SENT: <unit>` to stderr and exits
+1, so the next failure tries again and this unit itself shows in `systemctl
+--user --failed`. Its own template carries no `OnFailure=`, so a failing alert
+run never starts another one.
+
+No duplicate for a unit that reports its own failure (HOS-478):
+`dashboard-telegram.service` is skipped when its `last-notice` reads
+`failing <the day it exited>`; anything else, an unreadable notice included, is alerted.
 
 Usage:
     .venv/bin/python scripts/unit-failure-alert.py example-job.service
     .venv/bin/python scripts/unit-failure-alert.py --dry-run example-job.service
 
-`--dry-run` prints the exact message, applies the same dedup decision and
-writes the state as if the send succeeded; it never calls `alert()`.
+`--dry-run` prints the exact message (or `would queue: <unit>: <summary>` when
+it would be queued), applies the same dedup decision and writes `alerts.json`
+as if the send succeeded; it never queues, drains or calls `alert()`.
+
+Laptop presence (HOS-475): a unit on the external-resource list of
+`scripts/utils/presence.py` (backup-pull, commitments, dashboard-telegram, the
+hindsight units, inference-guard, the meeting units meeting-brief,
+meeting-offload and meeting-process, ops-radar,
+update-manager) passes the presence gate before it is sent or queued. Its
+failure is held for the 30-minute grace after a sleep, shutdown or network loss
+and sent later, labelled, if still failing; a failure its own script already
+reported or holds is skipped (`suppressed`). Every other unit goes on as
+above. Each run that is not a dry run also sends the held alerts whose grace
+has ended.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -44,9 +70,12 @@ from pathlib import Path
 # Workspace import bootstrap (per development-standards.md)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts.utils.checkpoint_paths import file_lock  # noqa: E402
+from scripts.utils import presence  # noqa: E402
 from scripts.utils.data_path import data_path, data_write_dir  # noqa: E402
 from scripts.utils.secret_patterns import redact  # noqa: E402
+from scripts.utils.unit_failure_queue import (  # noqa: E402
+    WATCHDOG_FRESH_S, enqueue, fit, load_alerts, save_alert,
+)
 
 SOURCE = "unit-failure-alert"
 STATE_FILE = "alerts.json"
@@ -168,35 +197,51 @@ def decide(unit: str, unit_type: str, entry: dict | None, now: datetime) -> tupl
     return "suppress", False, False
 
 
-def load_alerts(path: Path) -> dict:
-    """The dedup state, or `{}` when absent or unreadable (unreadable is said on stderr)."""
-    if not path.exists():
-        return {}
+WATCHDOG_UNIT = "daemon-watchdog.service"
+NOTICE_FILE = "last-notice"
+# The units whose own script tells the operator about its failure (HOS-478).
+SELF_REPORTING = ("dashboard-telegram.service",)
+PORKBUN_NOTICE_S = 600
+
+
+def self_reported(unit: str, exit_ts: datetime | None) -> bool:
+    """True when `unit` reported this failure itself; anything unreadable is False."""
+    if unit not in SELF_REPORTING:
+        return False
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        print(f"{SOURCE}: ignoring unreadable {path.name}: {exc}", file=sys.stderr)
-        return {}
-    return data if isinstance(data, dict) else {}
+        if exit_ts is None:
+            result = presence._unit_result(unit)
+            exit_ts = result[1] if result else None
+        if exit_ts is None:
+            return False
+        if unit == "dashboard-telegram.service":
+            path = data_path("runtime:dashboard-telegram/state") / NOTICE_FILE
+        else:
+            path = data_path("runtime:porkbun/state") / NOTICE_FILE
+        notice = path.read_text(encoding="utf-8").strip()
+        if unit == "dashboard-telegram.service":
+            from scripts.utils.workspace import get_default_tz
+            day = exit_ts.astimezone(get_default_tz()).strftime("%Y-%m-%d")
+            return notice == f"failing {day}"
+        mtime = path.stat().st_mtime
+        return notice.startswith("failing ") and abs(mtime - exit_ts.timestamp()) <= PORKBUN_NOTICE_S
+    except Exception as exc:  # noqa: BLE001 - unreadable means not skipped: alert
+        print(f"{SOURCE}: own notice of {unit} not read ({type(exc).__name__}: {exc}); alerting",
+              file=sys.stderr)
+        return False
 
 
-def save_alert(path: Path, unit: str, entry: dict) -> None:
-    """Record `entry` for `unit`: re-read the state, set the one key, write it atomically.
-
-    Two alert units for two different units can fail together; each read the
-    state before sending, so writing back that copy would drop the other's
-    entry. The read-modify-write runs under `file_lock` on a sidecar
-    `alerts.json.lock` (the state itself is replaced by `os.replace`), and the
-    temporary file carries the process id. The dedup decision for one unit
-    needs no lock: systemd never runs the same `unit-failure-alert@<unit>`
-    instance twice at once.
-    """
-    with file_lock(path.with_name(path.name + ".lock"), label=SOURCE):
-        data = load_alerts(path)
-        data[unit] = entry
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+def watchdog_drains(unit: str, now: datetime) -> bool:
+    """True when the watchdog's last pass is recent and `unit` is not the watchdog itself."""
+    if unit == WATCHDOG_UNIT:
+        return False
+    try:
+        age = presence.last_pass_age(now)
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: send directly
+        print(f"{SOURCE}: watchdog pass not read ({type(exc).__name__}: {exc}); sending directly",
+              file=sys.stderr)
+        return False
+    return age is not None and age < WATCHDOG_FRESH_S
 
 
 # ============================================================
@@ -221,7 +266,9 @@ def build_message(unit: str, info: dict, journal: list[str] | str,
     lines += [f"(not readable: {journal})"] if isinstance(journal, str) else (journal or ["(none)"])
     # The whole detail, not only the journal lines: a systemctl error or an
     # update-state value is redacted too before it leaves for Telegram.
-    return summary, redact("\n".join(lines))
+    # Bounded like the grouped alert (HOS-478): Telegram refuses over 4096
+    # characters, and a refused alert would be retried with the same text.
+    return fit(summary, redact("\n".join(lines)))
 
 
 # ============================================================
@@ -240,7 +287,31 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     now = datetime.now(timezone.utc)
+    if not args.dry_run:
+        try:
+            for key, outcome in presence.release_due(now):
+                print(f"held alert {key}: {outcome}")
+        except Exception as exc:  # noqa: BLE001 - a failed release is retried by the next caller
+            print(f"{SOURCE}: held alerts not released: {type(exc).__name__}: {exc}", file=sys.stderr)
     info = read_unit(unit)
+    external = presence.is_external(unit)
+    exit_ts = None
+    if external:
+        try:
+            result = presence._unit_result(unit)
+            exit_ts = result[1] if result else None
+            marker = presence.script_alerted(unit, exit_ts)
+        except Exception as exc:  # noqa: BLE001 - presence unreadable: alert as before
+            print(f"{SOURCE}: presence not read ({type(exc).__name__}: {exc}); alerting as before",
+                  file=sys.stderr)
+            marker = None
+        if marker is not None:
+            print(f"suppressed: {unit} already reported by its own script "
+                  f"({marker.get('state')}, failing since {marker.get('failed_since')})")
+            return 0
+    if self_reported(unit, exit_ts):
+        print(f"suppressed: {unit} reported its own failure")
+        return 0
     state_path = data_write_dir("runtime:unit-failure-alert/state") / STATE_FILE
     alerts = load_alerts(state_path)
     entry = alerts.get(unit) if isinstance(alerts.get(unit), dict) else None
@@ -252,17 +323,49 @@ def main(argv: list[str] | None = None) -> int:
     updates = read_update_lines() if unit == UPDATE_UNIT else None
     summary, detail = build_message(unit, info, journal_tail(unit), updates,
                                     entry.get("first_alert") if still and entry else None)
+    if external:
+        try:
+            if args.dry_run:
+                # A dry run asks what the gate would do and writes no record, so it
+                # can never queue a held alert that a later release really sends.
+                gated, _window = presence.preview(unit, exit_ts or now, now)
+            else:
+                gated = presence.gate(unit, exit_ts or now, now, level="critical", summary=summary,
+                                      detail=detail, source=SOURCE, channel="alert")
+        except Exception as exc:  # noqa: BLE001 - presence unwritable: alert as before
+            print(f"{SOURCE}: presence gate failed ({type(exc).__name__}: {exc}); alerting as before",
+                  file=sys.stderr)
+            gated = None
+        if gated is not None and gated.outcome == "hold":
+            print(f"{'would hold' if args.dry_run else 'held'}: {unit} until "
+                  f"{gated.until.isoformat()} (laptop just came back)")
+            return 0
+        if gated is not None and gated.outcome == "suppress":
+            print(f"suppressed: {unit} failure of {gated.record.get('failed_since')} already "
+                  f"{gated.record.get('state')}")
+            return 0
+        if gated is not None and gated.label:
+            summary = f"{summary} ({gated.label})"
+    stamp = _iso(now)
+    first = stamp if new_failure or not entry else entry.get("first_alert", stamp)
+    queue = watchdog_drains(unit, now)
     if args.dry_run:
-        print(f"HEADING OS alert ({SOURCE}): {summary}\n{detail}")
+        if queue:
+            print(f"would queue: {unit}: {summary}")
+        else:
+            print(f"HEADING OS alert ({SOURCE}): {summary}\n{detail}")
         sent = True
     else:
+        # HOS-478: the watchdog sends queued failures as one alert; the drain
+        # writes alerts.json. Not queued means sent here, as before.
+        if queue and enqueue(unit, summary, detail, first, now):
+            print(f"queued: {unit}")
+            return 0
         from scripts.utils.alert import alert
         sent = alert("critical", summary, detail, source=SOURCE).get("telegram", False)
     if not sent:
         print(f"NOT SENT: {unit}", file=sys.stderr)
         return 1
-    stamp = _iso(now)
-    first = stamp if new_failure or not entry else entry.get("first_alert", stamp)
     save_alert(state_path, unit, {"first_alert": first, "last_alert": stamp})
     return 0
 

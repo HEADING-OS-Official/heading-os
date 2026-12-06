@@ -1,12 +1,13 @@
-"""The local semantic index for `scripts/heading-install.py`: ollama, bge-m3, the first build (HOS-305).
+"""The local semantic index for `scripts/heading-install.py`: ollama, the embedding model in slot 2 of the models file, the first build (HOS-305).
 
 Slice 5 of the deployment design (registry name `plans`,
 2026-11-01-heading-os-ideal-deployment-design.md, section 2 step 6): the
-embedding server and the `bge-m3` model installed in user space, the first
-index build, and the hourly refresh timer, on one machine with no other host.
+embedding server and the embedding model in slot 2 of the models file
+installed in user space, the first index build, and the hourly refresh timer,
+on one machine with no other host.
 
-What it reproduces. `config/memory-index.yaml` names `model: bge-m3` and no
-host; with no `config/inference-hosts.yaml` the embedder resolves to
+What it reproduces. The model comes from slot 2 of the models file
+(`local-models`), and `config/memory-index.yaml` names no host; with no `config/inference-hosts.yaml` the embedder resolves to
 http://localhost:11434 unprobed (`resolve` in `scripts/utils/inference_host.py`),
 so the install writes no host file and ollama binds 127.0.0.1:11434.
 
@@ -61,7 +62,7 @@ OLLAMA_SHA256 = {
 }
 OLLAMA_ADDRESS = "127.0.0.1:11434"
 OLLAMA_URL = f"http://{OLLAMA_ADDRESS}"
-EMBED_MODEL = "bge-m3"
+EMBED_MODEL_SLOT = 2    # models file slot (`local-models`, HOS-485); no fallback model (HOS-491)
 SERVER_FAMILY = "embedding-server"
 REFRESH_FAMILY = "memory-index-refresh"
 CODE_STORE_REL = ".memory-index-code/index.db"   # memory-index.py CODE_STORE_REL
@@ -123,10 +124,42 @@ def server_version() -> str | None:
     return str(body["version"]) if body and "version" in body else None
 
 
-def model_present() -> bool:
+def _read_slot(ctx) -> tuple[str | None, str]:
+    """(slot 2's model, "") when read ("" for an empty slot); (None, why) when the read failed."""
+    if not ctx.python.exists():
+        return None, "the engine interpreter is missing"
+    code = f"from scripts.utils.local_models import model; print(model({EMBED_MODEL_SLOT}) or '')"
+    try:
+        proc = subprocess.run([str(ctx.python), "-c", code], cwd=str(ctx.engine), env=ctx.env(),
+                              capture_output=True, text=True)
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        return None, ((proc.stdout + proc.stderr).strip().splitlines() or ["(no output)"])[-1]
+    lines = proc.stdout.strip().splitlines()
+    return (lines[-1].strip() if lines else ""), ""
+
+
+def embed_model(ctx) -> str | None:
+    """Slot 2 of the models file, read at every use; "" when it names no model, None when the read failed.
+
+    Read through the installed engine's interpreter, never this process: the
+    installer runs standard library only (no `yaml`), and only `ctx.env()`
+    carries the user's HEADING_OS_DATA (HOS-492).
+    """
+    model, why = _read_slot(ctx)
+    if model is None:
+        print(f"  could not read slot {EMBED_MODEL_SLOT} of the models file: {why}")
+    return model
+
+
+def model_present(ctx) -> bool:
     body = api_get("/api/tags") or {}
     names = {str(m.get("name", "")) for m in body.get("models") or [] if isinstance(m, dict)}
-    return EMBED_MODEL in names or f"{EMBED_MODEL}:latest" in names
+    model = embed_model(ctx)
+    if not model:
+        return False  # an empty slot 2, or one that could not be read, is reported as a missing model
+    return model in names or f"{model}:latest" in names
 
 
 def _services(ctx, verb: str, family: str) -> subprocess.CompletedProcess:
@@ -163,8 +196,9 @@ def check_server(ctx) -> bool:
 
 
 def check_model(ctx) -> bool:
-    # Our own server first: another ollama on this port listing bge-m3 is not ours.
-    return check_server(ctx) and model_present()
+    # Our own server first: another ollama on this port listing the embedding model
+    # in slot 2 of the models file is not ours.
+    return check_server(ctx) and model_present(ctx)
 
 
 def _stores(engine_root: Path, data_root: Path | None) -> list[tuple[str, Path]]:
@@ -361,9 +395,17 @@ def install_server(ctx) -> None:
 
 def pull_model(ctx) -> None:
     # Ollama keeps the layers it already has, so a rerun continues a partial pull.
-    proc = subprocess.run([str(ollama_binary()), "pull", EMBED_MODEL], env=_client_env(ctx))
+    model, why = _read_slot(ctx)
+    if model is None:
+        raise InstallError(f"heading-install: slot {EMBED_MODEL_SLOT} of the models file `local-models` "
+                           f"could not be read: {why}; run this again")
+    if not model:
+        raise InstallError(f"heading-install: slot {EMBED_MODEL_SLOT} of the models file "
+                           f"`local-models` is empty; fill it, or run the installer again "
+                           f"with --embed-model NAME")
+    proc = subprocess.run([str(ollama_binary()), "pull", model], env=_client_env(ctx))
     if proc.returncode != 0:
-        raise InstallError(f"`ollama pull {EMBED_MODEL}` exited {proc.returncode}; run this again to continue it")
+        raise InstallError(f"`ollama pull {model}` exited {proc.returncode}; run this again to continue it")
 
 
 def build_index(ctx) -> None:

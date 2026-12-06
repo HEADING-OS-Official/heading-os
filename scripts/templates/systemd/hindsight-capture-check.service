@@ -2,9 +2,13 @@
 Description=Check that every interactive Claude Code session reached Hindsight (hindsight-sync.py capture-check)
 After=network-online.target
 OnFailure=unit-failure-alert@%n.service
+StartLimitIntervalSec=7200
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=120
 WorkingDirectory={{WORKSPACE}}
 # Reads only: the plugin's settings (no value from it is printed), the session transcripts'
 # first records, and one GET per session against the bank. A missing interactive session

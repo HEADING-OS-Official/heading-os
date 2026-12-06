@@ -77,6 +77,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now datastore-map.timer 2>/dev/null || true
+    systemctl --user stop datastore-map.service 2>/dev/null || true
     rm -f "$DEST_DIR/datastore-map.service" "$DEST_DIR/datastore-map.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] datastore-map.timer uninstalled."

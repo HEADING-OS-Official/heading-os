@@ -91,6 +91,9 @@ names:
   chronicle:
     what: "the session chronicle, one record per captured session"
     path: system/chronicle
+  commitments:
+    what: "Commitments register (HOS-440): promises made by and to the operator, extracted daily on the local model"
+    path: company/commitments
   chronicle-keywords:
     what: "the keyword list that marks a chronicle session personal"
     path: system/config/chronicle-personal-keywords.txt
@@ -231,6 +234,9 @@ names:
   llm-fit-reports:
     what: "the model-fit comparison reports"
     path: system/reports/llm-fit
+  local-models:
+    what: "the one YAML file naming every local model the workspace uses, in 13 numbered slots"
+    path: system/config/local-models.yaml
   machine-config-manifest:
     what: "what the off-machine copy carries as machine-config: each file, where it goes back, how to restore it"
     path: system/config/machine-config-manifest.yaml

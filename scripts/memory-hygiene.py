@@ -62,6 +62,7 @@ from scripts.utils.memory_health import (  # noqa: E402
     scan_volatile_hooks,
     scan_dangling_links,
 )
+from scripts.utils.content_denylist import INDEX_FILE_NAMES
 from scripts.utils.data_path import data_path
 from scripts.utils.workspace import data_overlay_present, get_default_tz, get_workspace_root, load_env
 
@@ -148,18 +149,25 @@ def scan_live_state_rows(memory_dir: Path) -> dict:
         {"ok": bool, "flagged": [{"target", "line", "signals"}],
          "hooks_scanned": int, "note": str}
     """
-    memory_file = Path(memory_dir) / "MEMORY.md"
-    if not memory_file.exists():
+    # Since HOS-472 (2026-12-03) the hook lines live in MEMORY-catalog.md as
+    # well: `.claude/hooks/memory-index-contract.py` moves each pointer line
+    # out of the index. Reading the index alone would scan 0 hooks after the move.
+    texts: list[str] = []
+    for name in sorted(INDEX_FILE_NAMES):
+        index_file = Path(memory_dir) / name
+        if not index_file.exists():
+            continue
+        try:
+            texts.append(index_file.read_text(encoding="utf-8", errors="ignore"))
+        except OSError as exc:
+            return {"ok": False, "flagged": [], "hooks_scanned": 0,
+                    "note": f"unreadable {name}: {exc}"}
+    if not texts:
         return {"ok": True, "flagged": [], "hooks_scanned": 0, "note": "no MEMORY.md"}
-    try:
-        text = memory_file.read_text(encoding="utf-8", errors="ignore")
-    except OSError as exc:
-        return {"ok": False, "flagged": [], "hooks_scanned": 0,
-                "note": f"unreadable MEMORY.md: {exc}"}
 
     flagged: list[dict] = []
     scanned = 0
-    for raw in text.splitlines():
+    for raw in "\n".join(texts).splitlines():
         m = _HOOK_LINE_RE.match(raw)
         if not m:
             continue
@@ -230,7 +238,7 @@ def coverage(memory_dir: Path, mem: dict, *, brain_ok: bool,
     """
     memory_dir = Path(memory_dir)
     fact_files = (
-        [p.name for p in memory_dir.glob("*.md") if p.name != "MEMORY.md" and p.is_file()]
+        [p.name for p in memory_dir.glob("*.md") if p.name not in INDEX_FILE_NAMES and p.is_file()]
         if memory_dir.is_dir()
         else []
     )

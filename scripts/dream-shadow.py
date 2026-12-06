@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.clone_guard import require_main_clone  # noqa: E402
 from scripts.utils.colors import BOLD, CYAN, GRAY, GREEN, RESET  # noqa: E402
+from scripts.utils.content_denylist import INDEX_FILE_NAMES  # noqa: E402
 from scripts.utils.markdown import parse_frontmatter  # noqa: E402
 from scripts.utils.memory_health import STALE_DAYS, scan_redundancy  # noqa: E402
 from scripts.utils.salience import composite_salience  # noqa: E402
@@ -111,7 +112,7 @@ def compute_dormant(memory_dir: Path, now: datetime) -> list[dict]:
     if not memory_dir.is_dir():
         return dormant
     for p in sorted(memory_dir.glob("*.md")):
-        if p.name == "MEMORY.md":
+        if p.name in INDEX_FILE_NAMES:
             continue
         try:
             mtime = datetime.fromtimestamp(p.stat().st_mtime, tz=get_default_tz())

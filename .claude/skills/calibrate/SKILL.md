@@ -78,10 +78,9 @@ same store `/dream`, `/memory-hygiene` and the memory index read. Resolve it:
 Do NOT write to the native harness store at
 `~/.claude/projects/<project-slug>/memory/`. That store is a per-launch runtime
 cache, keyed to the directory the session started in. A patch written there is
-invisible to a session that launched from any other path. The SessionStart hook
-`.claude/hooks/memory-reconcile.py` bridges the two stores. It syncs both
-directions, newest-wins, and never deletes, so the patch is not lost. It does
-not reach the canonical store or the memory index until the next session starts.
+invisible to a session that launched from any other path. Nothing syncs it
+any more: `.claude/hooks/memory-reconcile.py` was retired on 2026-12-03. The
+canonical store is the only store.
 
 ## Phase 0 - Pre-flight + mode dispatch
 

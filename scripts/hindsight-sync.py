@@ -41,6 +41,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -199,7 +200,11 @@ def excluded_why(p: str, exclude: set[str], root: Path | None = None, prefix: st
         return f"under {store} (the runtime store: caches and indexes)"
     if in_work_dir(p):
         return WORK_REASON
-    if "archive" in p.lower() and not (admit_prefixes() and p.startswith(admit_prefixes())):
+    # Under the memory records' directory only the directories between it and the file
+    # are tested, never the file's own name: a memory ABOUT archives is not an archive
+    # (HOS-473, MEASURED 2026-12-03: three such memories never reached the bank).
+    tested = p[len(prefix):].rpartition("/")[0] if isinstance(prefix, str) and p.startswith(prefix) else p
+    if "archive" in tested.lower() and not (admit_prefixes() and p.startswith(admit_prefixes())):
         return "its path reads as an archive (archives are not sent)"
     if p in exclude:
         return "the version registry or its lock (never sent)"
@@ -568,7 +573,9 @@ def pick_named(root: Path, entries: list[str], send: list[tuple[str, int]], too_
 
 class ServerUnreachable(urllib.error.URLError):
     """The Hindsight server gave no HTTP answer at all: refused, reset, timed out, or the
-    name did not resolve. An answer with an error status stays `HTTPError`. A subclass of
+    name did not resolve; or a GET whose answer was cut off before its end
+    (`http.client.IncompleteRead`, a dropped link: HOS-474). An answer with an error
+    status stays `HTTPError`. A subclass of
     `URLError`, so every handler that already copes with an unreachable server (deferring
     a delete, skipping the resend list) keeps doing so; one that does not reaches `main`,
     which ends the pass with one plain line instead of a traceback (HOS-429)."""
@@ -588,6 +595,12 @@ def _api(method: str, url: str, key: str, body: dict | None = None) -> dict:
     except urllib.error.URLError as exc:
         raise ServerUnreachable(exc.reason) from exc
     except (ConnectionError, TimeoutError) as exc:  # raised while the answer was being read
+        raise ServerUnreachable(exc) from exc
+    except http.client.IncompleteRead as exc:
+        # A cut-off answer is a dropped link, but only a GET may be read as never sent:
+        # the server has probably applied a write whose answer was cut (HOS-474).
+        if method != "GET":
+            raise
         raise ServerUnreachable(exc) from exc
 
 

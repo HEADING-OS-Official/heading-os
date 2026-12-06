@@ -119,6 +119,7 @@ BASELINE = {
     ".claude/rules/corporate-docs.md": "the official distribution leaves this engine file out",
     ".claude/skills/ast-grep/SKILL.md": "the official distribution leaves this engine file out",
     "docs/DEPLOYMENT.md": "the official distribution leaves this engine file out",
+    "package.json": "the official distribution leaves this engine file out",
     "scripts/utils/modem_ssh.py": "the official distribution leaves this engine file out",
 }
 

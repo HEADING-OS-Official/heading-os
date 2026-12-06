@@ -822,6 +822,10 @@ def _embed_model_present(target, timeout: int = 3, *,
     from scripts.utils.embeddings import index_embed_model
 
     wanted = index_embed_model(root=root)
+    # No model named (slot 2 empty and no config model, HOS-491): reported as a
+    # missing model. Without this, `name.startswith("")` below matched any tag.
+    if not wanted:
+        return False
     # The host comes from config/inference-hosts.yaml, so its scheme is operator
     # input, not a literal. A `file:` host would make urlopen read a local path
     # and report its contents as an ollama tag list.
@@ -1114,7 +1118,16 @@ def index_freshness_state(engine_root: Path, data_root: Path, now: float | None 
         build_mtime = index_db.stat().st_mtime
     except OSError:
         return classify_index(None, False)
-    build_age_days = int((now - build_mtime) // 86400)
+    # HOS-475: the laptop's absent minutes are not the index's age.
+    absent = 0
+    try:
+        from scripts.utils import presence
+        absent = presence.absent_minutes(datetime.fromtimestamp(build_mtime, timezone.utc),
+                                         datetime.fromtimestamp(now, timezone.utc))
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: wall-clock age, as before
+        print(f"[ops_signals] presence not read ({type(exc).__name__}: {exc}); "
+              f"index age is wall-clock", file=sys.stderr)
+    build_age_days = int(max(0.0, now - build_mtime - absent * 60) // 86400)
     patterns = _index_source_globs(engine_root, data_root)
     if patterns is None:
         # Say what was NOT swept. A narrowed check that prints like a complete
@@ -1132,7 +1145,10 @@ def index_freshness_state(engine_root: Path, data_root: Path, now: float | None 
         newest_engine = _newest_by_glob(engine_root, patterns)
     newest_source = max((m for m in (newest_data, newest_engine) if m is not None), default=None)
     sources_newer = newest_source is not None and newest_source > build_mtime
-    return classify_index(build_age_days, sources_newer)
+    result = classify_index(build_age_days, sources_newer)
+    if absent > 0:
+        result["summary"] += f" (laptop absent {absent} min of it)"
+    return result
 
 
 # ============================================================
@@ -1374,31 +1390,65 @@ def restart_loop_state(window_hours: int = RESTART_LOOP_WINDOW_HOURS) -> dict:
     return classify_restart_loops(counts, window_hours)
 
 
+def _sync_severity(age_hours: float | None) -> str:
+    """One job's severity by the shared thresholds; no success on record is high."""
+    if age_hours is None or age_hours > EXCHANGE_SYNC_HIGH_HOURS:
+        return "high"
+    return "warn" if age_hours > EXCHANGE_SYNC_STALE_HOURS else "ok"
+
+
+_SEVERITY_RANK = {"ok": 0, "warn": 1, "high": 2}
+
+
 def classify_exchange_sync(age_hours: float | None, unit_present: bool,
-                           last_failure: str | None = None) -> dict:
+                           last_failure: str | None = None,
+                           sent_age_hours: float | None = None,
+                           sent_checked: bool = False) -> dict:
     """Pure: hours since the last successful Exchange sync -> signal dict.
 
     No unit and no log line means this machine does not run the sync: not due.
     A unit with no successful sync on record is due at high. `last_failure` is
     the one-line reason of a failed job newer than the last success; when the
     signal is due it is appended, so the line says what to do, not only how old.
+
+    `sent_checked` adds the Sent folder job, `sync-exchange-sent` (HOS-456),
+    whose last success is `sent_age_hours` ago (None: none on record). False
+    gives exactly the dict this returned before that job existed. True: the
+    Sent job is stale when it has no success on record or is older than
+    EXCHANGE_SYNC_STALE_HOURS; the signal is due when either job is stale, its
+    severity is the worse of the two by the same thresholds, `value` stays the
+    main job's age, and the summary names the Sent job only when it is stale.
     """
     if not unit_present and age_hours is None and last_failure is None:
         return {"key": "exchange_sync", "value": None, "threshold": EXCHANGE_SYNC_STALE_HOURS,
                 "due": False, "severity": "ok", "tier": "B",
                 "summary": "exchange sync: not run on this machine"}
     why = f"; last failure: {last_failure}" if last_failure else ""
-    if age_hours is None:
-        return {"key": "exchange_sync", "value": None, "threshold": EXCHANGE_SYNC_STALE_HOURS,
-                "due": True, "severity": "high", "tier": "B",
-                "summary": f"exchange sync: no successful sync on record{why}"}
-    due = age_hours > EXCHANGE_SYNC_STALE_HOURS
-    severity = ("high" if age_hours > EXCHANGE_SYNC_HIGH_HOURS
-                else "warn" if due else "ok")
-    return {"key": "exchange_sync", "value": round(age_hours, 1),
+    if not sent_checked:
+        if age_hours is None:
+            return {"key": "exchange_sync", "value": None, "threshold": EXCHANGE_SYNC_STALE_HOURS,
+                    "due": True, "severity": "high", "tier": "B",
+                    "summary": f"exchange sync: no successful sync on record{why}"}
+        due = age_hours > EXCHANGE_SYNC_STALE_HOURS
+        severity = ("high" if age_hours > EXCHANGE_SYNC_HIGH_HOURS
+                    else "warn" if due else "ok")
+        return {"key": "exchange_sync", "value": round(age_hours, 1),
+                "threshold": EXCHANGE_SYNC_STALE_HOURS, "due": due, "severity": severity,
+                "tier": "B", "summary": f"exchange sync: last success {age_hours:.0f}h ago"
+                                       + (why if due else "")}
+    main_stale = age_hours is None or age_hours > EXCHANGE_SYNC_STALE_HOURS
+    sent_stale = sent_age_hours is None or sent_age_hours > EXCHANGE_SYNC_STALE_HOURS
+    due = main_stale or sent_stale
+    severity = max(_sync_severity(age_hours), _sync_severity(sent_age_hours),
+                   key=_SEVERITY_RANK.__getitem__)
+    summary = ("exchange sync: no successful sync on record" if age_hours is None
+               else f"exchange sync: last success {age_hours:.0f}h ago")
+    if sent_stale:
+        summary += ("; sent sync: no successful sync on record" if sent_age_hours is None
+                    else f"; sent sync: last success {sent_age_hours:.0f}h ago")
+    return {"key": "exchange_sync", "value": None if age_hours is None else round(age_hours, 1),
             "threshold": EXCHANGE_SYNC_STALE_HOURS, "due": due, "severity": severity,
-            "tier": "B", "summary": f"exchange sync: last success {age_hours:.0f}h ago"
-                                   + (why if due else "")}
+            "tier": "B", "summary": summary + (why if due else "")}
 
 
 def exchange_sync_from_log(log: Path, unit_present: bool, now: float | None = None) -> dict:
@@ -1406,19 +1456,42 @@ def exchange_sync_from_log(log: Path, unit_present: bool, now: float | None = No
 
     The one place job OUTCOME is read, for the radar and for the /prime pulse
     alike: a running process says nothing about whether its jobs succeed
-    (HOS-294). Adds `last_failure` (reason or None) and `last_failure_age_hours`
-    to the classifier's dict; a failure older than the last success is history,
-    not the current state, and `last_job_fail` leaves it out by log order.
+    (HOS-294). Adds `last_failure` (reason or None), `last_failure_age_hours`
+    and `sent_age_hours` (hours since the Sent folder job last succeeded, or
+    None) to the classifier's dict; a failure older than the last success of
+    its own job is history, not the current state, and `last_job_fail` leaves
+    it out by log order. The Sent job is judged only where the unit is present
+    (HOS-456), so a machine that does not run the sync stays "not run".
     """
     from scripts.utils.sync_exchange_paths import last_job_fail, last_job_ok
     now = time.time() if now is None else now
     last = last_job_ok(log)
+    sent = last_job_ok(log, job="sync-exchange-sent")
     fail = last_job_fail(log)
     age = None if last is None else max(0.0, (now - last.timestamp()) / 3600)
-    result = classify_exchange_sync(age, unit_present, fail[1] if fail else None)
+    sent_age = None if sent is None else max(0.0, (now - sent.timestamp()) / 3600)
+    # HOS-475: the minutes the laptop was asleep, off or offline are not the
+    # sync's fault; band on the age without them, and say so.
+    absent = 0
+    if last is not None:
+        try:
+            from scripts.utils import presence
+            end = datetime.fromtimestamp(now, timezone.utc)
+            absent = presence.absent_minutes(last, end)
+            if sent is not None:
+                sent_age = max(0.0, sent_age - presence.absent_minutes(sent, end) / 60)
+        except Exception as exc:  # noqa: BLE001 - presence unreadable: wall-clock ages, as before
+            print(f"[ops_signals] presence not read ({type(exc).__name__}: {exc}); "
+                  f"exchange sync age is wall-clock", file=sys.stderr)
+        age = max(0.0, age - absent / 60)
+    result = classify_exchange_sync(age, unit_present, fail[1] if fail else None,
+                                    sent_age_hours=sent_age, sent_checked=unit_present)
+    if absent > 0:
+        result["summary"] += f" (laptop absent {absent} min of it)"
     result["last_failure"] = fail[1] if fail else None
     result["last_failure_age_hours"] = (
         None if fail is None else round(max(0.0, (now - fail[0].timestamp()) / 3600), 1))
+    result["sent_age_hours"] = None if sent_age is None else round(sent_age, 1)
     return result
 
 
@@ -2511,6 +2584,17 @@ def _probe_http(entry: dict) -> str | None:
         code = exc.code
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         print(f"ops_signals: MCP HTTP probe failed ({type(exc).__name__})", file=sys.stderr)
+        # HOS-475: a failure that starts on the laptop (name resolution, network or
+        # host unreachable) is evidence for the laptop-offline roll-up.
+        try:
+            from scripts.utils import presence
+            kind = presence.classify_error(exc)
+            host = presence.url_host(url)
+            if kind in presence.LAPTOP_SIDE_ERRORS and host:
+                presence.note_network_failure("ops-radar:mcp", host, kind)
+        except Exception as note_exc:  # noqa: BLE001 - the record must not change the probe's verdict
+            print(f"ops_signals: MCP network failure not recorded ({type(note_exc).__name__})",
+                  file=sys.stderr)
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
             return f"no answer within {MCP_HTTP_TIMEOUT} s"
         return "unreachable"
@@ -2573,7 +2657,8 @@ def mcp_config_files(engine_root: Path) -> list[Path]:
 
 
 def classify_mcp_liveness(record: dict | None, vpn_servers: set[str] | None = None,
-                          now: float | None = None, error: str = "") -> dict:
+                          now: float | None = None, error: str = "", absent_min: int = 0,
+                          checked_absent: str = "") -> dict:
     """Pure: the cached probe record -> signal.
 
     The record is {"checked_at", "probe", "results": {label: cause | None},
@@ -2585,8 +2670,14 @@ def classify_mcp_liveness(record: dict | None, vpn_servers: set[str] | None = No
     failure is high; a record older than MCP_STALE_HOURS is warn.
 
     The value keeps metadata and servers apart, {"checked_at", "probe",
-    "servers": {label: {"ok", "cause"}}}, so a server named like a metadata
-    field cannot overwrite it.
+    "servers": {label: {"ok", "cause", "severity", "host"}}, "stale"}, so a
+    server named like a metadata field cannot overwrite it.
+
+    Laptop presence (HOS-475): `absent_min`, the minutes the laptop was asleep,
+    off or offline since `checked_at`, is taken off the record's age before the
+    staleness test and named in the summary. `checked_absent`, the absence kind
+    when the probe ran during an absence or its grace, bands a failure warn
+    rather than high and says so.
     """
     now = time.time() if now is None else now
     if record is None:
@@ -2596,19 +2687,23 @@ def classify_mcp_liveness(record: dict | None, vpn_servers: set[str] | None = No
     results = record.get("results") or {}
     # Display label -> configured name, written where the entries were built.
     names = record.get("names") if isinstance(record.get("names"), dict) else {}
+    hosts = record.get("hosts") if isinstance(record.get("hosts"), dict) else {}
     servers: dict = {}
     value: dict = {"checked_at": record.get("checked_at"), "probe": record.get("probe"), "servers": servers}
     sevs, parts = [], []
     for name in sorted(results):
         cause = results[name]
+        sev = "ok"
         if cause and cause != MCP_NOT_ON_PATH and str(names.get(name, name)) in vpn:
             cause = "unreachable, the VPN it needs is probably off"
-            sevs.append("warn")
+            sev = "warn"
         elif cause in (MCP_NOT_ON_PATH, MCP_REFUSED):
-            sevs.append("warn")
+            sev = "warn"
         elif cause:
-            sevs.append("high")
-        servers[name] = {"ok": cause is None, "cause": cause}
+            sev = "warn" if checked_absent else "high"
+        if sev != "ok":
+            sevs.append(sev)
+        servers[name] = {"ok": cause is None, "cause": cause, "severity": sev, "host": hosts.get(name)}
         if cause:
             parts.append(f"{name}: {cause}")
     if parts:
@@ -2620,11 +2715,60 @@ def classify_mcp_liveness(record: dict | None, vpn_servers: set[str] | None = No
         if record.get("probe") == "path-only":
             summary += " (stdio servers checked on PATH only, not started)"
     age = _age_seconds(record.get("checked_at"), now)
-    if age is None or age > MCP_STALE_HOURS * 3600:
+    if age is not None:
+        age = max(0.0, age - absent_min * 60)
+    value["stale"] = age is None or age > MCP_STALE_HOURS * 3600
+    if value["stale"]:
         sevs.append("warn")
         summary += ("; MCP liveness last checked "
                     + (f"{int(age // 3600)} h ago" if age is not None else "at an unknown time"))
+    if absent_min > 0:
+        summary += f" (laptop absent {absent_min} min of it)"
+    if checked_absent and parts:
+        summary += f" (checked while the laptop was {checked_absent} or just back)"
     return _tier_b("mcp_liveness", value, 1, _worst(sevs), summary)
+
+
+def lower_covered_mcp(signal: dict, offline: set[str]) -> dict:
+    """The MCP signal with every failing server whose host the laptop could not reach
+    lowered to ok and marked "(covered by laptop offline)" (HOS-475). Unchanged when none."""
+    value = signal.get("value")
+    servers = value.get("servers") if isinstance(value, dict) else None
+    if not isinstance(servers, dict) or not offline:
+        return signal
+    covered = [label for label, sv in servers.items()
+               if isinstance(sv, dict) and not sv.get("ok") and sv.get("host") in offline]
+    if not covered:
+        return signal
+    summary = signal.get("summary", "")
+    for label in covered:
+        sv = servers[label]
+        sv["severity"], sv["covered"] = "ok", True
+        summary = summary.replace(f"{label}: {sv['cause']}",
+                                  f"{label}: {sv['cause']} (covered by laptop offline)", 1)
+    sev = _worst([sv.get("severity", "ok") for sv in servers.values() if isinstance(sv, dict)]
+                 + (["warn"] if value.get("stale") else []))
+    return _tier_b("mcp_liveness", value, 1, sev, summary)
+
+
+def laptop_offline_state(now: float | None = None) -> dict:
+    """One signal when the laptop's own network is the likely cause (HOS-475).
+
+    High while an offline window is open: laptop-side network errors (name
+    resolution, network or host unreachable) on two or more hosts within one
+    watchdog cycle. The summary carries the count, never an address.
+    """
+    now = time.time() if now is None else now
+    try:
+        from scripts.utils import presence
+        window, hosts = presence.offline_hosts(datetime.fromtimestamp(now, timezone.utc))
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: the roll-up is not checked
+        return _not_checked("laptop_offline", "laptop offline", 2,
+                            f"presence not read: {type(exc).__name__}")
+    if window is None:
+        return _tier_b("laptop_offline", 0, 2, "ok", "laptop offline: no")
+    return _tier_b("laptop_offline", len(hosts), 2, "high",
+                   f"laptop offline: {len(hosts)} hosts unreachable from the laptop")
 
 
 def mcp_liveness_state(cache_dir: Path, refresh: bool, start_stdio: bool = True,
@@ -2646,7 +2790,7 @@ def mcp_liveness_state(cache_dir: Path, refresh: bool, start_stdio: bool = True,
     record = _read_cache(cache)
     age = _age_seconds(record.get("checked_at"), now) if record else None
     if not (refresh and (age is None or age >= MCP_REFRESH_HOURS * 3600)):
-        return classify_mcp_liveness(record, vpn_servers, now)
+        return _mcp_classify_present(record, vpn_servers, now)
     servers: dict[str, dict] = {}
     readable = 0
     for f in config_files if config_files is not None else mcp_config_files(engine_root):
@@ -2683,12 +2827,38 @@ def mcp_liveness_state(cache_dir: Path, refresh: bool, start_stdio: bool = True,
     for label in servers:
         results[label] = box.get(label, f"no answer within {MCP_TOTAL_CAP} s")
     record = {"checked_at": _iso(now), "probe": "full" if start_stdio else "path-only", "results": results,
-              "names": {label: server["name"] for label, server in servers.items()}}
+              "names": {label: server["name"] for label, server in servers.items()},
+              "hosts": {label: _mcp_host(server["entry"]) for label, server in servers.items()
+                        if _mcp_host(server["entry"])}}
     try:
         _write_cache_atomic(cache, record)
     except OSError as exc:
         print(f"ops_signals: {MCP_CACHE} not written ({type(exc).__name__})", file=sys.stderr)
-    return classify_mcp_liveness(record, vpn_servers, now)
+    return _mcp_classify_present(record, vpn_servers, now)
+
+
+def _mcp_host(entry: dict) -> str | None:
+    """The network host of an HTTP MCP entry, as the presence record names it; None for stdio."""
+    if not (entry.get("type") in ("http", "sse") or "url" in entry):
+        return None
+    from scripts.utils import presence
+    return presence.url_host(_expand_env(str(entry.get("url") or "")))
+
+
+def _mcp_classify_present(record: dict | None, vpn_servers: set[str], now: float) -> dict:
+    """`classify_mcp_liveness` with the laptop's absence since the check taken into account (HOS-475)."""
+    absent, during = 0, ""
+    checked = _age_seconds(record.get("checked_at"), now) if record else None
+    if checked is not None:
+        try:
+            from scripts.utils import presence
+            at = datetime.fromtimestamp(now - checked, timezone.utc)
+            absent = presence.absent_minutes(at, datetime.fromtimestamp(now, timezone.utc))
+            window = presence.absence_at(at)
+            during = window.kind if window is not None else ""
+        except Exception as exc:  # noqa: BLE001 - presence unreadable: classified as before
+            print(f"ops_signals: presence not read for MCP liveness ({type(exc).__name__})", file=sys.stderr)
+    return classify_mcp_liveness(record, vpn_servers, now, absent_min=absent, checked_absent=during)
 
 
 # -- 7. update-manager telemetry ----------------------------------------------

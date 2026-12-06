@@ -6,6 +6,9 @@ in fields a program can check: the objective, every one of the operator's asks
 quoted from his words, the scope, the acceptance checks, and an
 `open_questions` list that must be empty before execution starts.
 `scripts/prompt-archive.py save` and `check` run `verdict()` on the expansion.
+A block that is well formed and has only open questions is `waiting`, not
+`invalid` (HOS-435): the plan waits on the operator's answer, it is not a
+defect, and execution still starts only after `valid`.
 
 WHY. MEASURED 2026-11-17 on 100 archived prompts: 73 of 100 left a decision to
 the executor, 27 of 100 dropped something the operator asked for, and 50 of 65
@@ -212,7 +215,15 @@ def _asks_reasons(data: dict, original: str) -> list[str]:
 
 
 def validate(block_text: str, original: str) -> tuple[str, list[str]]:
-    """`("valid", [])` or `("invalid", reasons)`, in the plan's fixed order."""
+    """`("valid", [])`, `("waiting", questions)` or `("invalid", reasons)`.
+
+    `waiting`: the block is well formed and its only gap is a non-empty
+    `open_questions`; the reasons are the questions, in order. Any other
+    reason makes it `invalid`, and the open questions are then listed after
+    `open_questions must be empty`, one `open question: <q>` each. Reasons
+    keep the plan's fixed order; a tier or schema error returns early with
+    the open questions unexamined.
+    """
     # Every exception safe_load raises is a parse failure, not only YAMLError:
     # `objective: 2026-99-99` raises ValueError from the timestamp constructor
     # (MEASURED 2026-11-17), and a crash here would stop `save` archiving.
@@ -246,19 +257,25 @@ def validate(block_text: str, original: str) -> tuple[str, list[str]]:
     if reasons:
         return "invalid", reasons
 
-    if data["open_questions"]:
-        reasons.append("open_questions must be empty")
     for i, entry in enumerate(data["acceptance"]):
         if entry["by"] == "program" and "run" not in entry:
             reasons.append(f"acceptance[{i}].run required when by is program")
         if entry["by"] == "human" and "run" in entry:
             reasons.append(f"acceptance[{i}].run must be absent when by is human")
     reasons.extend(_asks_reasons(data, original))
-    return ("invalid", reasons) if reasons else ("valid", [])
+    questions = list(data["open_questions"])
+    if not reasons:
+        # Well formed, waiting only on the operator's answers (HOS-435).
+        return ("waiting", questions) if questions else ("valid", [])
+    if questions:
+        reasons.append("open_questions must be empty")
+        reasons.extend(f"open question: {q}" for q in questions)
+    return "invalid", reasons
 
 
 def verdict(expansion: str, original: str) -> tuple[str, list[str]]:
-    """`("none", [])` when the expansion has no spec block, otherwise `validate`."""
+    """`("none", [])` when the expansion has no spec block, otherwise `validate`
+    (`valid`, `waiting` or `invalid`)."""
     block = extract(expansion)
     if block is None:
         return "none", []

@@ -1,0 +1,23 @@
+[Unit]
+Description=HEADING OS market pulse: weekly competitor and market news, summarised on the local model (HOS-442)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+# No restart: a restart would repeat paid web fetches and the notification.
+Restart=no
+WorkingDirectory={{WORKSPACE}}
+# Reads the topics from the current-data and strategy records, searches the web
+# for each through scripts/proxy-run.py --route 1 and scripts/firecrawl.py,
+# summarises the results in one call to the LOCAL model through the inference
+# queue, writes one new folder under the registry name `deliverables`, and
+# notifies the operator once on his own sink. Exits 1 when a record cannot be
+# read or the output cannot be written; exits 2 on zero topics, already
+# notified, so it is not a failure here.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/market-pulse.py run
+SuccessExitStatus=2
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

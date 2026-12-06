@@ -2,6 +2,12 @@
 """SessionStart hook + CLI: reconcile the native harness memory store with the
 canonical data-root auto-memory.
 
+RETIRED 2026-12-03 (HOS-472): registered in no platform settings template any
+more. Sessions load the shared store through autoMemoryDirectory, and this
+hook's two-way copy resurrected deleted or renamed records. The file is kept for
+`scripts/memory.py reconcile` CLI use; the memory index itself is now held to
+its contract by `.claude/hooks/memory-index-contract.py`.
+
 Why this exists
 ---------------
 Claude Code's native file-memory feature loads `MEMORY.md` + individual memories

@@ -32,8 +32,8 @@ export type BandInput = {
 export const HISTORY_MAX = 5
 
 // The handoff menu's two points, percent of the window (scripts/utils/checkpoint_autonomy.py).
-export const SOFT_DEFAULT = 45
-export const HARD_DEFAULT = 55
+export const SOFT_DEFAULT = 35
+export const HARD_DEFAULT = 40
 
 // The whole window the bar is drawn against, fixed at 1M (operator decision
 // 2026-11-08: the bar shows the full window, even while this is hard-coded).

@@ -1,0 +1,11 @@
+[Unit]
+Description=HEADING OS local inference queue drain, every minute (HOS-438, HOS-447)
+
+[Timer]
+# Every minute. No timezone: the expression is the same in every zone.
+# Persistent=true runs a fire missed while the host was off on the next boot.
+OnCalendar=*:*
+Persistent=true
+
+[Install]
+WantedBy=timers.target

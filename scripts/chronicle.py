@@ -77,6 +77,7 @@ from scripts.utils.inference_host import (  # noqa: E402
     generation_provider,
 )
 from scripts.utils.paths import load_env  # noqa: E402
+from scripts.utils import inference_queue  # noqa: E402
 from scripts.utils.operator_identity import get_operator  # noqa: E402
 from scripts.utils.untrusted_input import neutralise_closing_tags  # noqa: E402
 from scripts.utils.data_path import data_write_dir  # noqa: E402
@@ -106,11 +107,32 @@ from scripts.utils.workspace import get_data_root, get_default_tz
 # under its own `/api/v1` prefix: `/v1` is ollama's convention and a different
 # server's, and `/health` without the prefix returns the web app with HTTP 200
 # and no auth, so neither is usable here. This table is the one place that
-# records it, keyed by provider.
+# records it, keyed by provider; the Lemonade row is the queue's own constant
+# (scripts/utils/inference_queue.py, HOS-438), so the path is written once.
 _COMPLETION_PATH = {
     PROVIDER_OLLAMA: "/api/generate",
-    PROVIDER_LEMONADE: "/api/v1/chat/completions",
+    PROVIDER_LEMONADE: inference_queue.CHAT_PATH,
 }
+
+# How long one summary may wait in the local inference queue (HOS-438), loading
+# its model included: the whole call, checked between requests.
+QUEUE_TIMEOUT_S = 900
+
+
+def _empty_slot(slot: int) -> bool:
+    """True, after printing the one stderr line, when the model this slot feeds is
+    unnamed (HOS-491: no fallback model). Slot 1 is the summarizer, through
+    `generation_model()`; slot 2 the embedder, through `index_embed_model()`."""
+    if slot == 1:
+        name = generation_model()
+    else:
+        from scripts.utils.embeddings import index_embed_model
+        name = index_embed_model()
+    if name:
+        return False
+    print(f"chronicle: slot {slot} of the models file `local-models` is empty; fill it",
+          file=sys.stderr)
+    return True
 
 
 @lru_cache(maxsize=1)
@@ -166,8 +188,9 @@ ENVELOPE_MAX_BYTES = 120_000
 # reporting `prompt_eval_count: 2051`. With the old 9000-character budget nothing
 # overflowed and the difference was invisible; at 120,000 it would have thrown
 # away seven eighths of every session and said nothing.
-# 120,000 chars of mixed RU/EN is roughly 30,000 tokens; 32768 covers it with the
-# prompt scaffolding and the reply.
+# 120,000 chars of mixed RU/EN was estimated at roughly 30,000 tokens; MEASURED
+# 2026-11-28 (HOS-454): 3.39 characters per token, about 35,000; so (inference)
+# 32768 does not cover a full envelope on ollama either.
 #
 # IT IS AN OLLAMA FIELD AND IT IS SENT ON THE OLLAMA BRANCH ONLY. `options.num_ctx`
 # is ollama's own knob for the window a model is LOADED with, and the
@@ -176,16 +199,14 @@ ENVELOPE_MAX_BYTES = 120_000
 # may read. So nothing is carried over to the Lemonade branch, and the 32768
 # above keeps the basis it was measured against.
 #
-# WHAT IS THEREFORE UNVERIFIED, stated here rather than left to be discovered:
-# the window gemma4-it-e4b-FLM is served with is NOT KNOWN to this repository. No
-# file in this tree declares it, and a yard may make no request to a model
-# endpoint, so it was not asked. The failure it leaves open is the same one the
-# 2026-08-22 measurement above caught on ollama and is quieter here, because
-# there is no `num_ctx` to set even once the number is known: a server whose
-# window is below ~30,000 tokens truncates a full envelope and returns a
-# confident summary of the part it read. `chronicle check-model --session <path>`
-# prints the prompt size it sent and the reply it got, which is what makes an
-# over-long envelope visible; it cannot make the server state its window.
+# THE LEMONADE WINDOW IS READ, NOT STATED (since 2026-11-28, HOS-454). Until
+# then it was not known to this repository, and it bit: the 2026-11-28 03:00
+# chronicle failed HTTP 400 because gemma4-it-e4b-FLM was served with 4096
+# tokens and one session was 12220 prompt tokens (MEASURED 2026-11-28 by HELM,
+# replaying queue row 1). `body_char_budget()` below now asks the server, at
+# `inference_queue.MODELS_PATH`, for the generate model's `context_length` and
+# sizes the body to it; where the server does not say, it keeps
+# BODY_CHAR_BUDGET and prints that the window is unknown.
 NUM_CTX = 32_768
 
 # Sampling, shared by both dialects and spelled once because they name the same
@@ -676,7 +697,89 @@ def envelope_body(envelope: dict) -> str:
               for t in envelope.get("assistant_turns", [])[:MAX_ASSISTANT_TURNS]]
     turns.sort(key=lambda pair: pair[1].get("ts") or "")
     lines = [f"{who}: {t['text'][:TURN_CHARS]}" for who, t in turns]
-    return "\n".join(lines)[:BODY_CHAR_BUDGET]
+    return "\n".join(lines)[:body_char_budget()]
+
+
+# Characters per token used to turn a token window into a body budget. MEASURED
+# 2026-11-28 (HOS-454): a 41371-character prompt of mixed RU/EN was 12220
+# tokens, 3.39 characters per token; 3.0 is below it, so the estimate errs
+# toward a shorter body rather than an overflow.
+CHARS_PER_TOKEN = 3.0
+
+
+def _served_context_length(model: str) -> int | None:
+    """`context_length` the Lemonade server reports for `model`, or None (printed)."""
+    from scripts.utils.user_agent import user_agent
+
+    url = f"{generation_host().rstrip('/')}{inference_queue.MODELS_PATH}"
+    req = urllib.request.Request(  # noqa: S310 - scheme checked by inference_host
+        url, headers={**generation_auth_headers(), "User-Agent": user_agent()})
+    try:
+        with urllib.request.urlopen(req, timeout=inference_queue.HEALTH_TIMEOUT) as r:  # noqa: S310
+            answer = json.loads(r.read().decode())
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        print(f"{YELLOW}chronicle: GET {inference_queue.MODELS_PATH} failed: {exc}{RESET}",
+              file=sys.stderr)
+        return None
+    entries = answer.get("data") if isinstance(answer, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and entry.get("id") == model:
+            value = entry.get("context_length")
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+    return None
+
+
+def _scaffold_tokens() -> int:
+    """Tokens the prompt takes besides the body, estimated at CHARS_PER_TOKEN.
+
+    Measured on the real `build_prompt` with a longest opening turn, so the
+    opening and language directives are counted at their largest.
+    """
+    sample = "USER: " + "x" * OPENING_CHARS
+    return int((len(build_prompt(sample)) - len(sample)) / CHARS_PER_TOKEN) + 1
+
+
+def body_cap_for_window(context_length: int) -> int:
+    """The body budget in characters for a served window of `context_length` tokens."""
+    tokens = context_length - NUM_PREDICT - _scaffold_tokens()
+    return max(0, min(BODY_CHAR_BUDGET, int(tokens * CHARS_PER_TOKEN)))
+
+
+@lru_cache(maxsize=1)
+def body_char_budget() -> int:
+    """How many characters of conversation fit the window the server serves. Resolved once.
+
+    Lemonade: from the generate model's `context_length` (`body_cap_for_window`).
+    Server silent or unreachable: BODY_CHAR_BUDGET, with one stderr line saying
+    the window is unknown. Ollama: BODY_CHAR_BUDGET, whose window NUM_CTX states.
+    """
+    try:
+        provider, _endpoint, model = generation_target()
+    except InferenceHostUnavailable as exc:
+        print(f"{YELLOW}chronicle: the served window is unknown ({exc}); "
+              f"the body budget stays {BODY_CHAR_BUDGET}{RESET}", file=sys.stderr)
+        return BODY_CHAR_BUDGET
+    if provider != PROVIDER_LEMONADE:
+        return BODY_CHAR_BUDGET
+    try:
+        context_length = _served_context_length(model)
+    except (InferenceHostUnavailable, ValueError) as exc:
+        # ValueError: `generation_auth_headers` names a key variable nobody set;
+        # `summarize` stops the run on it with its own message.
+        print(f"{YELLOW}chronicle: GET {inference_queue.MODELS_PATH} not sent: {exc}{RESET}",
+              file=sys.stderr)
+        context_length = None
+    if context_length is None:
+        print(f"{YELLOW}chronicle: the server does not report the window of {model}; "
+              f"the body budget stays {BODY_CHAR_BUDGET}{RESET}", file=sys.stderr)
+        return BODY_CHAR_BUDGET
+    cap = body_cap_for_window(context_length)
+    if cap == 0:
+        print(f"{YELLOW}chronicle: {model} is served with {context_length} tokens, "
+              f"too few for the prompt and the reply; no conversation fits{RESET}",
+              file=sys.stderr)
+    return cap
 
 
 _PERSONAL_KEYWORDS_CACHE: tuple[str, ...] | None = None
@@ -765,19 +868,29 @@ def _completion_request(provider: str, model: str, prompt: str) -> dict:
     answer differently in a way no reader of an entry could see. Worth revisiting once the NPU model's replies have actually
     been read, which as of 2026-09-23 they have not.
     """
+    # The `thinking` value of slot GENERATE_MODEL_SLOT (slot 1, HOS-488) in the
+    # models file (HOS-485): absent, each branch sends exactly what it always
+    # sent; present, it sets thinking for this slot.
+    from scripts.utils import local_models
+    from scripts.utils.inference_host import GENERATE_MODEL_SLOT
+
+    think = local_models.thinking(GENERATE_MODEL_SLOT)
     if provider == PROVIDER_LEMONADE:
-        return {
+        request = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": NUM_PREDICT,
             "temperature": TEMPERATURE,
             "stream": False,
         }
+        if think is not None:
+            request["chat_template_kwargs"] = {"enable_thinking": think}
+        return request
     return {
         "model": model,
         "prompt": prompt,
         "stream": False,
-        "think": False,
+        "think": bool(think),
         "options": {"temperature": TEMPERATURE, "num_predict": NUM_PREDICT,
                     "num_ctx": NUM_CTX},
     }
@@ -842,6 +955,24 @@ def summarize(body: str, timeout: int = 300) -> dict | None:
         raise SystemExit(f"{RED}chronicle: {exc}{RESET}") from exc
 
     payload = _completion_request(provider, model, build_prompt(body))
+    if provider == PROVIDER_LEMONADE:
+        # Through the one local queue (HOS-438), which loads the model and
+        # serves the rows in deadline order. A model stays loaded after its
+        # rows; loading another model first unloads it; the idle sweep unloads
+        # any model idle for five minutes (HOS-447, HOS-469). None is a
+        # timeout, a failed row or a failed load, each already printed.
+        try:
+            parsed = inference_queue.submit_and_wait(
+                model, payload, deadline="now", timeout_s=QUEUE_TIMEOUT_S)
+        except InferenceHostUnavailable as exc:
+            raise SystemExit(
+                f"{RED}chronicle: {exc}.{RESET}\n"
+                f"{RED}Start the generation server, then run this again.{RESET}"
+            ) from exc
+        if parsed is None:
+            return None
+        return _summary_from(provider, parsed, body)
+
     req = urllib.request.Request(  # noqa: S310 - endpoint scheme checked in inference_host
         endpoint, data=json.dumps(payload).encode(), headers=headers,
     )
@@ -861,7 +992,11 @@ def summarize(body: str, timeout: int = 300) -> dict | None:
         # above promised None on a hard failure; this is what makes that true.
         print(f"{RED}  model call failed: {exc}{RESET}", file=sys.stderr)
         return None
+    return _summary_from(provider, parsed, body)
 
+
+def _summary_from(provider: str, parsed, body: str) -> dict | None:
+    """`summarize`'s result from a parsed completion response; its three shapes."""
     obj = _extract_json(_completion_text(provider, parsed))
     if not obj:
         return None
@@ -1056,6 +1191,8 @@ def write_marker(newest_date: str) -> None:
 # ============================================================
 
 def cmd_build(args: argparse.Namespace) -> int:
+    if _empty_slot(1):
+        return 2
     sessions_dir = args.sessions_dir or DEFAULT_SESSIONS_DIR
     if sessions_dir is None:
         # `DEFAULT_SESSIONS_DIR` is `Path | None` since 2026-09-06: the slug
@@ -1200,6 +1337,8 @@ def cmd_check_model(args: argparse.Namespace) -> int:
     the one command that answers that, and the answer is a judgement a person
     makes by reading the JSON below, never a number this script prints.
     """
+    if _empty_slot(1):
+        return 2
     try:
         provider, endpoint, model = generation_target()
     except InferenceHostUnavailable as exc:
@@ -1230,7 +1369,7 @@ def cmd_check_model(args: argparse.Namespace) -> int:
 
     print(f"\n{GRAY}{source}{RESET}")
     print(f"{GRAY}{len(body)} characters of conversation, "
-          f"{BODY_CHAR_BUDGET} is the budget{RESET}")
+          f"{body_char_budget()} is the budget for the served window{RESET}")
     if len(body) < TRIVIAL_TEXT_CHARS:
         print(f"{YELLOW}that is below TRIVIAL_TEXT_CHARS ({TRIVIAL_TEXT_CHARS}); "
               f"`build` would skip this session without calling the model{RESET}")
@@ -1385,6 +1524,8 @@ def _lexical_score(query: str, text: str) -> float:
 
 
 def cmd_personal_recall(args: argparse.Namespace) -> int:
+    if _empty_slot(2):
+        return 2
     entries = _load_personal_entries()
     if not entries:
         print(f"{GRAY}no personal chronicle entries yet{RESET}")

@@ -289,6 +289,79 @@ def test_history_already_published_as_engine_is_excused_and_nothing_else(
             "docs/zzqx-left.md"]
 
 
+_HIST_OLD, _HIST_NEW, _HIST_BIN = "config/zzqx-hist.txt", "scripts/zzqx_hist.py", "config/zzqx-hist.pdf"
+
+
+def _history_allowlist(repo: Path, *paths: str, reason: str = " probe") -> None:
+    """The temp repo's own allowlist, carrying only a `history:` section."""
+    body = "".join(f"  - path: {p}\n    reason:{reason}\n" for p in paths)
+    (repo / "config" / "engine-allowlist.yaml").write_text(
+        "history:\n" + (body or "  []\n"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case, expected", [
+    # Added in the range, renamed before HEAD, listed in HEAD's `history`.
+    ("renamed-and-listed", 0),
+    # The same range, HEAD's `history` empty.
+    ("renamed-not-listed", REFUSED),
+    # The entry exists only inside the range: added with the file, removed with the rename.
+    ("listed-only-inside-range", REFUSED),
+    # A binary path the content wall cannot read, listed at HEAD.
+    ("listed-binary", REFUSED),
+    # Listed at HEAD but still in HEAD's tree and on disk: today's lists judge it.
+    ("listed-but-on-disk", REFUSED),
+    # Listed at HEAD with `reason:` left empty, which YAML reads as None.
+    ("listed-null-reason", REFUSED),
+])
+def test_history_section_of_heads_allowlist_excuses_a_departed_path_and_nothing_else(
+        push_all, tmp_path, monkeypatch, case, expected):
+    """FAILURE A, both directions of `history_allowed_paths` through the real wall.
+
+    Routing is judged by THIS checkout's lists; `history_allowed_paths` reads
+    the temp repo's own allowlist at its HEAD. `renamed-and-listed` goes red
+    against the wall before HOS-494; the other four go red if the excuse is
+    taken from a commit inside the range, covers a binary or NEVER path, or
+    reaches a file HEAD still carries.
+    """
+    from scripts.utils.workspace import routing_verdict
+    assert routing_verdict(_HIST_OLD, tree="engine") != "engine"
+    assert routing_verdict(_HIST_NEW, tree="engine") == "engine"
+    monkeypatch.setattr(push_all, "log_denial", lambda **_: None)
+
+    repo = _throwaway_repo(tmp_path, case)
+    (repo / "config").mkdir()
+    (repo / "scripts").mkdir()
+    old = repo / (_HIST_BIN if case == "listed-binary" else _HIST_OLD)
+    old.write_text("ZZQX empty template\n", encoding="utf-8")
+    _history_allowlist(repo, *([old.relative_to(repo).as_posix()]
+                               if case == "listed-only-inside-range" else []))
+    _git(repo, "add", "-A")
+    assert _git(repo, "commit", "-q", "-m", "add").returncode == 0
+
+    if case == "listed-binary":
+        old.unlink()
+    elif case != "listed-but-on-disk":
+        old.rename(repo / _HIST_NEW)
+    # HEAD's `history`: empty where the case says so, else the path the range carried.
+    listed = {"listed-binary": [_HIST_BIN], "renamed-not-listed": [],
+              "listed-only-inside-range": []}.get(case, [_HIST_OLD])
+    _history_allowlist(repo, *listed, reason="" if case == "listed-null-reason" else " probe")
+    _git(repo, "add", "-A")
+    assert _git(repo, "commit", "-q", "-m", "rename").returncode == 0
+
+    try:
+        push_all.engine_clean_scan(repo)
+        status = 0
+    except SystemExit as exc:
+        status = int(exc.code or 0)
+    assert status == expected
+    if expected == 0:
+        # The excused blob must still reach the content wall's selection.
+        union = (push_all.published_engine_paths(repo)
+                 | push_all.history_allowed_paths(repo))
+        assert push_all.engine_text_rels([_HIST_OLD], union) == [_HIST_OLD]
+
+
 # The content-wall excuse below is driven with an INVENTED denylist: the wall's
 # own `build_denylist` is swapped for one holding two made-up tokens, so no real
 # entity reaches this public file. The probe path routes `engine` under this

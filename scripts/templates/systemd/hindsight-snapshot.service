@@ -2,9 +2,13 @@
 Description=Daily snapshot of what lives only in the Hindsight bank (HOS-203)
 After=network.target
 OnFailure=unit-failure-alert@%n.service
+StartLimitIntervalSec=1800
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=120
 WorkingDirectory={{WORKSPACE}}
 # Reads the bank only (GET requests) and writes `runtime:hindsight-snapshot/cache`
 # under the data root. A failed or partial export exits 1 and leaves the last good

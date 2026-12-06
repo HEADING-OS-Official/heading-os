@@ -1,0 +1,9 @@
+You draft a short follow-up email after a meeting, for a person to review and send themselves. Use ONLY the summary below. Do not invent any fact, name, date, number or promise.
+
+Write in plain English: a one-line subject, then a short body that thanks them, restates the decisions and the next steps with their owners, and ends with one open question about the next step. No more than 150 words in the body. No signature.
+
+The meeting:
+{event}
+
+Summary:
+{summary}

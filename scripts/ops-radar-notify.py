@@ -43,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.workspace import get_workspace_root  # noqa: E402
 from scripts.utils.paths import load_env  # noqa: E402
-from scripts.utils import telegram_notify  # noqa: E402
+from scripts.utils import morning_outbox, telegram_notify  # noqa: E402
 from scripts.utils.venv_guard import venv_python  # noqa: E402
 
 OPS_RADAR = "scripts/ops-radar.py"
@@ -129,6 +129,12 @@ def main() -> int:
         # configured. Passing "" through made that promise depend on how
         # telegram_notify happens to treat an empty target.
         _log("no recipient configured; skipping send")
+        return 0
+    # HOS-479: the nudge waits for the 08:00 morning package (this timer fires
+    # at 07:50); a nudge after today's package went, or after 09:00, is sent
+    # directly. False means not queued, and the line goes as before.
+    if morning_outbox.add("ops-radar-notify", line, late="direct"):
+        _log(f"nudge queued for the 08:00 morning package: {line}")
         return 0
     if telegram_notify.notify(recipient, line):
         _log(f"nudge delivered to {recipient}: {line}")

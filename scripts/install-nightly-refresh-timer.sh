@@ -222,6 +222,7 @@ TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now "$UNIT_NAME.timer" 2>/dev/null || true
+    systemctl --user stop "$UNIT_NAME.service" 2>/dev/null || true
     rm -f "$DEST_DIR/$UNIT_NAME.service" "$DEST_DIR/$UNIT_NAME.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] $UNIT_NAME.timer uninstalled."

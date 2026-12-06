@@ -39,6 +39,13 @@ history of this file):
   pair is listed in `config/test-exceptions.yaml`, where only the operator adds
   an entry, and, when sending, the issue is one the brief allocates. No bypass
   flag.
+* `Files:` line (HOS-434): exactly one, comma-separated paths or globs from
+  the repository root, none empty; else exit 8, `--check` included. Before a
+  send, `overlap_refusal` compares them with the `Files:` of each other live
+  yard's newest archived brief (literal prefixes, conservative) and with
+  `HOT_SPOTS`, and refuses with exit 9 listing every hit, unless
+  `--overlap-ok "<reason>"` (an empty reason: exit 10), which is printed and
+  archived as `Overlap-OK:`. Recorded collisions: HOS-185, rule M033.
 * `Master instruction:` line: warned on stderr when missing, never refused
   (a convention since 2026-10-12, not a gate).
 * `/goldfish ready` review (HOS-267): a brief is refused unless a report under
@@ -61,6 +68,7 @@ and the delivery check stay here.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -82,7 +90,7 @@ from scripts.utils import dossier  # noqa: E402
 from scripts.utils import herdr_agent as HA  # noqa: E402
 from scripts.utils.checkpoint_paths import transcript_dir  # noqa: E402
 from scripts.utils.data_path import data_path  # noqa: E402
-from scripts.utils.clone_guard import require_main_clone  # noqa: E402
+from scripts.utils.clone_guard import require_main_clone, worktree_roots  # noqa: E402
 from scripts.utils.colors import CYAN, GRAY, GREEN, RED, RESET, YELLOW  # noqa: E402
 from scripts.utils.proc_cwd import processes_in  # noqa: E402
 
@@ -133,7 +141,7 @@ def compose(marker: str, text: str, issues: list[str] | None = None) -> str:
 
 
 def archive_brief(payload: str, issues: list[str], checkout: Path, pane: str,
-                  review: str = "unknown") -> None:
+                  review: str = "unknown", *, overlap_ok: str | None = None) -> None:
     """Save the delivered brief under `brief-archive` and post its `[dossier]` record. Never raises.
 
     After delivery is verified, so the file records a brief that arrived. A
@@ -156,7 +164,8 @@ def archive_brief(payload: str, issues: list[str], checkout: Path, pane: str,
                 f"Pane: {pane}\n"
                 f"Branch: {branch}\n"
                 f"Goldfish: {review}\n"
-                f"{dossier.task_header(issues)}\n\n"
+                + (f"Overlap-OK: {overlap_ok}\n" if overlap_ok is not None else "")
+                + f"{dossier.task_header(issues)}\n\n"
                 f"## The brief as delivered\n\n{payload}")
         CP.write_text_atomic(path, body)
         print(f"{GREEN}Brief saved: {path}{RESET}")
@@ -316,6 +325,137 @@ def check_tests_line(text: str, issues: list[str] | None = None,
           f"failure A or B, say so on the `Tests:` line. There is no bypass "
           f"flag.\n{TESTS_HELP}", file=sys.stderr)
     return 7
+
+
+# ============================================================
+# The Files: line and the overlap check (HOS-434)
+# ============================================================
+
+FILES_LINE = re.compile(r"^[ \t]*Files:(.*)$", re.MULTILINE)
+
+FILES_HELP = (
+    "  Every brief carries exactly one line, at a line start, naming the files "
+    "its yard will change:\n"
+    "      Files: scripts/x.py, tests/test_x.py, config/*.yaml\n"
+    "  Comma-separated paths or globs relative to the repository root, none "
+    "empty. Before a send, an entry overlapping another live yard's declared "
+    "files or a shared hot spot is refused unless --overlap-ok \"<reason>\".")
+
+#: Files every yard's merge can collide on. Matched exactly (fnmatch), never
+#: by prefix; any entry whose basename is `conftest.py` is one too (rule M033).
+#: `config/test-budget.json` is deliberately absent: two live yards declaring
+#: it are caught yard to yard, which tells HELM to order their merges (HOS-185).
+HOT_SPOTS = ("pyproject.toml", "uv.lock", "requirements*.txt",
+             ".pre-commit-config.yaml", "config/engine-allowlist.yaml",
+             ".claude/settings*.json")
+
+GLOB_CHARS = "*?["
+
+
+def files_entries(text: str) -> tuple[list[str] | None, str]:
+    """The brief's `Files:` entries, or None and why not."""
+    lines = [m.group(1) for m in FILES_LINE.finditer(text)]
+    if len(lines) != 1:
+        return None, ("no `Files:` line" if not lines else
+                      f"{len(lines)} `Files:` lines, so it says two things")
+    entries = [entry.strip() for entry in lines[0].split(",")]
+    if any(not entry for entry in entries):
+        return None, "an empty entry on its `Files:` line"
+    return entries, ""
+
+
+def check_files_line(text: str) -> int:
+    """Refuse a brief whose `Files:` line is missing, duplicated or has an empty entry. 0 or 8."""
+    entries, why = files_entries(text)
+    if entries is None:
+        print(f"{RED}herdr-brief: REFUSED. The brief has {why}. Nothing was "
+              f"sent.{RESET}\n{FILES_HELP}", file=sys.stderr)
+        return 8
+    print(f"{GREEN}Files: {', '.join(entries)}{RESET}")
+    return 0
+
+
+def _literal_prefix(entry: str) -> str:
+    cut = [entry.index(ch) for ch in GLOB_CHARS if ch in entry]
+    return entry[:min(cut)] if cut else entry
+
+
+def _entries_overlap(a: str, b: str) -> bool:
+    """Conservative on purpose: one literal prefix is a string prefix of the other."""
+    pa, pb = _literal_prefix(a), _literal_prefix(b)
+    return pa.startswith(pb) or pb.startswith(pa)
+
+
+def _hot_spot(entry: str) -> str | None:
+    if Path(entry).name == "conftest.py":
+        return "conftest.py"
+    is_glob = any(ch in entry for ch in GLOB_CHARS)
+    for spot in HOT_SPOTS:
+        if fnmatch.fnmatchcase(entry, spot) or (is_glob and fnmatch.fnmatchcase(spot, entry)):
+            return spot
+    return None
+
+
+def _git_branch(root: Path) -> str:
+    proc = subprocess.run(  # nosec B603 B607 - fixed argv, no shell
+        ["git", "-C", str(root), "branch", "--show-current"],
+        capture_output=True, text=True, timeout=10)
+    return proc.stdout.strip()
+
+
+def _archived_files(branch: str, archive_dir: Path) -> tuple[Path | None, list[str] | None]:
+    """The newest archived brief for `branch` and its `Files:` entries (None: no line)."""
+    newest = None
+    for path in sorted(archive_dir.glob("*_brief_*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"{YELLOW}herdr-brief: cannot read {path.name}: {exc}{RESET}",
+                  file=sys.stderr)
+            continue
+        head, sep, body = text.partition("## The brief as delivered")
+        if sep and re.search(rf"^Branch: {re.escape(branch)}$", head, re.MULTILINE):
+            newest = (path, body)
+    if newest is None:
+        return None, None
+    entries, _ = files_entries(newest[1])
+    return newest[0], entries
+
+
+def overlap_refusal(entries: list[str], target_branch: str, archive_dir: Path,
+                    live_branches: list[str]) -> list[str]:
+    """Every overlap with another live yard's declared files, and every hot spot hit.
+
+    An empty list is no refusal. A live branch with no archived brief, or whose
+    newest one has no `Files:` line, is skipped with a printed note.
+    """
+    findings: list[str] = []
+    for entry in entries:
+        spot = _hot_spot(entry)
+        if spot:
+            findings.append(f"`{entry}` is the shared hot spot `{spot}`")
+    for branch in live_branches:
+        if not branch or branch == target_branch:
+            continue
+        path, theirs = _archived_files(branch, archive_dir)
+        if path is None:
+            print(f"{GRAY}overlap: {branch} has no archived brief; skipped{RESET}")
+            continue
+        if theirs is None:
+            print(f"{GRAY}overlap: {branch}'s newest brief ({path.name}) declares "
+                  f"no `Files:`; skipped{RESET}")
+            continue
+        for ours in entries:
+            for other in theirs:
+                if _entries_overlap(ours, other):
+                    findings.append(f"`{ours}` overlaps `{other}` declared by live "
+                                    f"yard {branch}")
+    return findings
+
+
+def live_yard_branches() -> list[str]:
+    """The branch of every live YARD; a detached one (empty answer) is dropped."""
+    return [b for b in (_git_branch(root) for root in worktree_roots(ROOT)) if b]
 
 
 MASTER_LINE = re.compile(r"^[ \t]*Master instruction:[ \t]*\S", re.MULTILINE)
@@ -663,13 +803,20 @@ def main() -> int:
         "--no-goldfish", default=None, metavar="REASON",
         help=("send a brief that no `/goldfish ready` report covers, stating "
               "why. The reason is printed and archived with the brief."))
+    parser.add_argument(
+        "--overlap-ok", default=None, metavar="REASON",
+        help=("send a brief whose `Files:` overlap another live yard's or a "
+              "shared hot spot, stating why. The reason is printed and "
+              "archived with the brief."))
     args = parser.parse_args()
 
     marker = brief_marker()
 
     # The text checks come first and need nothing live, so `--check` stops
     # after them, BEFORE the HELM guard: it is a read, like `--help`.
-    status = check_marker(marker, args.text) or check_tests_line(args.text, None if args.check else args.issue)
+    status = (check_marker(marker, args.text)
+              or check_tests_line(args.text, None if args.check else args.issue)
+              or check_files_line(args.text))
     if status != 0:
         return status
     warn_master_line(args.text)
@@ -745,6 +892,16 @@ def main() -> int:
         review = str(report)
         print(f"{CYAN}Goldfish ready review:{RESET} {review}")
 
+    # The overlap override is validated with the other stated escapes; the
+    # check itself needs the target checkout, so it runs once that is known.
+    overlap_ok = None
+    if args.overlap_ok is not None:
+        overlap_ok = args.overlap_ok.strip()
+        if not overlap_ok:
+            print(f"{RED}herdr-brief: REFUSED. --overlap-ok needs a reason."
+                  f"{RESET}", file=sys.stderr)
+            return 10
+
     # None, not a default: the owner resolves the whole path, and only a
     # fixture relocates the root.
     projects_root = Path(args.projects_root) if args.projects_root else None
@@ -755,6 +912,24 @@ def main() -> int:
               f"owning {args.pane}, so there is no checkout to verify delivery "
               f"against.{RESET}", file=sys.stderr)
         return 5
+
+    # The overlap check (HOS-434), before anything is sent.
+    if overlap_ok is not None:
+        print(f"{YELLOW}Overlap check: skipped, stated as \"{overlap_ok}\".{RESET}")
+    else:
+        entries, _ = files_entries(args.text)
+        findings = overlap_refusal(entries or [], _git_branch(checkout),
+                                   data_path("brief-archive"), live_yard_branches())
+        if findings:
+            print(f"{RED}herdr-brief: REFUSED. This brief's `Files:` collide with "
+                  f"work already out. Nothing was sent.{RESET}", file=sys.stderr)
+            for finding in findings:
+                print(f"  {finding}", file=sys.stderr)
+            print("  Order the merges and narrow the brief, or state why it is "
+                  "safe: --overlap-ok \"<reason>\"", file=sys.stderr)
+            return 9
+        print(f"{GREEN}Overlap check: no live yard or hot spot shares these "
+              f"files.{RESET}")
     target = target_dir(checkout, projects_root)
     if target is None:
         print(f"{RED}herdr-brief: REFUSED. The transcript directory for "
@@ -817,7 +992,8 @@ def main() -> int:
     print(f"{YELLOW}Verifying delivery in {target.name} ...{RESET}")
     delivered = verify_delivery(target, brief_id, projects_root or target.parent)
     if delivered == 0:
-        archive_brief(payload, args.issue or [], checkout, args.pane, review)
+        archive_brief(payload, args.issue or [], checkout, args.pane, review,
+                      overlap_ok=overlap_ok)
     return delivered
 
 

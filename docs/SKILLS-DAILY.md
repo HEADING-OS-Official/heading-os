@@ -289,7 +289,7 @@ Assistant:  (one line: the full path of the saved handoff)
 
 Saves a full handoff and frees the context, choosing the safe way at the moment it runs. If nothing runs in the background, the Stop hook sends `/clear` and a new session reads the handoff. If a `/loop`, cron job, `/goal`, background agent or monitor is running, or the hook cannot tell, it sends `/compact` instead, which keeps them running. The handoff is written with `scripts/checkpoint-paths.py --write --kind second-wind` under `handoff-archive` and must include a `## Safe resume` block; the hook sends nothing without it. If the hook says `NOT sent`, nothing was lost, and it names what is missing.
 
-It also appears in the menu shown at 45% and 55% context use, and in unattended mode it runs by itself at that menu.
+It also appears in the menu shown at 35% and 40% context use, and in unattended mode it runs by itself at that menu.
 
 **How to call it.** `/second-wind [note]`, or pick it from the threshold menu. Plain words do not start it.
 

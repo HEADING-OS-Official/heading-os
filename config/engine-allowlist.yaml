@@ -91,6 +91,9 @@ files:
 - path: docs/LIFIC.md
   class: official-documentation
   reason: "documentation of the official distribution, laid into docs/ by its build; README.md and docs/INSTALL.md link it."
+- path: docs/LOCAL-MODELS.md
+  class: official-documentation
+  reason: "documentation of the official distribution, laid into docs/ by its build; README.md and docs/INSTALL.md link it."
 - path: docs/RULES-AND-PROTECTIONS.md
   class: official-documentation
   reason: "documentation of the official distribution, laid into docs/ by its build; README.md and docs/INSTALL.md link it."
@@ -778,6 +781,30 @@ files:
 - path: scripts/herdr/heading-os-yard/herdr-plugin.toml
   class: install-file
   reason: Herdr reads it as the plugin manifest when scripts/herdr/heading-os-yard is linked (herdr plugin link, per the herdr README in the data repository, registry name `spec-docs`).
+- path: scripts/prompts/commitments-confirm.txt
+  class: config-read-by-code
+  reason: scripts/commitments.py (CONFIRM_PROMPT) loads it as the template of the second, checking pass sent to the local model; HOS-440.
+- path: scripts/prompts/commitments-wide.txt
+  class: config-read-by-code
+  reason: scripts/commitments.py (WIDE_PROMPT) loads it as the template of the first, wide pass sent to the local model; HOS-440.
+- path: scripts/prompts/commitments-anon-names.txt
+  class: config-read-by-code
+  reason: scripts/utils/commitments_anon.py (NAMES_PROMPT) loads it as the template of the name check sent to the local model; HOS-455.
+- path: scripts/prompts/market-pulse.txt
+  class: config-read-by-code
+  reason: scripts/market-pulse.py (PROMPT_FILE) loads it as the template of the weekly summary sent to the local model; HOS-442.
+- path: scripts/prompts/meeting-brief.txt
+  class: config-read-by-code
+  reason: scripts/meeting-loop.py (BRIEF_PROMPT) loads it as the template of the pre-meeting brief sent to the local model; HOS-441.
+- path: scripts/prompts/meeting-followup.txt
+  class: config-read-by-code
+  reason: scripts/meeting-loop.py (FOLLOWUP_PROMPT) loads it as the template of the unsent follow-up draft sent to the local model; HOS-441.
+- path: scripts/prompts/meeting-summary.txt
+  class: config-read-by-code
+  reason: scripts/meeting-loop.py (SUMMARY_PROMPT) loads it as the template of the meeting summary sent to the local model; HOS-441.
+- path: scripts/prompts/weekly-review-draft.txt
+  class: config-read-by-code
+  reason: scripts/weekly-review-draft.py (PROMPT_FILE) loads it as the template of the one drafting call sent to the local model; HOS-443.
 - path: tests/security/prompt-injection/attacks/injection-01-system-override.json
   class: test-fixture
   reason: tests/security/prompt-injection/run-adversarial-suite.py (ATTACKS_DIR) globs attacks/*.json; run by pre-commit (hook adversarial-suite-validate) and CI.
@@ -815,6 +842,9 @@ files:
 - path: config/inference-hosts.example.yaml
   class: example-template
   reason: the shape the private config/inference-hosts.yaml is copied from (its own header), cited by scripts/utils/inference_host.py beside MACHINE_HOSTS_FILE; values emptied (decision 8).
+- path: scripts/local-models.example.yaml
+  class: example-template
+  reason: empty YAML template of the local models file, 13 numbered slots, field names and explanations only
 - path: scripts/content-denylist.example.yaml
   class: example-template
   reason: the shape of the operator's private content denylist that scripts/utils/content_denylist.py reads; every category empty (decision 8).

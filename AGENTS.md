@@ -245,6 +245,13 @@ Full design: `ARCHITECTURE.md` § 8. Operating guide: the herdr README. Both liv
 in the data repository under registry name `spec-docs`, the second at subpath
 `scripts/herdr/`.
 
+A yard does not message other sessions: `SendMessage` from a yard reaches only
+the subagents that yard started itself, by the id its Agent call returned
+(`check_yard_peer_message_guard`, HOS-433). What another task needs goes on the
+yard's own Lific issue as a `[finding]` comment, in the format of
+`reference/lific-integration-detail.md` § 7, "A yard's finding"; HELM decides
+and re-briefs.
+
 ## Project layout
 
 | Path | What it holds |

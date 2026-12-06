@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram bridge: the operator's private chat with the bot, two ways, into Claude Code sessions (HEADING OS)
+Description=Telegram bridge: alerts to the operator's private chat with the bot, sends only (HEADING OS)
 After=network.target
 # No start limit: a burst of failures never makes systemd give up on the daemon.
 StartLimitIntervalSec=0
@@ -11,12 +11,12 @@ OnFailure=unit-failure-alert@%n.service
 Type=notify
 NotifyAccess=main
 WorkingDirectory={{WORKSPACE}}
-ExecStart={{PYTHON}} scripts/telegram-bridge.py daemon --long-poll
+ExecStart={{PYTHON}} scripts/telegram-bridge.py daemon
 Restart=always
 RestartSec=10
 WatchdogSec=300
 # Exit 3: another instance holds the start lock; exit 4: not configured (token,
-# operator id, own sink, topic mode, registry row). Restarting would loop on both.
+# operator id, own sink, webhook, registry row). Restarting would loop on both.
 RestartPreventExitStatus=3 4
 StandardOutput=journal
 StandardError=journal

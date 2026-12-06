@@ -218,6 +218,78 @@ def published_engine_paths(root: Path, base: str = DEFAULT_BASE) -> frozenset[st
                      if route_by_map(rel, routing_map) == "engine")
 
 
+ALLOWLIST_REL = "config/engine-allowlist.yaml"
+
+
+def history_allowed_paths(root: Path) -> frozenset[str]:
+    """History paths the allowlist AT HEAD lets the push send: the `history:`
+    entries of HEAD's `config/engine-allowlist.yaml` that HEAD's tree does not
+    hold.
+
+    Why a history wall needs it (HOS-494). A path added and renamed inside the
+    unpushed range is judged by today's allowlist, which no longer names it,
+    and putting the old entry back is refused by `check-engine-only.py` as a
+    rule covering no tracked file. MEASURED 2026-12-06 on the engine's main: an
+    empty models template added and renamed before its first push refused all
+    26 unpushed commits, and no allowlist state let them out.
+
+    Why HEAD and not the commit that carried the blob. The wall already judges
+    every path the push carries by HEAD's lists, so an entry in HEAD's file adds
+    no authority HEAD's file did not already have. A rule that exists only
+    inside the range is never trusted: one commit could add an `engine` rule
+    around a private file and a later one remove both (see
+    `published_engine_paths`).
+
+    What this does NOT excuse: the BYTES, which the content wall still reads
+    (the push wall passes this set to both walls), and a path HEAD's tree
+    holds, which is judged by today's lists. A NEVER path or a binary suffix,
+    which the content wall cannot read, is never counted; each such entry, or
+    one with no path or no reason, is skipped alone.
+
+    Fails closed: no HEAD, no file at HEAD, a parse error, or a missing or
+    non-list section all yield an empty set. A tree git cannot list raises.
+    """
+    import yaml
+
+    from scripts.utils.engine_allowlist import is_never
+    from scripts.utils.engine_guard import BINARY_SUFFIXES
+
+    if not has_base(root, "HEAD"):
+        return frozenset()
+    shown = _git(root, "show", f"HEAD:{ALLOWLIST_REL}")
+    if shown.returncode != 0:
+        return frozenset()
+    try:
+        data = yaml.safe_load(shown.stdout.decode("utf-8", "replace"))
+    except yaml.YAMLError:
+        # Fails closed by design: an unreadable allowlist excuses nothing.
+        return frozenset()
+    entries = data.get("history") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        return frozenset()
+    named = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        rel, reason = entry.get("path"), entry.get("reason")
+        if not (isinstance(rel, str) and rel.strip()
+                and isinstance(reason, str) and reason.strip()):
+            continue
+        if is_never(rel) or Path(rel).suffix.lower() in BINARY_SUFFIXES:
+            continue
+        named.add(rel)
+    if not named:
+        return frozenset()
+    listed = _git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+    if listed.returncode != 0:
+        raise HistoryUnavailable(
+            f"git ls-tree HEAD failed: "
+            f"{listed.stderr.decode('utf-8', 'replace').strip() or 'no message'}")
+    tree = {entry.decode("utf-8", "surrogateescape")
+            for entry in listed.stdout.split(b"\0") if entry}
+    return frozenset(named - tree)
+
+
 def published_bytes(root: Path, rel: str, base: str = DEFAULT_BASE) -> bytes | None:
     """The bytes of *rel* as *base* holds it, or None when *base* does not hold it.
 

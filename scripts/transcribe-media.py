@@ -97,12 +97,17 @@ ENGINES = ("lemonade", "local")
 DEFAULT_ENGINE = "lemonade"
 # The Lemonade model, chosen by measurement (module docstring). Its backend and
 # args ("-fa -mc 0") are stored in Lemonade, so a plain request uses them.
-LEMONADE_MODEL = "Whisper-Large-v3"
+# Slot of the models file (`local-models`, HOS-485) naming the Lemonade model.
+# There is no fallback model (HOS-491): with no --model and an empty slot,
+# `--engine lemonade` stops with exit 2 and no engine choice falls back to local.
+LEMONADE_MODEL_SLOT = 4
 LEMONADE_TRANSCRIBE_PATH = "/api/v1/audio/transcriptions"
 LEMONADE_SAMPLE_RATE = 16000
 # Floor for the POST timeout; above it the timeout is the audio length, since
 # MEASURED 2026-11-18 354 s of audio took 79 s on the GPU.
 LEMONADE_MIN_TIMEOUT = 120
+# Lemonade refuses a request of about 108 MB with HTTP 413 and accepted about 82 MB, so the audio is sent in pieces of at most 20 minutes (about 38 MB) (HOS-462).
+LEMONADE_CHUNK_SECONDS = 1200
 # Local-engine flags that mean nothing to Lemonade, by argparse dest.
 LOCAL_ONLY_FLAGS = {
     "compute_type": "--compute-type",
@@ -113,6 +118,12 @@ LOCAL_ONLY_FLAGS = {
     "prompt": "--prompt",
     "word_timestamps": "--word-timestamps",
 }
+
+
+def lemonade_model() -> str:
+    """Slot 4 of the models file, read at use, or "" when it names no model."""
+    from scripts.utils import local_models
+    return local_models.model(LEMONADE_MODEL_SLOT) or ""
 
 
 # ============================================================
@@ -336,8 +347,8 @@ def _reason(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def decode_wav(media: Path) -> tuple[bytes, float]:
-    """Decode `media` to an in-memory 16 kHz mono s16le WAV. Returns (bytes, seconds)."""
+def decode_pcm(media: Path) -> bytes:
+    """Decode `media` to raw 16 kHz mono s16le PCM bytes."""
     from scripts.utils.optdeps import require
 
     require("av", extra="media")
@@ -352,15 +363,24 @@ def decode_wav(media: Path) -> tuple[bytes, float]:
                 chunks.append(out.to_ndarray().tobytes())
     for out in resampler.resample(None):
         chunks.append(out.to_ndarray().tobytes())
-    pcm = b"".join(chunks)
+    return b"".join(chunks)
 
+
+def wav_bytes(pcm: bytes) -> bytes:
+    """A WAV file (16 kHz mono s16le) holding `pcm`."""
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(LEMONADE_SAMPLE_RATE)
         wav.writeframes(pcm)
-    return buffer.getvalue(), len(pcm) / 2 / LEMONADE_SAMPLE_RATE
+    return buffer.getvalue()
+
+
+def decode_wav(media: Path) -> tuple[bytes, float]:
+    """Decode `media` to an in-memory 16 kHz mono s16le WAV. Returns (bytes, seconds)."""
+    pcm = decode_pcm(media)
+    return wav_bytes(pcm), len(pcm) / 2 / LEMONADE_SAMPLE_RATE
 
 
 def build_multipart(parts: list[tuple[str, str | bytes, str | None, str | None]]) -> tuple[bytes, str]:
@@ -391,6 +411,10 @@ def transcribe_lemonade(
     once the host has resolved, so a run that falls back is not told its
     flags were ignored.
 
+    The audio is sent in consecutive pieces of at most LEMONADE_CHUNK_SECONDS,
+    one request each, and their segments are joined with each piece's offset
+    added, because Lemonade refuses a whole long recording with HTTP 413 (HOS-462).
+
     Raises:
         LemonadeUnavailable: the host does not resolve, the request fails, or
             the answer carries no segment list.
@@ -410,59 +434,83 @@ def transcribe_lemonade(
     if ignored and not quiet:
         print(f"{RED}[WARN]{RESET} ignored on the lemonade engine: {', '.join(ignored)}", file=sys.stderr)
 
-    audio, duration = decode_wav(media)
-    parts: list[tuple[str, str | bytes, str | None, str | None]] = [
-        ("model", model, None, None),
-        ("file", audio, "audio.wav", "audio/wav"),
-    ]
-    if language:
-        parts.append(("language", language, None, None))
-    parts.append(("response_format", "verbose_json", None, None))
-    body, content_type = build_multipart(parts)
+    pcm = decode_pcm(media)
+    duration = len(pcm) / 2 / LEMONADE_SAMPLE_RATE
+    piece_bytes = LEMONADE_CHUNK_SECONDS * LEMONADE_SAMPLE_RATE * 2
+    pieces = [pcm[i:i + piece_bytes] for i in range(0, len(pcm), piece_bytes)] or [b""]
+    n = len(pieces)
 
-    request = urllib.request.Request(  # noqa: S310 - http(s) scheme checked in inference_host
-        host.rstrip("/") + LEMONADE_TRANSCRIBE_PATH,
-        data=body,
-        method="POST",
-        headers={**headers, "Content-Type": content_type, "User-Agent": user_agent()},
-    )
     if not quiet:
         print(f"{CYAN}Engine:{RESET} {BOLD}lemonade{RESET} ({model})", file=sys.stderr)
-    started = time.monotonic()
-    try:
-        with urllib.request.urlopen(  # noqa: S310 - http(s) scheme checked in inference_host
-            request, timeout=max(LEMONADE_MIN_TIMEOUT, duration)
-        ) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        raise LemonadeUnavailable(_reason(exc)) from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise LemonadeUnavailable(_reason(exc)) from exc
-    elapsed = time.monotonic() - started
-
-    try:
-        payload = json.loads(raw)
-    except ValueError as exc:
-        raise LemonadeUnavailable(_reason(exc)) from exc
-    if not isinstance(payload, dict) or not isinstance(payload.get("segments"), list):
-        raise LemonadeUnavailable("ValueError: the response carries no 'segments' list")
-    if not quiet:
-        print(f"{GRAY}Lemonade answered in {elapsed:.1f} s{RESET}", file=sys.stderr)
-
     segments: list[dict] = []
-    for seg in payload["segments"]:
-        entry = {
-            "start": round(float(seg["start"]), 3),
-            "end": round(float(seg["end"]), 3),
-            "text": str(seg.get("text", "")).strip(),
-        }
-        if seg.get("words"):
-            entry["words"] = seg["words"]
-        segments.append(entry)
+    first_language = None
+    for index, piece in enumerate(pieces):
+        offset = index * LEMONADE_CHUNK_SECONDS
+        piece_seconds = len(piece) / 2 / LEMONADE_SAMPLE_RATE
+        parts: list[tuple[str, str | bytes, str | None, str | None]] = [
+            ("model", model, None, None),
+            ("file", wav_bytes(piece), "audio.wav", "audio/wav"),
+        ]
+        if language:
+            parts.append(("language", language, None, None))
+        parts.append(("response_format", "verbose_json", None, None))
+        body, content_type = build_multipart(parts)
+
+        request = urllib.request.Request(  # noqa: S310 - http(s) scheme checked in inference_host
+            host.rstrip("/") + LEMONADE_TRANSCRIBE_PATH,
+            data=body,
+            method="POST",
+            headers={**headers, "Content-Type": content_type, "User-Agent": user_agent()},
+        )
+        if n > 1 and not quiet:
+            print(f"{CYAN}Piece:{RESET} {BOLD}piece {index + 1}/{n}{RESET}", file=sys.stderr)
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - http(s) scheme checked in inference_host
+                request, timeout=max(LEMONADE_MIN_TIMEOUT, piece_seconds)
+            ) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raise LemonadeUnavailable(_reason(exc)) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LemonadeUnavailable(_reason(exc)) from exc
+        elapsed = time.monotonic() - started
+
+        try:
+            payload = json.loads(raw)
+        except ValueError as exc:
+            raise LemonadeUnavailable(_reason(exc)) from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("segments"), list):
+            raise LemonadeUnavailable("ValueError: the response carries no 'segments' list")
+        if not quiet:
+            print(f"{GRAY}Lemonade answered in {elapsed:.1f} s{RESET}", file=sys.stderr)
+        if index == 0:
+            first_language = payload.get("language")
+
+        for seg in payload["segments"]:
+            entry = {
+                "start": round(float(seg["start"]) + offset, 3),
+                "end": round(float(seg["end"]) + offset, 3),
+                "text": str(seg.get("text", "")).strip(),
+            }
+            if seg.get("words"):
+                if offset == 0:
+                    entry["words"] = [dict(w) for w in seg["words"]]
+                else:
+                    words = []
+                    for w in seg["words"]:
+                        word = dict(w)
+                        for key in ("start", "end"):
+                            value = word.get(key)
+                            if isinstance(value, (int, float)):
+                                word[key] = round(value + offset, 3)
+                        words.append(word)
+                    entry["words"] = words
+            segments.append(entry)
 
     meta = {
         "source": media.name,
-        "language": payload.get("language") or language,
+        "language": first_language or language,
         "language_probability": None,
         "duration_seconds": round(duration, 2),
         "engine": "lemonade",
@@ -501,7 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model", default=None,
-        help=f"whisper model (default: {LEMONADE_MODEL} on lemonade, {DEFAULT_MODEL} on local)",
+        help=(f"Lemonade model id (default: slot {LEMONADE_MODEL_SLOT} of the models file local-models); "
+              f"with --engine local, the faster-whisper model (default: {DEFAULT_MODEL})"),
     )
     parser.add_argument("--language", default=None, help="force a language code (default: auto-detect)")
     parser.add_argument("--format", dest="fmt", choices=FORMATS, default="txt", help="output format (default: txt)")
@@ -585,16 +634,28 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    engine = args.engine or DEFAULT_ENGINE
+    lemonade_id = (args.model or lemonade_model()) if engine == "lemonade" else ""
+    # Checked before the input file, so an empty slot is named first.
+    if engine == "lemonade" and not lemonade_id and args.engine == "lemonade":
+        print(f"transcribe-media: slot {LEMONADE_MODEL_SLOT} of the models file `local-models` "
+              f"is empty; fill it", file=sys.stderr)
+        return 2
+
     media = args.media.expanduser().resolve()
     if not media.is_file():
         print(f"{RED}[ERROR]{RESET} not a file: {media}", file=sys.stderr)
         return 1
 
-    engine = args.engine or DEFAULT_ENGINE
+    if engine == "lemonade" and not lemonade_id:
+        # No engine chosen: an empty slot 4 is treated like an unavailable Lemonade.
+        print(f"{RED}[WARN]{RESET} lemonade unavailable (slot {LEMONADE_MODEL_SLOT} of the models "
+              f"file is empty); falling back to the local engine", file=sys.stderr)
+        engine = "local"
     if engine == "lemonade":
         try:
             segments, meta = transcribe_lemonade(
-                media, args.model or LEMONADE_MODEL, args.language, args.quiet,
+                media, lemonade_id, args.language, args.quiet,
                 ignored=ignored_local_flags(args, parser),
             )
         except LemonadeUnavailable as exc:

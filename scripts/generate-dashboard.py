@@ -2,9 +2,12 @@
 """
 CEO Morning Dashboard Generator
 
-Aggregates CRM health, pipeline, calendar, email, strategy, metrics, and
-data-freshness into a single-page HTML dashboard. Self-contained (inline CSS,
-base64 logo, no external dependencies beyond Google Fonts).
+Aggregates CRM health and the promises in the contact cards, pipeline,
+calendar, email, strategy, hiring, content cadence, data freshness, the newest
+mail review, the Action Queue and the tracker's untriaged issues into one HTML
+page laid out as design 11c (HOS-449). Self-contained (inline CSS and fonts,
+one small inline script that opens a deal row, nothing fetched beyond the
+Google Fonts fallback). A source that cannot be read says "not available".
 
 Usage:
     python scripts/generate-dashboard.py                     # HTML only
@@ -18,26 +21,25 @@ morning calendar's timezone and one on the pipeline table, were parked in the
 
 import argparse
 import base64
+import functools
 import html
 import json
-import math
 import re
+import shutil
 import subprocess
 import sys
+import unicodedata
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from scripts.utils.operator_identity import company_brand  # noqa: E402
+from scripts.utils.operator_identity import company_brand, get_operator  # noqa: E402
 
-# The company in the dashboard's cover and footers, from operator.yaml; a clone
-# with none configured prints no company.
-_CO_NAME, _CO_SHORT, _CO_SITE = company_brand()
-_CO_ALT = _CO_NAME or "Logo"
-_CO_CREDIT = " &middot; ".join(p for p in (f"&copy; 2025-2026 / {_CO_NAME}" if _CO_NAME else "", _CO_SITE) if p)
-from scripts.utils.brand_assets import brand_asset_path
+# The company's short name in the menu's logo block, from operator.yaml; a
+# clone with none configured shows "Morning" alone.
+_CO_SHORT = company_brand()[1]
+from scripts.utils.brand_assets import BrandAssetError, brand_asset_path
 from scripts.utils.html_templates import render_template
-from scripts.utils.image import load_logo_base64
 from scripts.utils.crm import (
     crm_config_path as _crm_config_path,
     parse_config as _crm_parse_config,
@@ -52,6 +54,7 @@ from scripts.utils.markdown import frontmatter_date
 from scripts.utils.markdown import parse_frontmatter as _parse_fm
 from scripts.utils.markdown import parse_md_table
 from scripts.utils.odin_cadence import read_cadence_json
+from scripts.utils.threads_lib import parse_thread_file, thread_dirs
 
 # ============================================================
 # Paths
@@ -127,27 +130,16 @@ def dashboard_dir() -> Path:
     return data_path('dashboard')
 
 
-# The four readers below each read one registry name; an unnamed one raises
+# The readers below each read one registry name; an unnamed one raises
 # `UnknownDataPath`, so a vacated address can never read as "none".
-
-def assistant_inbox_tasks_file() -> Path:
-    return data_path('assistant-inbox-tasks')
-
-
-def assistant_inbox_state_file() -> Path:
-    return data_path('assistant-inbox-state')
-
 
 def newsletters_dir() -> Path:
     return data_path('newsletters')
 
 
-def linkedin_dir() -> Path:
-    return data_path('linkedin-drafts')
-
-
-# No separate drafts reader: `linkedin-drafts` is what `linkedin_dir()` reads,
-# so counting it again would count those files twice.
+def mail_review_dir() -> Path:
+    """Where `scripts/email-sweep.py` writes `sweep-actions-<date>.json`."""
+    return data_path("runtime:email-intel/state")
 
 
 def linkedin_archive_dir() -> Path:
@@ -176,27 +168,42 @@ def odin_brain_dir() -> Path:
 
 
 # Canonical brand assets (per the corporate style guide, the registry name
-# `corporate-style-guide` in the data repository). Each of the three asks the
-# private manifest for its filename: a datastore filename is itself private
+# `corporate-style-guide` in the data repository) are asked of the private
+# manifest by key in `brand_font_b64`: a datastore filename is itself private
 # (scripts/utils/brand_assets.py).
-def logo_white_path() -> Path:
-    return brand_asset_path("logo_on_dark")
-
-
-def gt_light_font() -> Path:
-    return brand_asset_path("font_gt_l_light")
-
-
-def gt_medium_font() -> Path:
-    return brand_asset_path("font_gt_l_medium")
-
-
 def load_font_b64(path):
     """Read a WOFF2 font file and return a base64-encoded data URI string.
     Returns empty string if missing - caller falls back to system fonts."""
     if not path.exists():
         return ""
     return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def _missing_asset(missing, name, why):
+    """Name a brand asset the page is drawn without: on stderr with the reason,
+    and in `missing`, which the page itself prints."""
+    print(f"[generate-dashboard] brand asset missing: {name} ({why})", file=sys.stderr)
+    missing.append(name)
+
+
+def brand_font_b64(key, missing):
+    """The brand face registered under `key` as base64, or "" with the miss named.
+
+    A fresh data folder has no brand-asset manifest, and `brand_asset_path`
+    refuses rather than guess a filename (scripts/utils/brand_assets.py). That
+    refusal used to end the whole run (HOS-483, MEASURED 2026-12-05: exit 1 with
+    a BrandAssetError traceback). The dashboard now draws without the face and
+    says which one it lacks; it never substitutes another brand's.
+    """
+    try:
+        path = brand_asset_path(key)
+    except BrandAssetError as exc:
+        _missing_asset(missing, f"brand font {key}", exc)
+        return ""
+    if not path.is_file():
+        _missing_asset(missing, f"brand font {key}", f"no file at {path}")
+        return ""
+    return load_font_b64(path)
 
 # This run's single wall-clock reading, taken at first use rather than at
 # import, and memoised: the date and time are read in twenty-two places below, from the output directory name to every age comparison, and one reading keeps a run that
@@ -230,6 +237,9 @@ def _zone_suffix():
 # Utilities
 # ============================================================
 def esc(text):
+    """HTML-escaped text; None and "" give "", while a number, 0 included, is printed."""
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        return str(text)
     if not text:
         return ""
     return html.escape(str(text))
@@ -362,7 +372,7 @@ def collect_crm_health():
         print(f"Warning: CRM health collection failed: {e}", file=sys.stderr)
         # Recorded, not just printed. stderr scrolls past; the PAGE is what the
         # CEO reads, and until this flag existed the page could not tell a
-        # failed scan from a quiet morning. `build_urgent` reads it.
+        # failed scan from a quiet morning. The tiles and the radar read it.
         result["failed"] = f"{type(e).__name__}: {e}"
     return result
 
@@ -376,11 +386,12 @@ def collect_pipeline():
         "deals": [], "investors": [], "partnerships": [], "won": [],
         "stages": {}, "off_stages": {}, "total_deals": 0, "total_investors": 0,
         "total_partnerships": 0, "total_won": 0,
-        "total_value": 0, "weighted_value": 0, "stale_count": 0,
-        "top_deals": [],
+        "total_value": 0, "weighted_value": 0,
+        "top_deals": [], "source_read": False,
     }
     if not content:
         return result
+    result["source_read"] = True
 
     # Stage probability mapping (canonical stages)
     stage_prob = {
@@ -395,7 +406,6 @@ def collect_pipeline():
 
     total_value = 0
     weighted_value = 0
-    stale_count = 0
     deal_weighted = []
 
     for d in deals:
@@ -416,21 +426,13 @@ def collect_pipeline():
         prob = stage_prob.get(stage, 0.05)
         w_val = val * prob
         weighted_value += w_val
+        # Kept on the row, so the deal monitor and the action block can rank
+        # the late deals by what they weigh rather than by how old they are.
+        d["_weighted"] = w_val
         deal_weighted.append((d, w_val))
-
-        # Stale detection: stage date > 14 days old
-        stage_date_str = d.get("Stage Date", "").strip()
-        if stage_date_str:
-            try:
-                sd = date.fromisoformat(stage_date_str)
-                if (_today() - sd).days > 14:
-                    stale_count += 1
-            except ValueError:
-                pass
 
     result["total_value"] = total_value
     result["weighted_value"] = weighted_value
-    result["stale_count"] = stale_count
 
     # Top 3 deals by weighted value
     deal_weighted.sort(key=lambda x: -x[1])
@@ -451,6 +453,75 @@ def collect_pipeline():
     result["won"] = won
     result["total_won"] = len(won)
 
+    return result
+
+
+# Decisions from the business threads: the window is today and the days before
+# it, inclusive, DECISION_WINDOW_DAYS in all. `thread.py log --decision` writes
+# each one as `- YYYY-MM-DD - text` under `## Decisions`.
+DECISION_WINDOW_DAYS = 7
+_DECISIONS_HEADING_RE = re.compile(r"^## Decisions[ \t]*$", re.MULTILINE)
+_DECISION_LINE_RE = re.compile(r"^-\s+(\d{4}-\d{2}-\d{2})\s+-\s+(.+?)\s*$")
+
+
+def threads_root() -> Path:
+    """The threads root, resolved as `scripts/thread.py` resolves it."""
+    return data_path("threads")
+
+
+def _decision_lines(body):
+    """(date, text) for every dated line under the body's `## Decisions` heading."""
+    match = _DECISIONS_HEADING_RE.search(body)
+    if not match:
+        return []
+    rest = body[match.end():]
+    next_h2 = re.search(r"^## ", rest, flags=re.MULTILINE)
+    section = rest[: next_h2.start()] if next_h2 else rest
+    out = []
+    for line in section.splitlines():
+        m = _DECISION_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        try:
+            out.append((date.fromisoformat(m.group(1)), m.group(2)))
+        except ValueError:
+            continue
+    return out
+
+
+def collect_decisions():
+    """Every business-thread decision dated within the last DECISION_WINDOW_DAYS days.
+
+    A thread file that raises is skipped and named on stderr; the dashboard
+    never fails over one. An unresolvable threads root is recorded in `failed`.
+    """
+    result = {"decisions": [], "threads_read": 0, "skipped": 0, "failed": ""}
+    today = _today()
+    start = today - timedelta(days=DECISION_WINDOW_DAYS - 1)
+    try:
+        dirs = thread_dirs(threads_root())
+    except (DataPathError, OSError, ValueError) as e:
+        print(f"Warning: thread directories unresolvable: {e}", file=sys.stderr)
+        result["failed"] = f"{type(e).__name__}: {e}"
+        return result
+    for type_, directory in dirs:
+        if type_ != "business":
+            continue
+        for f in sorted(directory.glob("*.md")):
+            try:
+                thread = parse_thread_file(f)
+            except (ValueError, OSError, UnicodeDecodeError) as e:
+                print(f"[generate-dashboard] skipping thread {f}: {e}", file=sys.stderr)
+                result["skipped"] += 1
+                continue
+            if thread.type != "business":
+                continue
+            result["threads_read"] += 1
+            for day, text in _decision_lines(thread.body):
+                if start <= day <= today:
+                    result["decisions"].append(
+                        {"date": day.isoformat(), "text": text, "thread": thread.title})
+    result["decisions"].sort(key=lambda d: d["date"], reverse=True)
     return result
 
 
@@ -512,43 +583,6 @@ def _parse_clock(raw_time):
     return time(hour, minute)
 
 
-def _as_percent(value):
-    """A 0-100 completion percentage from an unvalidated producer field.
-
-    `completion_rate` arrives unvalidated from the assistant-inbox `state.json`: a
-    string, a fraction or a NaN must never render as a plausible percentage.
-
-    A value in 0..1 is read as a fraction and scaled. That is a JUDGEMENT, not
-    a fact the producer states, so it is made once, here, where it can be seen
-    and argued with, rather than implied by a format string. 1.0 is ambiguous
-    between "1%" and "100%" and is read as 100%, because a completion rate of
-    exactly 1% is the less likely of the two by a wide margin.
-    """
-    if isinstance(value, bool) or value is None:
-        return 0.0
-    if isinstance(value, str):
-        try:
-            value = float(value.strip().rstrip("%"))
-        except ValueError:
-            print(f"[generate-dashboard] assistant-inbox completion_rate {value!r} is not "
-                  f"a number; showing 0%", file=sys.stderr)
-            return 0.0
-    if not isinstance(value, (int, float)):
-        print(f"[generate-dashboard] assistant-inbox completion_rate has type "
-              f"{type(value).__name__}; showing 0%", file=sys.stderr)
-        return 0.0
-    # NaN and the infinities are floats, so the type check waves them through,
-    # and the clamp below cannot refuse them: every comparison against NaN is
-    # False, so `min` and `max` keep whichever operand they started with.
-    if not math.isfinite(value):
-        print(f"[generate-dashboard] assistant-inbox completion_rate is {value!r}, "
-              f"which is not a finite number; showing 0%", file=sys.stderr)
-        return 0.0
-    if 0 < value <= 1:
-        value *= 100
-    return float(max(0.0, min(100.0, value)))
-
-
 # A sync file older than this is reported as stale rather than read as fact.
 # `/prime` has flagged these same two paths RED at 48 hours, under the literal
 # label "SYNC STALE", since before this script existed.
@@ -580,14 +614,54 @@ def sync_age_hours(sync_time):
     return (_now() - stamped).total_seconds() / 3600.0
 
 
+def _is_block(row):
+    """A calendar row with no place and no link: one of the operator's own blocks.
+
+    `upcoming.md` writes "-" in Location for an entry with neither. It is the
+    only signal the sync writes on the table row, so this is the whole rule.
+    """
+    return _md_plain(row.get("Location", "")).strip() in ("", "-")
+
+
+def _calendar_day(section):
+    """The rows of one day's table, time-sorted, cancelled entries left out."""
+    rows = []
+    for m in parse_md_table(section, source=str(calendar_file())):
+        if _md_plain(m.get("Subject", "")).lower().startswith(("canceled:", "cancelled:")):
+            continue
+        raw_time = m.get("Time", "").strip()
+        clock = _parse_clock(raw_time)
+        if clock is None:
+            # Kept and flagged, never dropped in silence. This is the one
+            # panel where an absent row is the worst outcome: a meeting the
+            # CEO does not know about costs more than a row that reads
+            # oddly. The unparsed text stays in the cell so it is visible.
+            if raw_time:
+                print(f"[generate-dashboard] calendar row kept with an "
+                      f"unparsed Time {raw_time!r}", file=sys.stderr)
+                m["_block"] = _is_block(m)
+                rows.append(m)
+            continue
+        m["Time"] = clock.strftime("%H:%M")
+        m["_block"] = _is_block(m)
+        rows.append(m)
+    rows.sort(key=lambda m: m.get("Time", ""))
+    return rows
+
+
 def collect_calendar():
-    """Parse upcoming.md for today's meetings."""
+    """Parse upcoming.md: today's meetings and blocks, and the next working day.
+
+    The next working day is the first later date in the file that holds at
+    least one meeting (not a block), so a weekend that is one block a day is
+    skipped and Monday is what a Friday shows.
+    """
     content = read_file(calendar_file())
     result = {"meetings": [], "sync_time": "", "date_str": _today().strftime("%Y-%m-%d"),
-              "source_read": False, "age_hours": None}
+              "source_read": False, "age_hours": None, "next_day": None}
 
     if not content:
-        # Unread, not empty: `build_bridge` says the source was not read.
+        # Unread, not empty: the Today panel says the source was not read.
         return result
     result["source_read"] = True
 
@@ -599,35 +673,23 @@ def collect_calendar():
 
     # NO conversion: `upcoming.md` is already local (sync-exchange writes local
     # dates and times), so today's meetings are the rows under today's header.
-    meetings = []
+    days = []
     for sec in re.finditer(r"##\s*(\d{4}-\d{2}-\d{2})", content):
         try:
             section_date = date.fromisoformat(sec.group(1))
         except ValueError:
             continue
-        if section_date != _today():
-            continue
         rest = content[sec.start():]
         nxt = re.search(r"\n##\s*\d{4}-\d{2}-\d{2}", rest[3:])
-        section = rest[:nxt.start() + 3] if nxt else rest
-        for m in parse_md_table(section, source=str(calendar_file())):
-            raw_time = m.get("Time", "").strip()
-            clock = _parse_clock(raw_time)
-            if clock is None:
-                # Kept and flagged, never dropped in silence. This is the one
-                # panel where an absent row is the worst outcome: a meeting the
-                # CEO does not know about costs more than a row that reads
-                # oddly. The unparsed text stays in the cell so it is visible.
-                if raw_time:
-                    print(f"[generate-dashboard] calendar row kept with an "
-                          f"unparsed Time {raw_time!r}", file=sys.stderr)
-                    meetings.append(m)
-                continue
-            m["Time"] = clock.strftime("%H:%M")
-            meetings.append(m)
+        days.append((section_date, rest[:nxt.start() + 3] if nxt else rest))
 
-    meetings.sort(key=lambda m: m.get("Time", ""))
-    result["meetings"] = meetings
+    for section_date, section in sorted(days, key=lambda pair: pair[0]):
+        if section_date == _today():
+            result["meetings"] = _calendar_day(section)
+        elif section_date > _today() and result["next_day"] is None:
+            rows = _calendar_day(section)
+            if any(not m["_block"] for m in rows):
+                result["next_day"] = {"date": section_date, "rows": rows}
     return result
 
 
@@ -837,29 +899,53 @@ def collect_metrics():
     return result
 
 
+def _edited(path):
+    """The date a file was last written, from its modification time; None when unreadable."""
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=get_default_tz()).date()
+    except OSError as exc:
+        print(f"  Warning: {path.name} has no readable modification time ({exc})",
+              file=sys.stderr)
+        return None
+
+
+def _freshness_band(age):
+    return "green" if age <= 7 else ("yellow" if age <= 14 else "red")
+
+
 def collect_freshness():
-    """Check freshness markers on context files."""
+    """Check freshness markers on the records the page reads.
+
+    Each entry carries `label` (how the page names it), the `Last verified`
+    date and its age, and `edited`, the file's own modification date, so a
+    record edited after its last check says so. The market figures record is
+    JSON and carries no marker: its age is its modification date.
+    """
     files_to_check = [
         # The helpers above: each file has its own registry name, so no single
         # directory addresses all of them.
-        ("pipeline.md", pipeline_file()),
-        ("current-data.md", metrics_file()),
-        ("strategy.md", strategy_file()),
-        ("people.md", get_people_file()),
+        ("pipeline.md", "pipeline", pipeline_file()),
+        ("current-data.md", "current data", metrics_file()),
+        ("strategy.md", "strategy", strategy_file()),
+        ("people.md", "people", get_people_file()),
+        ("hiring-pipeline.md", "hiring", hiring_file()),
     ]
     result = []
-    for name, path in files_to_check:
+    for name, label, path in files_to_check:
         if not path.exists():
-            result.append({"name": name, "date": None, "age": None, "health": "red"})
+            result.append({"name": name, "label": label, "date": None, "age": None,
+                           "health": "red", "edited": None, "missing": True})
             continue
+        edited = _edited(path)
         try:
             content = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             # One unreadable file degrades one row, never the whole run.
             print(f"  Warning: {name} is unreadable ({exc})", file=sys.stderr)
-            result.append({"name": name, "date": None, "age": None,
-                           "health": "gray"})
+            result.append({"name": name, "label": label, "date": None, "age": None,
+                           "health": "gray", "edited": edited})
             continue
+        entry = {"name": name, "label": label, "edited": edited}
         match = re.search(r"Last verified:\s*(\d{4}-\d{2}-\d{2})", content)
         if match:
             date_str = match.group(1)
@@ -869,15 +955,31 @@ def collect_freshness():
                 # The regex matches the shape of a date; an impossible one degrades one row.
                 print(f"  Warning: {name} has an impossible "
                       f"'Last verified: {date_str}'", file=sys.stderr)
-                result.append({"name": name, "date": date_str, "age": None,
-                               "health": "gray"})
+                result.append({**entry, "date": date_str, "age": None, "health": "gray"})
                 continue
             age = (_today() - verified).days
-            health = "green" if age <= 7 else ("yellow" if age <= 14 else "red")
-            result.append({"name": name, "date": date_str, "age": age, "health": health})
+            result.append({**entry, "date": date_str, "age": age, "health": _freshness_band(age)})
         else:
-            result.append({"name": name, "date": None, "age": None, "health": "gray"})
+            result.append({**entry, "date": None, "age": None, "health": "gray"})
+
+    figures = metric_readings_file()
+    if figures.exists():
+        edited = _edited(figures)
+        age = (_today() - edited).days if edited else None
+        result.append({"name": figures.name, "label": "market figures",
+                       "date": edited.isoformat() if edited else None, "age": age,
+                       "health": _freshness_band(age) if age is not None else "gray",
+                       "edited": edited})
+    else:
+        result.append({"name": "dashboard-figures", "label": "market figures", "date": None,
+                       "age": None, "health": "red", "edited": None, "missing": True})
     return result
+
+
+def _no_date_text(record, otherwise="no check date"):
+    """What a freshness row without a date says: "file missing" when the file is
+    not there, else `otherwise`."""
+    return "file missing" if record.get("missing") else otherwise
 
 
 def freshness_summary(freshness) -> str:
@@ -906,7 +1008,9 @@ def collect_hiring():
     # Resolved once, for the four uses below; see `collect_pipeline`.
     hiring = hiring_file()
     content = read_file(hiring)
-    result = {"p1": [], "p2": [], "p3": [], "urgent": [], "total": 0}
+    # `available` is False when the list could not be read; the Hiring tab and
+    # the strip both read it, so neither prints "0 open" for a missing list.
+    result = {"p1": [], "p2": [], "p3": [], "urgent": [], "total": 0, "available": bool(content)}
 
     if not content:
         return result
@@ -931,7 +1035,13 @@ def collect_hiring():
 
 
 def collect_content_cadence():
-    """Check recent content output for newsletter and LinkedIn."""
+    """The newsletter's last issue and the LinkedIn pieces published this week.
+
+    LinkedIn counts PUBLISHED pieces only: one folder per piece under the
+    archive's `posts/` and `articles/`, each named `YYYY-MM-DD_...` by
+    `scripts/linkedin-archive.py` on the day it went live. Drafts are not
+    counted, and neither is a file merely touched this week.
+    """
     result = {
         "newsletter_days": None, "newsletter_status": "NO DATA",
         "newsletter_last": None,
@@ -955,94 +1065,282 @@ def collect_content_cadence():
             result["newsletter_last"] = latest.strftime("%Y-%m-%d")
             result["newsletter_status"] = "ON TRACK" if days_since <= 7 else "BEHIND"
 
-    # LinkedIn: count posts in the last 7 days, the archive included, because a
-    # published post leaves `linkedin_dir()`; `git mv` keeps its mtime.
-    week_ago = _today() - timedelta(days=7)
-    linkedin_count = 0
-    any_source = False
-    for ldir, files in ((linkedin_dir(), "flat"),
-                        (linkedin_archive_dir(), "deep")):
-        if not ldir.exists():
-            continue
-        any_source = True
-        # The archive nests one folder per slug, so a flat iterdir sees only
-        # directories and counts nothing.
-        entries = ldir.rglob("*.md") if files == "deep" else ldir.iterdir()
-        for f in entries:
-            if f.is_file():
-                # Check by file modification date
-                mtime = datetime.fromtimestamp(f.stat().st_mtime, tz=get_default_tz()).date()
-                if mtime >= week_ago:
-                    linkedin_count += 1
-    result["linkedin_count_week"] = linkedin_count
-    # Only overwrite NO DATA when something was actually measured.
-    if any_source:
-        result["linkedin_status"] = "ON TRACK" if linkedin_count >= 2 else "BEHIND"
-
+    week_ago = _today() - timedelta(days=LINKEDIN_WINDOW_DAYS)
+    archive = linkedin_archive_dir()
+    if archive.exists():
+        published = 0
+        for kind in ("posts", "articles"):
+            home = archive / kind
+            if not home.is_dir():
+                continue
+            for piece in home.iterdir():
+                m = re.match(r"(\d{4}-\d{2}-\d{2})_", piece.name)
+                if not (piece.is_dir() and m):
+                    continue
+                try:
+                    if date.fromisoformat(m.group(1)) >= week_ago:
+                        published += 1
+                except ValueError:
+                    print(f"[generate-dashboard] LinkedIn archive folder {piece.name!r} "
+                          f"has an impossible date; not counted", file=sys.stderr)
+        result["linkedin_count_week"] = published
+        result["linkedin_status"] = "ON TRACK" if published >= LINKEDIN_TARGET else "BEHIND"
     return result
 
 
-def collect_assistant_inbox():
-    """Parse assistant-inbox tasks and state for summary."""
-    result = {
-        "active_total": 0, "p1": 0, "p2": 0, "p3": 0,
-        "aging": 0, "completion_rate": 0.0,
-        "tasks": [],
-        # Whether each of the two sources was actually read. Without these the
-        # panel could not tell "read it, the answer is zero" from "never opened
-        # it", and rendered the second as the first.
-        "tasks_read": False, "rate_known": False,
-    }
+#: The LinkedIn rhythm the Content tile measures against: pieces a week.
+LINKEDIN_TARGET = 2
+LINKEDIN_WINDOW_DAYS = 7
 
-    # Parse tasks.md for active items
-    tasks_content = read_file(assistant_inbox_tasks_file())
-    if tasks_content:
-        result["tasks_read"] = True
-        in_active = False
-        for line in tasks_content.split("\n"):
-            if re.match(r"##\s*Active", line, re.IGNORECASE):
-                in_active = True
+
+# ============================================================
+# Promises recorded in the contact cards
+# ============================================================
+# The cards hold open checkbox lines under "## Active Commitments" with no field
+# saying who owes whom. The page sorts each line by its own wording, and a line
+# that says neither stays in the "does not say" count rather than being guessed.
+@functools.cache
+def _own_subject_re():
+    """A line opening with the operator's own side: the company's short name, the
+    operator's first name (both from operator.yaml), "CEO" or "we"."""
+    who = get_operator()
+    first = "" if who.get("slug") in ("", "operator") else str(who.get("name") or "").split(" ")[0]
+    names = [re.escape(n) for n in (_CO_SHORT, first) if n] + ["CEO", "we"]
+    return re.compile(r"^(?:" + "|".join(names) + r")\b(?:'s)?(?:\s+side)?\s*[:,]?\s*"
+                      r"(?:to\s+|owns?\s*[:,]?\s*)?", re.IGNORECASE)
+
+_WAIT_RE = re.compile(r"^(?:wait(?:ing)?\s+for|await(?:ing)?)\s+", re.IGNORECASE)
+#: Up to four words before "to"; each must open with a capital in any script,
+#: which `_capitalised` checks, since `re` has no Unicode upper-case class.
+_OTHER_SUBJECT_RE = re.compile(r"^([^\W\d_][\w.&'-]*(?:\s+[^\W\d_&][\w.&'-]*|\s+&){0,3})\s+to\s+(?=\w)")
+
+
+def _capitalised(subject):
+    return all(w == "&" or w[0].isupper() for w in subject.split())
+#: Verbs that open a line the operator's side has to do.
+_OWE_VERBS = (
+    "send", "share", "sign", "countersign", "return", "prepare", "deliver", "provide",
+    "introduce", "schedule", "propose", "onboard", "book", "draft", "reply", "respond",
+    "lead", "brief", "arrange", "set up", "submit", "follow up", "follow-up", "invite",
+    "present", "offer",
+)
+_OWE_VERB_RE = re.compile(r"^(?:" + "|".join(re.escape(v) for v in _OWE_VERBS) + r")\b",
+                          re.IGNORECASE)
+PROMISE_CHARS = 220
+
+
+def _sentence_case(text):
+    text = text.strip(" .;:,-")
+    return text[:1].upper() + text[1:] if text else text
+
+
+def _clip(text, limit=PROMISE_CHARS):
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
+
+
+def _subject_is_contact(subject, contact):
+    """The line's subject is the card's person or company, as a whole name: the full
+    name, the first or the last name alone, or the company. A shared word such as
+    "Telecom" is not enough."""
+    said = _name_words(subject)
+    person = _name_words(contact.get("name"))
+    if said and said in (person, person[:1], person[-1:]):
+        return True
+    return _same_company(subject, contact.get("company"))
+
+
+def promise_side(text, contact):
+    """("owe" | "owed" | None, the line with its subject taken off)."""
+    plain = re.sub(r"\(due:\s*\d{4}-\d{2}-\d{2}\)", "", _md_plain(text)).strip()
+    m = _WAIT_RE.match(plain)
+    if m:
+        return "owed", _sentence_case(plain[m.end():])
+    m = _own_subject_re().match(plain)
+    if m and m.end() > 0:
+        return "owe", _sentence_case(plain[m.end():])
+    m = _OTHER_SUBJECT_RE.match(plain)
+    if m and _capitalised(m.group(1)) and _subject_is_contact(m.group(1), contact):
+        return "owed", _sentence_case(plain[m.end():])
+    if _OWE_VERB_RE.match(plain):
+        return "owe", _sentence_case(plain)
+    return None, plain
+
+
+def collect_promises(crm):
+    """Every open commitment in the contact cards, sorted into who owes whom."""
+    result = {"owe": [], "owed": [], "unclear": 0, "dated": 0, "failed": crm.get("failed", "")}
+    for c in crm.get("contacts", []):
+        for cm in c.get("commitments", []):
+            side, text = promise_side(cm.get("text", ""), c)
+            if cm.get("due"):
+                result["dated"] += 1
+            if side is None:
+                result["unclear"] += 1
                 continue
-            # ANY other level-2 heading ends the Active section.
-            if re.match(r"##(?!#)", line.strip()):
-                in_active = False
-                continue
-            if in_active and line.strip().startswith("- [ ]"):
-                result["active_total"] += 1
-                # Extract priority
-                p_match = re.search(r"`(P[123])`", line)
-                if p_match:
-                    p = p_match.group(1).lower()
-                    result[p] = result.get(p, 0) + 1
+            result[side].append({"name": c.get("name", ""), "company": c.get("company", ""),
+                                 "type": c.get("type", ""), "days_since": c.get("days_since"),
+                                 "text": _clip(text), "due": cm.get("due")})
+    return result
 
-                # Extract date for aging check (>3 days)
-                date_match = re.search(r"\*\*(\d{4}-\d{2}-\d{2})\*\*", line)
-                if date_match:
-                    try:
-                        task_date = date.fromisoformat(date_match.group(1))
-                        if (_today() - task_date).days > 3:
-                            result["aging"] += 1
-                    except ValueError:
-                        pass
 
-                # Store task text for display
-                text_match = re.search(r"`P[123]`\s*\|\s*(.+?)(?:\s*\||\s*$)", line)
-                if text_match:
-                    result["tasks"].append(text_match.group(1).strip())
+# ============================================================
+# Decisions waiting elsewhere: mail review, approval queue, tracker
+# ============================================================
+_SWEEP_RE = re.compile(r"^sweep-actions-(\d{4}-\d{2}-\d{2})\.json$")
 
-    # Parse state.json for completion rate
-    if assistant_inbox_state_file().exists():
-        try:
-            state = json.loads(assistant_inbox_state_file().read_text(encoding="utf-8"))
-            stats = state.get("stats", {})
-            result["completion_rate"] = _as_percent(stats.get("completion_rate"))
-            result["rate_known"] = True
-        except (json.JSONDecodeError, UnicodeError, OSError) as e:
-            # Named, so a corrupt state.json never reads as a measured 0%.
-            print(f"[generate-dashboard] assistant-inbox state.json unreadable "
-                  f"({type(e).__name__}: {e}); completion rate unknown",
-                  file=sys.stderr)
+#: The mail actions that count as replies. Contract read from the writer's
+#: source on 2026-12-05 (HOS-483): `cmd_propose` in scripts/email-sweep.py copies
+#: each proposed action's `type` verbatim, and its `TYPE_TIERS` names the two
+#: reply types `send_reply` and `send_reply_all` (beside `send_forward` and
+#: `send_new`, which are not replies); the /email-intel digest format lists the
+#: same strings. The reader counted `reply`, which that writer never writes, so
+#: the page said no replies were waiting when some were. `reply` stays accepted
+#: for any older record that carries it.
+REPLY_TYPES = frozenset({"send_reply", "send_reply_all", "reply"})
 
+
+def collect_mail_actions():
+    """The newest mail review's actions still at `proposed`, P1 first.
+
+    `available` is False when the review store is missing or the file cannot be
+    read, which the page shows as "not available", never as zero.
+    """
+    result = {"available": False, "date": None, "proposed": [], "replies": 0}
+    try:
+        home = mail_review_dir()
+        files = sorted((m.group(1), p) for p in home.iterdir()
+                       if (m := _SWEEP_RE.match(p.name)))
+    except (DataPathError, OSError) as exc:
+        print(f"[generate-dashboard] mail review store unreadable ({exc})", file=sys.stderr)
+        return result
+    if not files:
+        return result
+    day, path = files[-1]
+    try:
+        actions = json.loads(path.read_text(encoding="utf-8")).get("actions")
+    except (OSError, UnicodeError, json.JSONDecodeError, AttributeError) as exc:
+        print(f"[generate-dashboard] {path.name} unreadable ({exc})", file=sys.stderr)
+        return result
+    if not isinstance(actions, list):
+        print(f"[generate-dashboard] {path.name} holds no action list", file=sys.stderr)
+        return result
+    proposed = [a for a in actions if isinstance(a, dict) and a.get("status") == "proposed"]
+    proposed.sort(key=lambda a: str(a.get("priority") or "P9"))
+    result.update(available=True, date=day, proposed=proposed,
+                  # A type that is not a string (a list, a dict) is not a reply;
+                  # testing it against the set unchecked would raise TypeError.
+                  replies=sum(1 for a in proposed
+                              if isinstance(a.get("type"), str) and a["type"] in REPLY_TYPES))
+    return result
+
+
+def collect_approvals():
+    """Action Queue cards waiting for the operator's approve or dismiss.
+
+    A missing queue file is "not available", never zero: the page cannot tell a
+    queue with no cards from a queue it cannot find.
+    """
+    result = {"available": False, "cards": []}
+    try:
+        from scripts.record_readers.sources.action_queue import queue_path
+        from scripts.utils.workspace import get_data_root
+        path = queue_path(get_data_root(), create=False)
+        if not path.is_file():
+            print(f"[generate-dashboard] action queue file not found ({path.name})", file=sys.stderr)
+            return result
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ImportError, DataPathError, OSError, UnicodeError, json.JSONDecodeError) as exc:
+        print(f"[generate-dashboard] action queue unreadable ({exc})", file=sys.stderr)
+        return result
+    cards = data.get("actions") if isinstance(data, dict) else None
+    if not isinstance(cards, list):
+        print("[generate-dashboard] action queue holds no card list", file=sys.stderr)
+        return result
+    result["available"] = True
+    result["cards"] = sorted((c for c in cards if isinstance(c, dict) and c.get("status") == "pending"),
+                             key=lambda c: str(c.get("created_at") or ""))
+    return result
+
+
+#: The tracker project whose untriaged issues the page lists.
+TRACKER_PROJECT = "HOS"
+
+
+def _foreign_tracker(config):
+    """(panel note, reason) when the tracker `config` names is not this data
+    folder's, or ("", "") when it is.
+
+    The `lific` CLI reads its user config whatever HEADING_OS_DATA says, so a
+    demo data folder used to show the operator's live backlog (HOS-483,
+    MEASURED 2026-12-05: an empty scratch folder read 1 live issue). The
+    installer places a data repository's tracker database beside its
+    `runtime:lific/state` (`database_path` in scripts/utils/install_lific.py);
+    the tracker is read only when the config's `[database] path` is that file.
+    Any doubt answers "not this folder's": a missing read is a quiet panel,
+    another folder's issues on screen are not.
+    """
+    import tomllib
+    try:
+        conf = tomllib.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return "tracker: not read (its config cannot be read)", f"{config}: {exc}"
+    database = conf.get("database")
+    configured = database.get("path") if isinstance(database, dict) else None
+    try:
+        here = data_path("runtime:lific/state").parent / "lific.db"
+    except DataPathError as exc:
+        return "tracker: not read (demo data folder)", f"this data folder places no tracker ({exc})"
+    if not isinstance(configured, str) or Path(configured).resolve() != here.resolve():
+        return ("tracker: not read (demo data folder)",
+                f"the configured database {configured!r} is not this data folder's {here}")
+    return "", ""
+
+
+def collect_tracker():
+    """The tracker's issues at `backlog`: captured, waiting for the operator's triage.
+
+    Read through the `lific` CLI, read-only, as `scripts/lific-board.py` reads
+    it. No binary, a failed call or output that is not a list is "not available".
+    The 08:00 timer's unit sets no PATH, so the installer's own address
+    (`install_lific.binary_path`) is tried when PATH does not name one.
+    """
+    result = {"available": False, "issues": [], "note": ""}
+    from scripts.utils.install_lific import binary_path, config_path
+    lific = shutil.which("lific")
+    if lific is None and binary_path(Path.home()).is_file():
+        lific = str(binary_path(Path.home()))
+    if lific is None:
+        print("[generate-dashboard] lific not found; tracker not read", file=sys.stderr)
+        return result
+    config = config_path(Path.home())
+    note, why = _foreign_tracker(config)
+    if note:
+        print(f"[generate-dashboard] {note}: {why}", file=sys.stderr)
+        result["note"] = note
+        return result
+    try:
+        proc = subprocess.run([lific, "--config", str(config), "issue", "list", "-p", TRACKER_PROJECT, "-s", "backlog",
+                               "--limit", "500", "--json"],
+                              capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[generate-dashboard] lific issue list failed ({exc})", file=sys.stderr)
+        return result
+    if proc.returncode != 0:
+        print(f"[generate-dashboard] lific issue list exited {proc.returncode}: "
+              f"{proc.stderr.strip()[:200]}", file=sys.stderr)
+        return result
+    try:
+        issues = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        print(f"[generate-dashboard] lific issue list output is not JSON ({exc})", file=sys.stderr)
+        return result
+    if not isinstance(issues, list):
+        return result
+    result["available"] = True
+    result["issues"] = sorted((i for i in issues if isinstance(i, dict)),
+                              key=lambda i: str(i.get("identifier") or ""))
     return result
 
 
@@ -1137,8 +1435,61 @@ def collect_capture_payoff():
 # ============================================================
 # CSS
 # ============================================================
-def build_css(gt_light_b64="", gt_medium_b64=""):
-    """Brand-compliant CSS for the Morning Dashboard.
+#: The engine's own stylesheet for the page, used only when the data folder holds
+#: no `dashboard.css`: neutral greys and one blue, system faces, no brand colour
+#: and no brand face. It covers the classes the builders below emit, so a fresh
+#: install gets a readable page rather than a crash (HOS-483).
+DEFAULT_CSS = """
+:root{--paper:#f4f4f5;--card:#fff;--ink:#18181b;--ink60:#52525b;--ink35:#a1a1aa;--line:#e4e4e7;
+--accent:#2563eb;--orange:#c2410c;--green:#15803d;--red:#b91c1c;
+--fh:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;--fm:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.45 var(--fh)}
+a{color:var(--accent);text-decoration:none}
+.wrap{max-width:1280px;margin:0 auto;padding:16px 20px 40px}
+.assets{background:#fff7ed;border:1px solid #fdba74;color:#7c2d12;padding:8px 12px;border-radius:6px;margin:0 0 12px}
+.tb{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 14px}
+.tb .logo{font-weight:700}
+.tb nav{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
+.tb nav a{color:var(--ink60)}
+.tb nav a.on{color:var(--ink);font-weight:600}
+.tb nav i{font-style:normal;color:var(--ink35);margin-left:2px}
+.tb nav i.r,.r{color:var(--red)}
+.g{color:var(--green)}
+.sep{width:1px;height:16px;background:var(--line)}
+.hello{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;margin:18px 2px 12px}
+.hello h1{margin:0;font-size:24px;font-weight:600}
+.when span{color:var(--ink60);margin-left:8px}
+.kpis,.row{display:grid;gap:12px;margin-bottom:12px}
+.kpis{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.row{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.k,.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.l,.ph,.key,.dim,.s,.hint,.foot,.more,.quiet{color:var(--ink60)}
+.n,.num,.big{font-size:26px;font-weight:600}
+.n small{font-size:13px;font-weight:400;color:var(--ink60)}
+.mb,.hbar{display:flex;height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:6px 0}
+.mb i,.hbar i{display:block;height:100%}
+.bars .bar{display:grid;grid-template-columns:9em 1fr 4em;gap:8px;align-items:center;margin:3px 0}
+.bar i{display:block;height:8px;background:var(--accent);border-radius:3px}
+.bar em{font-style:normal;text-align:right}
+.it{margin:8px 0}
+.it .hd{display:flex;gap:8px;align-items:baseline}
+.it .hd b{font-size:18px;color:var(--red)}
+.it ul{margin:4px 0 0;padding-left:18px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--ink60);font-weight:500}
+tr.dl{cursor:pointer}
+tr.sel td,tr.xp td{background:#eff6ff}
+h2,h3{font-size:15px;margin:0 0 8px}
+.p{margin-bottom:12px}
+.ph b{color:var(--ink);margin-right:8px}
+.t span{margin-right:8px;color:var(--ink60)}
+"""
+
+
+def build_css(gt_light_b64="", gt_medium_b64="", missing=None):
+    """Brand-compliant CSS for the Morning Dashboard (design 11c).
 
     Embeds GT Standard fonts as base64 WOFF2 @font-face when provided.
     Falls back to Inter / system stack otherwise.
@@ -1146,6 +1497,11 @@ def build_css(gt_light_b64="", gt_medium_b64=""):
     Brand authority, both in the data repository: the registry name
     `corporate-style-guide`, and references/brand.css under `skill-brand-assets`
     for `design`
+
+    A data folder with no `dashboard.css` (a fresh install) gets `DEFAULT_CSS`
+    and the miss is named in `missing`; before HOS-483 the run ended there.
+    A template that exists but does not render (a placeholder mismatch) still
+    raises: that is a broken brand file, not an absent one.
     """
     font_face = ""
     if gt_light_b64:
@@ -1167,804 +1523,921 @@ def build_css(gt_light_b64="", gt_medium_b64=""):
   font-display: swap;
 }}"""
 
-    return render_template("dashboard.css", FONT_FACE=font_face)
+    try:
+        return render_template("dashboard.css", FONT_FACE=font_face)
+    except (FileNotFoundError, BrandAssetError) as exc:
+        _missing_asset(missing if missing is not None else [], "dashboard stylesheet dashboard.css", exc)
+        return font_face + DEFAULT_CSS
 
 
 # ============================================================
-# Rendering / HTML Section Builders
+# Shared formatting
 # ============================================================
-def build_cover(white_logo_b64):
-    """Dark Palantinate-Blue / black cover page with white logo and orange corner.
-    Brand spec: the registry name `corporate-style-guide` in the data repository
-    (Signature Brand Elements).
+#: How far ahead a deal's next step counts as "due".
+DUE_WINDOW_DAYS = 7
+#: How many items an action line names under its count.
+ACTION_ITEMS = 3
+#: Rows of the deal monitor before the rest folds behind "and N more".
+MONITOR_ROWS = 5
+#: A due date this many days past is a date nobody updated, not a call to make.
+STALE_DUE_DAYS = 30
+#: What a panel says when its source could not be read. Never a zero.
+NOT_AVAILABLE = "not available"
+
+CANONICAL_STAGES = ("Lead", "Qualified", "Demo/POC", "Proposal", "Negotiation", "Won")
+_STAGE_COLOURS = {"Lead": "#b9bbff", "Qualified": "#8c8fff", "Demo/POC": "var(--accent)",
+                  "Proposal": "#3c40d6", "Negotiation": "var(--orange)", "Won": "var(--green)"}
+
+
+def _md_plain(text):
+    """A pipeline cell as plain text: no emphasis, backticks or link markup.
+
+    Single `*` and `_` are stripped only as a pair around a span that starts and
+    ends at a word boundary, so `2*3` and `snake_case` keep their characters.
     """
-    date_long = _now().strftime("%A, %B %d, %Y")
-    time_str = _now().strftime("%H:%M")
-    zone_suffix = _zone_suffix()
-    logo_html = (
-        f'<img class="cover-logo" src="{white_logo_b64}" alt="{_CO_ALT}"/>'
-        if white_logo_b64 else ''
-    )
-    return f"""
-<div class="cover">
-  <div class="cover-corner"></div>
-  <div class="cover-accent"></div>
-  <div class="cover-inner">
-    {logo_html}
-    <div class="cover-eyebrow">CEO Morning Dashboard</div>
-    <div class="cover-title">Heading<span class="one-blue">.</span>State<span class="one-blue">.</span>Drift<span class="one-blue">.</span></div>
-    <div class="cover-date">{esc(date_long)}</div>
-    <div class="cover-meta">Generated {esc(time_str)}{zone_suffix} &middot; Internal &mdash; CEO Eyes Only</div>
-  </div>
-  <div class="cover-footer">
-    <div class="cover-footer-marks"><span class="sq blue"></span><span class="sq orange"></span></div>
-    <span>{(_CO_CREDIT + ' &middot; ') if _CO_CREDIT else ''}Proprietary &amp; Confidential</span>
-  </div>
-</div>
-"""
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", str(text or ""))
+    text = re.sub(r"\*\*|__|`", "", text)
+    text = re.sub(r"(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<![\w_])_(?=\S)(.+?)(?<=\S)_(?![\w_])", r"\1", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
-def build_header(logo_b64):
-    date_long = _now().strftime("%A, %B %d, %Y")
-    time_str = _now().strftime("%H:%M")
-    zone_suffix = _zone_suffix()
-    return f"""
-<div class="topbar">
-  <div class="topbar-left">
-    {'<img class="logo-img" src="' + logo_b64 + '" alt="Logo"/>' if logo_b64 else ''}
-    <div class="pulse"></div>
-    <span class="topbar-title">Morning Dashboard</span>
-  </div>
-  <div class="topbar-right">Internal &mdash; CEO Eyes Only</div>
-</div>
-<div class="datebar">
-  <div class="datebar-date">{esc(date_long)}</div>
-  <div class="datebar-meta">Generated {esc(time_str)}{zone_suffix}</div>
-</div>
-"""
+def _due_date(raw):
+    """The ISO date a Due Date cell starts with, or None when it has none."""
+    match = re.match(r"\s*(\d{4}-\d{2}-\d{2})", str(raw or ""))
+    if not match:
+        return None
+    try:
+        return date.fromisoformat(match.group(1))
+    except ValueError:
+        return None
 
 
-def build_urgent(crm):
-    items_html = []
+def deals_due(pipeline):
+    """Deals whose next step is overdue or due within DUE_WINDOW_DAYS, overdue first.
 
-    # Overdue commitments
-    overdue = [c for c in crm["commitments_due"] if c["overdue"]]
-    for c in overdue:
-        items_html.append(f"""
-<div class="alert-card">
-  <div class="alert-label">Overdue Commitment</div>
-  <div class="alert-text"><strong>{esc(c['name'])}</strong> ({esc(c['company'])})</div>
-  <div class="alert-sub">{esc(c['text'])}</div>
-</div>""")
+    Returns (due, undated, later): `due` is [(deal, date)] sorted by date,
+    `undated` the deals whose Due Date does not parse, `later` how many are
+    due after the window. Every active deal lands in exactly one of the three.
+    """
+    horizon = _today() + timedelta(days=DUE_WINDOW_DAYS)
+    due, undated, later = [], [], 0
+    for d in pipeline.get("deals", []):
+        when = _due_date(d.get("Due Date", ""))
+        if when is None:
+            undated.append(d)
+        elif when <= horizon:
+            due.append((d, when))
+        else:
+            later += 1
+    due.sort(key=lambda pair: pair[1])
+    return due, undated, later
 
-    # RED contacts
-    for c in crm["red"][:8]:
-        days_str = f"{c['days_since']} days ago" if c.get("days_since") is not None else "no recorded touch"
-        items_html.append(f"""
-<div class="alert-card">
-  <div class="alert-label">Relationship Overdue</div>
-  <div class="alert-text"><strong>{esc(c['name'])}</strong> ({esc(c.get('company', ''))}) &mdash; {esc(c.get('type', ''))}</div>
-  <div class="alert-sub">Last touch: {esc(days_str)} &bull; Cadence: {esc(c.get('cadence', '?'))} days</div>
-</div>""")
 
-    # Upcoming commitments (not overdue)
-    upcoming = [c for c in crm["commitments_due"] if not c["overdue"]]
-    for c in upcoming[:5]:
-        items_html.append(f"""
-<div class="alert-card warn">
-  <div class="alert-label">Commitment Due</div>
-  <div class="alert-text"><strong>{esc(c['name'])}</strong> ({esc(c['company'])})</div>
-  <div class="alert-sub">{esc(c['text'])} &bull; Due: {esc(c['due'])}</div>
-</div>""")
+def late_deals(pipeline):
+    """(overdue [(deal, date)] heaviest first, undated deals heaviest first)."""
+    due, undated, _later = deals_due(pipeline)
+    overdue = [(d, when) for d, when in due if when < _today()]
+    overdue.sort(key=lambda pair: -pair[0].get("_weighted", 0))
+    undated = sorted(undated, key=lambda d: -d.get("_weighted", 0))
+    return overdue, undated
+
+
+_NEXT_RE = re.compile(r"\bNEXT:\s*")
+# A step ends at its thread reference, at a table cell's end, or at a note the
+# log appends after the step's own full stop: a bold `**...` or a bracketed
+# `[...` that is not a link. Bold or a link inside the step is the step's own
+# markup; `_md_plain` renders it, and a link keeps its text.
+_STEP_END_RE = re.compile(
+    r"\s+Thread\s+\d{4}-\d{2}-\d{2}|\s\|"
+    r"|(?:(?<=[.;!?)])|(?<=[.;!?)]\*\*))\s+(?:\*\*|\[(?![^\]]*\]\())")
+
+
+def next_step(cell):
+    """The step itself: the newest `NEXT:` entry of a Next Action log, not struck through.
+
+    The log runs newest first, so the first `NEXT:` outside a `~~...~~` span is
+    the current one. None when the record names no step.
+    """
+    text = re.sub(r"~~.*?~~", " ", str(cell or ""), flags=re.DOTALL)
+    m = _NEXT_RE.search(text)
+    if not m:
+        return None
+    rest = text[m.end():]
+    end = _STEP_END_RE.search(rest)
+    step = _md_plain(rest[:end.start()] if end else rest)
+    return _clip(_sentence_case(step), 200) or None
+
+
+def _deal_name(deal):
+    return _md_plain(deal.get("Company", "")) or "(unnamed deal)"
+
+
+def _deal_short(deal):
+    """The deal's name without its bracketed channel or contact: 'Acme Telecom'."""
+    return re.sub(r"\s*\(.*?\)", "", _deal_name(deal)).strip() or _deal_name(deal)
+
+
+def _money(value):
+    return f"${value / 1_000_000:.1f}M" if value >= 100_000 else f"${value:,.0f}"
+
+
+def _pct(part, whole):
+    return f"{(100.0 * part / whole) if whole else 0:.1f}%"
+
+
+def _bar_width(count, top):
+    return f"{max(2, round(100 * count / top)) if count and top else 2}%"
+
+
+def _clock_of(stamp):
+    """HH:MM from a `YYYY-MM-DD HH:MM` stamp, or the stamp itself."""
+    m = re.match(r"\s*\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})", str(stamp or ""))
+    return m.group(1) if m else str(stamp or "")
+
+
+def _zone_city():
+    """'Lisbon' for Europe/Lisbon: the place name of the configured zone, or ''."""
+    key = getattr(get_default_tz(), "key", "") or ""
+    return key.rsplit("/", 1)[-1].replace("_", " ") if "/" in key else ""
+
+
+def _quarter_past(heading):
+    """('Q3 2026', end date) when the heading names a quarter that has ended, else None."""
+    m = re.search(r"\bQ([1-4])\s*(\d{4})\b", heading or "")
+    if not m:
+        return None
+    q, year = int(m.group(1)), int(m.group(2))
+    end = date(year + (q == 4), (3 * q) % 12 + 1, 1) - timedelta(days=1)
+    return (f"Q{q} {year}", end) if end < _today() else None
+
+
+def _short_heading(heading):
+    """The heading without its 'Qn YYYY' label in front."""
+    return re.sub(r"^\s*Q[1-4]\s*\d{4}\s*[—–,:-]*\s*", "", heading or "").strip() or heading
+
+
+# ============================================================
+# Matching deals to the people they are with
+# ============================================================
+#: Legal-form words dropped from the end of a company name before comparing.
+_LEGAL_FORMS = frozenset({
+    "llc", "fz", "fze", "fzc", "fzco", "ltd", "limited", "inc", "corp", "corporation", "co",
+    "gmbh", "jsc", "pjsc", "ojsc", "cjsc", "plc", "sa", "ag", "bv", "llp", "sarl", "srl",
+    "ооо", "оао", "зао", "пао", "ао", "ooo", "mchj", "mmc", "asc", "qsc",
+})
+#: The legal forms that open a company name in Russian, Uzbek and Azerbaijani use.
+_LEADING_LEGAL_FORMS = frozenset({"ооо", "оао", "зао", "пао", "ао", "ooo", "mchj", "mmc", "asc", "qsc"})
+
+
+def _name_words(text, company=False):
+    """A name as a tuple of case-folded words, so names compare word by word.
+
+    Every Unicode letter and digit is kept (NFKC, then casefold): a name written
+    in Cyrillic or Chinese keeps its words, never an empty tuple. Bracketed parts, a "Country: " prefix, a " - "
+    description and a leading "via" are dropped; dots are removed so "L.L.C" reads
+    as "llc"; for a company, legal forms at either end go too.
+    """
+    text = unicodedata.normalize("NFKC", _md_plain(text)).casefold()
+    text = re.sub(r"\(.*?\)", " ", text).replace(".", "")
+    text = re.split(r"\s+[—–-]\s+", text.split(": ", 1)[-1])[0]
+    words = re.findall(r"[^\W_]+", re.sub(r"^\s*via\s+", "", text))
+    while company and words and words[-1] in _LEGAL_FORMS:
+        words.pop()
+    while company and words and words[0] in _LEADING_LEGAL_FORMS:
+        words.pop(0)
+    return tuple(words)
+
+
+def _same_company(a, b):
+    """Two company names name the same company: equal word for word, or one is the
+    other's leading whole words ("Acme" and "Acme Group"), never a substring
+    ("Meta" is not "Metaverse Labs"). A leading match needs four letters or more."""
+    wa, wb = _name_words(a, company=True), _name_words(b, company=True)
+    if not wa or not wb:
+        return False
+    short, long_ = sorted((wa, wb), key=len)
+    return long_[:len(short)] == short and (wa == wb or len("".join(short)) >= 4)
+
+
+def _names_person(name, text):
+    """The text names the person: their whole name appears as whole words."""
+    want, words = _name_words(name), _name_words(text)
+    n = len(want)
+    return bool(n) and any(words[i:i + n] == want for i in range(len(words) - n + 1))
+
+
+def _deal_keys(deal):
+    name = _md_plain(deal.get("Company", ""))
+    base = re.sub(r"\s*\(.*?\)\s*", " ", name).strip()
+    inner = [s.strip() for s in re.findall(r"\(([^)]*)\)", name)]
+    return base, inner
+
+
+def _named_in_deal(contact, inner):
+    return any(_names_person(contact.get("name"), s) for s in inner)
+
+
+def deal_contacts(deal, contacts):
+    """The contact cards of a deal: same company, or named in the deal's brackets."""
+    base, inner = _deal_keys(deal)
+    return [c for c in contacts
+            if _same_company(c.get("company"), base) or _named_in_deal(c, inner)]
+
+
+# ============================================================
+# Page furniture
+# ============================================================
+def _tab(href, label, count, red=False, on=False):
+    cls = ' class="on"' if on else ""
+    tone = ' class="r"' if red else ""
+    return f'<a{cls} href="{href}">{esc(label)} <i{tone}>{esc(count)}</i></a>'
+
+
+def build_topbar(tabs):
+    logo = f"{_CO_SHORT} &middot; Morning" if _CO_SHORT else "Morning"
+    first, rest = tabs[:7], tabs[7:]
+    return (f'<header class="tb" id="top"><div class="logo">{logo}</div><nav>'
+            + "".join(first) + '<span class="sep"></span>' + "".join(rest) + "</nav></header>")
+
+
+def build_greeting():
+    who = get_operator()
+    first = "" if who.get("slug") in ("", "operator") else str(who.get("name") or "").split(" ")[0]
+    hello = f"Good morning, {esc(first)}" if first else "Good morning"
+    city = _zone_city()
+    return (f'<div class="hello"><h1>{hello}</h1><div class="when">'
+            f'<b>{esc(_now().strftime("%A %Y-%m-%d"))}</b>'
+            f'<span>generated {esc(_now().strftime("%H:%M"))}{" " + esc(city) if city else _zone_suffix()}'
+            f'</span></div></div>')
+
+
+# ============================================================
+# KPI tiles and the three charts
+# ============================================================
+def build_kpis(pipeline, promises):
+    total = pipeline.get("total_deals", 0)
+    stages = pipeline.get("stages", {})
+    if not pipeline.get("source_read"):
+        na = f'<div class="n dim">?</div><div class="s">pipeline {NOT_AVAILABLE}</div>'
+        deals_tile = f'<div class="k"><div class="l">Active deals</div>{na}</div>'
+        money_tile = f'<div class="k"><div class="l">Pipeline</div>{na}</div>'
+        late_tile = f'<div class="k kr"><div class="l">Next steps late</div>{na}</div>'
+    else:
+        order = [s for s in CANONICAL_STAGES if stages.get(s)] + sorted(pipeline.get("off_stages", {}))
+        segs = "".join(f'<i style="width:{_pct(stages.get(s, 0), total)};'
+                       f'background:{_STAGE_COLOURS.get(s, "#d9d7d4")}"></i>' for s in order)
+        title = " &middot; ".join(f"{esc(s)} {stages.get(s, 0)}" for s in order)
+        deals_tile = (f'<div class="k"><div class="l">Active deals</div><div class="n">{total}</div>'
+                      f'<div class="mb" title="{title}">{segs}</div>'
+                      f'<div class="s">by stage, lead to negotiation</div></div>')
+        value, weighted = pipeline.get("total_value", 0), pipeline.get("weighted_value", 0)
+        share = (100.0 * weighted / value) if value else 0
+        money_tile = (f'<div class="k"><div class="l">Pipeline</div><div class="n">{_money(value)}</div>'
+                      f'<div class="mb"><i style="width:{share:.1f}%;background:var(--green)"></i></div>'
+                      f'<div class="s">{share:.0f}% of it weighted</div></div>')
+        overdue, undated = late_deals(pipeline)
+        late = len(overdue)
+        late_tile = (f'<div class="k{" kr" if late else " kg"}"><div class="l">Next steps late</div>'
+                     f'<div class="n{" r" if late else " g"}">{late}</div>'
+                     f'<div class="mb"><i style="width:{_pct(late, total)};background:var(--red)"></i>'
+                     f'<i style="width:{_pct(len(undated), total)};background:#e3a497"></i></div>'
+                     f'<div class="s">past their date &middot; {len(undated)} with no date</div></div>')
+    if promises.get("failed"):
+        promise_tile = (f'<div class="k kr"><div class="l">Promises</div><div class="n dim">?</div>'
+                        f'<div class="s">contact cards {NOT_AVAILABLE}</div></div>')
+    else:
+        owe, owed = len(promises["owe"]), len(promises["owed"])
+        dated = "none dated" if not promises.get("dated") else f'{promises["dated"]} dated'
+        promise_tile = (f'<div class="k{" kr" if owe else ""}"><div class="l">Promises</div>'
+                        f'<div class="n{" r" if owe else ""}">{owe} <small>you owe</small></div>'
+                        f'<div class="mb"><i style="width:{_pct(owe, owe + owed)};background:var(--red)"></i>'
+                        f'<i style="width:{_pct(owed, owe + owed)};background:var(--accent)"></i></div>'
+                        f'<div class="s">{owed} owed to you &middot; {dated}</div></div>')
+    return f'<div class="kpis">{deals_tile}{money_tile}{late_tile}{promise_tile}</div>'
+
+
+def _bars(rows):
+    """`rows` is [(label, count_or_text, width, bar class, em class)]."""
+    out = []
+    for label, shown, width, bar_cls, em_cls in rows:
+        bc = f' class="{bar_cls}"' if bar_cls else ""
+        ec = f' class="{em_cls}"' if em_cls else ""
+        out.append(f'<div class="bar"><span>{esc(label)}</span><i{bc} style="width:{width}"></i>'
+                   f'<em{ec}>{esc(shown)}</em></div>')
+    return '<div class="bars">' + "".join(out) + "</div>"
+
+
+def build_charts(pipeline, crm, freshness):
+    total = pipeline.get("total_deals", 0)
+    if not pipeline.get("source_read"):
+        stage_panel = (f'<div class="p"><div class="ph"><b>Deals by stage</b></div>'
+                       f'<div class="foot r">The pipeline is {NOT_AVAILABLE}.</div></div>')
+        weight_panel = (f'<div class="p"><div class="ph"><b>Weighted pipeline</b></div>'
+                        f'<div class="foot r">The pipeline is {NOT_AVAILABLE}.</div></div>')
+    else:
+        stages = dict(pipeline.get("stages", {}))
+        names = list(CANONICAL_STAGES) + sorted(pipeline.get("off_stages", {}))
+        top = max([stages.get(s, 0) for s in names] + [1])
+        rows = []
+        for s in names:
+            n = stages.get(s, 0)
+            cls = "z" if not n else ("o" if s == "Negotiation" else ("g" if s == "Won" else ""))
+            rows.append((s, n, _bar_width(n, top), cls, "" if n else "dim"))
+        extra = (f'closed won {pipeline.get("total_won", 0)} &middot; investor talks '
+                 f'{pipeline.get("total_investors", 0)} &middot; partnerships '
+                 f'{pipeline.get("total_partnerships", 0)}')
+        stage_panel = (f'<div class="p"><div class="ph"><b>Deals by stage</b><span>{total} active</span></div>'
+                       f'<div class="big"><b>{_money(pipeline.get("total_value", 0))}</b><span>{extra}</span></div>'
+                       f'{_bars(rows)}</div>')
+
+        record = next((f for f in freshness if f.get("label") == "pipeline"), {})
+        checked = record.get("date")
+        stale = record.get("health") == "red"
+        checked_txt = (f"data checked {checked}" if checked
+                       else _no_date_text(record, "no check date in the record"))
+        edited = record.get("edited")
+        if edited and checked and edited.isoformat() > checked:
+            checked_txt += f", edited {edited.isoformat()}"
+        tops = pipeline.get("top_deals", [])
+        heaviest = max([w for _d, w in tops] + [1])
+        wrows = [(_deal_short(d), _money(w), _bar_width(w, heaviest), "g", "") for d, w in tops]
+        tone = ' class="r"' if stale else ""
+        weight_panel = (f'<div class="p"><div class="ph"><b>Weighted pipeline</b>'
+                        f'<span{tone}>{esc(checked_txt)}</span></div>'
+                        f'<div class="big"><b class="gr">{_money(pipeline.get("weighted_value", 0))}</b>'
+                        f'<span>top {len(tops)} by weighted value</span></div>{_bars(wrows)}</div>')
 
     if crm.get("failed"):
-        # "All Clear" must be unreachable from an error path.
-        items_html.append(f"""
-<div class="alert-card">
-  <div class="alert-label">CRM Data Unavailable</div>
-  <div class="alert-text">The CRM scan failed, so this panel is EMPTY, not clear.</div>
-  <div class="alert-sub">{esc(crm.get("failed"))}</div>
-</div>""")
-    elif not items_html:
-        items_html.append("""
-<div class="alert-card ok">
-  <div class="alert-label">All Clear</div>
-  <div class="alert-text">No urgent items this morning. Steady as she goes.</div>
-</div>""")
-
-    return f"""
-<div class="section">
-  <div class="section-num">01</div>
-  <div class="section-title">Urgent Items</div>
-  {"".join(items_html)}
-</div>
-"""
+        health_panel = (f'<div class="p" id="relationships"><div class="ph"><b>Relationship health</b></div>'
+                        f'<div class="foot r">The contact cards are {NOT_AVAILABLE}: '
+                        f'{esc(crm["failed"])}</div></div>')
+    else:
+        counts = [("Overdue", len(crm["red"]), "r"), ("Near", len(crm["yellow"]), "o"),
+                  ("OK", len(crm["green"]), "g"), ("Paused", len(crm["gray"]), "z")]
+        top = max([n for _l, n, _c in counts] + [1])
+        rows = [(label, n, _bar_width(n, top), cls, "") for label, n, cls in counts]
+        health_panel = (f'<div class="p" id="relationships"><div class="ph"><b>Relationship health</b>'
+                        f'<span>{crm.get("total", 0)} contacts</span></div>'
+                        f'<div class="big"><b class="r">{len(crm["red"])} overdue</b><span></span></div>'
+                        f'{_bars(rows)}<div class="key"><b>Overdue</b> no touch within the contact\'s '
+                        f'rhythm &middot; <b>Near</b> the rhythm runs out soon &middot; <b>OK</b> in rhythm '
+                        f'&middot; <b>Paused</b> on hold until a date, or not tracked (team, inactive, '
+                        f'closed)</div></div>')
+    return f'<div class="row r3">{stage_panel}{weight_panel}{health_panel}</div>'
 
 
-# How many of the synced emails the table shows. Named, because the number has
-# to reach the label that admits to the cut.
-EMAIL_PREVIEW_ROWS = 6
+# ============================================================
+# The deal monitor
+# ============================================================
+def _owed_both_ways(deal, crm, promises):
+    """(you owe them, they owe you, the contact names) for one deal, from the cards."""
+    people = deal_contacts(deal, crm.get("contacts", []))
+    names = {c.get("name") for c in people}
+    owe = [p for p in promises["owe"] if p["name"] in names]
+    owed = [p for p in promises["owed"] if p["name"] in names]
+    return owe, owed, people
 
 
-def _sync_label(name, source):
-    """The panel's source line: when it synced, and whether that is stale."""
-    if not source.get("source_read"):
-        return (f'<div class="sync-label" style="color:var(--red);">{esc(name)} '
-                f'&bull; NOT SYNCED</div>')
+def _deal_row(deal, when, crm, promises, open_row):
+    step = next_step(deal.get("Next Action", ""))
+    step_td = f"<td>{esc(step)}</td>" if step else '<td class="dim">no step recorded</td>'
+    if when:
+        days = (_today() - when).days
+        due_td = f'<td class="m r">{when.isoformat()}, {days}d</td>'
+    else:
+        due_td = '<td class="m dim">no date</td>'
+    owe, owed, people = _owed_both_ways(deal, crm, promises)
+    _base, inner = _deal_keys(deal)
+    named = [c for c in people if _named_in_deal(c, inner)]
+    busy = {p["name"] for p in owe + owed}
+    lead = named or [c for c in people if c.get("name") in busy] or people
+    who = lead[0].get("name") if lead else ""
+    # Both halves speak of the one person the heading names.
+    owe = [p for p in owe if p["name"] == who]
+    owed = [p for p in owed if p["name"] == who]
+
+    def _half(head, items):
+        body = "; ".join(p["text"] for p in items[:2]) if items else "nothing recorded"
+        return f'<div><h4>{esc(head)}</h4><p{"" if items else " class=dim"}>{esc(body)}</p></div>'
+
+    if people:
+        halves = _half(f"You owe {who}", owe) + _half(f"{who} owes you", owed)
+    else:
+        halves = ('<div><h4>Contact card</h4><p class="dim">no contact card matches this deal</p></div>'
+                  '<div><h4>&nbsp;</h4><p></p></div>')
+    sel = " sel" if open_row else ""
+    hidden = "" if open_row else " hidden"
+    return (f'<tr class="dl{sel}"><td>{esc(_deal_name(deal))}</td>'
+            f'<td class="stg">{esc(_md_plain(deal.get("Stage", "")))}</td>'
+            f'<td class="m num gr">{_money(deal.get("_weighted", 0))}</td>{step_td}{due_td}</tr>'
+            f'<tr class="xp"{hidden}><td class="stg"></td><td colspan="4"><div class="owe">{halves}</div></td></tr>')
+
+
+def build_deal_monitor(pipeline, crm, promises):
+    head = ('<thead><tr><th class="cd">Deal</th><th class="stg">Stage</th>'
+            '<th class="num cw">Weighted</th><th>Next step</th>'
+            '<th class="cu">Due</th></tr></thead>')
+    if not pipeline.get("source_read"):
+        return (f'<div class="row" id="pipeline"><div class="p"><div class="ph"><b>Deal monitor</b></div>'
+                f'<div class="foot r">The pipeline is {NOT_AVAILABLE}; no deals read.</div></div></div>')
+    overdue, undated = late_deals(pipeline)
+    late = [(d, w) for d, w in overdue] + [(d, None) for d in undated]
+    shown, rest = late[:MONITOR_ROWS], late[MONITOR_ROWS:]
+    opened = None
+    for i, (d, _w) in enumerate(shown):
+        owe, owed, _people = _owed_both_ways(d, crm, promises)
+        if owe or owed:
+            opened = i
+            break
+    if opened is None and shown:
+        opened = 0
+    rows = "".join(_deal_row(d, w, crm, promises, i == opened) for i, (d, w) in enumerate(shown))
+    if not late:
+        rows = '<tr><td colspan="5" class="dim">No deal has a next step past its date.</td></tr>'
+    n_over = sum(1 for _d, w in shown if w)
+    hint = (f"{n_over} of {len(overdue)} overdue, {len(undated)} with no date "
+            f"&middot; click a row to open what is owed both ways")
+    foot = ""
+    if rest:
+        more_over = len(overdue) - n_over
+        more_rows = "".join(_deal_row(d, w, crm, promises, False) for d, w in rest)
+        foot = (f'<details class="foot"><summary>and {more_over} more overdue, {len(undated)} with no '
+                f'date: open the full list</summary><table>{head}<tbody>{more_rows}</tbody></table>'
+                f'</details>')
+    return (f'<div class="row" id="pipeline"><div class="p"><div class="ph">'
+            f'<b>Deal monitor &middot; next steps by weighted value</b><span>{hint}</span></div>'
+            f'<table>{head}<tbody>{rows}</tbody></table>{foot}</div></div>')
+
+
+# ============================================================
+# Today and Unread
+# ============================================================
+def _duration(raw):
+    text = _md_plain(raw)
+    return text[:-1] if "h" in text and text.endswith("m") else text
+
+
+def _sync_hint(source, what):
+    """'calendar synced 02:37', with a stale or unknown age said plainly."""
     age = source.get("age_hours")
-    stamp = esc(source.get("sync_time") or "no timestamp")
+    stamp = _clock_of(source.get("sync_time")) or "no timestamp"
     if age is None:
-        return f'<div class="sync-label">{esc(name)} &bull; {stamp} (age unknown)</div>'
+        return f"{what} synced {esc(stamp)} (age unknown)"
     if age >= SYNC_STALE_HOURS:
-        return (f'<div class="sync-label" style="color:var(--red);">{esc(name)} '
-                f'&bull; {stamp} &bull; STALE ({age / 24:.0f}d old)</div>')
-    return f'<div class="sync-label">{esc(name)} &bull; {stamp}</div>'
+        return f'<span class="r">{what} synced {esc(source.get("sync_time"))}, {age / 24:.0f} days old</span>'
+    return f"{what} synced {esc(stamp)}"
 
 
-def _empty_row(source, span, empty_text):
-    """The row shown when a table has nothing in it.
-
-    An unread source and an empty one are different facts and say different things.
-    """
-    if not source.get("source_read"):
-        return (f'<tr><td colspan="{span}" style="color:var(--red);font-style:italic;">'
-                f'Source not synced &mdash; this panel is EMPTY, not clear.</td></tr>')
-    return (f'<tr><td colspan="{span}" style="color:var(--ink35);font-style:italic;">'
-            f'{empty_text}</td></tr>')
-
-
-def build_bridge(calendar, emails):
-    # Calendar table
-    cal_rows = ""
-    for m in calendar["meetings"]:
-        time_val = m.get("Time", "")
-        subject = m.get("Subject", "")
-        duration = m.get("Duration", "")
-        cal_rows += f"<tr><td>{esc(time_val)}</td><td>{esc(subject)}</td><td>{esc(duration)}</td></tr>\n"
-
-    if not cal_rows:
-        cal_rows = _empty_row(calendar, 3, "No meetings scheduled today")
-
-    cal_sync = _sync_label("Calendar", calendar)
-
-    # Email table
-    email_rows = ""
-    for e in emails["emails"][:EMAIL_PREVIEW_ROWS]:
-        from_val = e.get("From", "")
-        subject = e.get("Subject", "")
-        read = e.get("Read", "")
-        dot = '<span style="color:var(--orange);">&#9679;</span> ' if read.lower() == "no" else ""
-        email_rows += f"<tr><td>{dot}{esc(from_val)}</td><td>{esc(subject[:50])}</td></tr>\n"
-
-    # The cut, admitted: say how many synced emails the table leaves out.
-    shown = min(len(emails["emails"]), EMAIL_PREVIEW_ROWS)
-    if len(emails["emails"]) > EMAIL_PREVIEW_ROWS:
-        email_rows += (f'<tr><td colspan="2" style="color:var(--ink35);font-style:italic;">'
-                       f'Showing {shown} of {len(emails["emails"])} synced'
-                       f'</td></tr>\n')
-
-    if not email_rows:
-        email_rows = _empty_row(emails, 2, "No recent emails")
-
-    email_sync = _sync_label("Email", emails)
-
-    return f"""
-<div class="section">
-  <div class="section-num">02</div>
-  <div class="section-title">Today's Bridge</div>
-  <div class="two-col">
-    <div class="col-left">
-      {cal_sync}
-      <table class="dtable">
-        <thead><tr><th>Time</th><th>Subject</th><th>Duration</th></tr></thead>
-        <tbody>{cal_rows}</tbody>
-      </table>
-    </div>
-    <div class="col-right">
-      {email_sync}
-      <table class="dtable">
-        <thead><tr><th>From</th><th>Subject</th></tr></thead>
-        <tbody>{email_rows}</tbody>
-      </table>
-    </div>
-  </div>
-</div>
-"""
+def build_today(calendar):
+    if not calendar.get("source_read"):
+        return (f'<div class="card"><h2>Today</h2><div class="hint r">calendar {NOT_AVAILABLE}: '
+                f'not synced</div></div>')
+    rows = calendar.get("meetings", [])
+    meetings = sum(1 for m in rows if not m.get("_block"))
+    blocks = len(rows) - meetings
+    city = _zone_city()
+    hint = (f'{meetings} meeting{"s" if meetings != 1 else ""} and {blocks} '
+            f'block{"s" if blocks != 1 else ""}{", " + esc(city) + " time" if city else ""} '
+            f'&middot; {_sync_hint(calendar, "calendar")}')
+    body = "".join(
+        f'<tr class="{"blk" if m.get("_block") else "mtg"}"><td class="m" style="width:16%">'
+        f'{esc(m.get("Time", ""))}</td><td>{esc(_md_plain(m.get("Subject", "")))}</td>'
+        f'<td class="m" style="width:14%">{esc(_duration(m.get("Duration", "")))}</td></tr>'
+        for m in rows) or '<tr><td colspan="3" class="dim">Nothing on the calendar today.</td></tr>'
+    nxt = calendar.get("next_day")
+    mon = ""
+    if nxt:
+        nrows = nxt["rows"]
+        n_meet = [m for m in nrows if not m.get("_block")]
+        n_blk = len(nrows) - len(n_meet)
+        items = "".join(f'<li><b>{esc(m.get("Time", ""))}</b>{esc(_md_plain(m.get("Subject", "")))}</li>'
+                        for m in n_meet)
+        mon = (f'<div class="mon"><h3>{esc(nxt["date"].strftime("%A %Y-%m-%d"))}: {len(n_meet)} '
+               f'meeting{"s" if len(n_meet) != 1 else ""}, {n_blk} block{"s" if n_blk != 1 else ""}'
+               f'</h3><ol>{items}</ol></div>')
+    return (f'<div class="card" id="today"><h2>Today</h2><div class="hint">{hint}</div>'
+            f'<table class="cal"><tbody>{body}</tbody></table>{mon}</div>')
 
 
-def build_pipeline(pipeline):
-    # Bar chart -- canonical pipeline stages in funnel order
-    raw_stages = pipeline["stages"]
-    canonical_order = ["Lead", "Qualified", "Demo/POC", "Proposal", "Negotiation", "Won"]
+#: Mailbox local parts and domains that send mailings and notifications, not people.
+_MAILING_LOCAL_RE = re.compile(
+    r"^(?:no-?reply|do-?not-?reply|notifications?|newsletters?|news|info|marketing|hello|team|"
+    r"support|mailer|updates?|jobs?|alerts?|digest|billing|receipts?|invoices?|accounts?)\b|noreply",
+    re.IGNORECASE)
+_MAILING_DOMAIN_RE = re.compile(r"(?:linkedin|mailchimp|sendgrid|hubspot|substack|intuit|expensify)\.",
+                                re.IGNORECASE)
 
-    # Off-list stages get an "Other" bar so the chart sums to Active Deals.
-    off_total = sum(pipeline.get("off_stages", {}).values())
-    bar_stages = canonical_order + (["Other"] if off_total else [])
-    counts = {s: raw_stages.get(s, 0) for s in canonical_order}
-    counts["Other"] = off_total
 
-    if not raw_stages:
-        bars_html = '<div style="color:var(--ink35);font-style:italic;">No pipeline data available</div>'
+def _sender(raw):
+    """(display name, is a mailing) for a From cell holding an address."""
+    text = _md_plain(raw)
+    m = re.search(r"([\w.+-]+)@([\w.-]+)", text)
+    if not m:
+        return text, False
+    local, domain = m.group(1), m.group(2)
+    mailing = bool(_MAILING_LOCAL_RE.search(local) or _MAILING_DOMAIN_RE.search(domain))
+    if mailing:
+        parts = domain.lower().split(".")
+        brand = parts[-2] if len(parts) >= 2 else parts[0]
+        return brand.capitalize(), True
+    named = re.fullmatch(r"([A-Za-z]+)[._]([A-Za-z]+)", local)
+    if named:
+        return f"{named.group(1).capitalize()} {named.group(2).capitalize()}", False
+    return text, False
+
+
+def _mail_when(stamp):
+    m = re.match(r"\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})", str(stamp or ""))
+    if not m:
+        return _md_plain(stamp)
+    try:
+        day = date.fromisoformat(m.group(1))
+    except ValueError:
+        return _md_plain(stamp)
+    return m.group(2) if day == _today() else f"{day.strftime('%a')} {m.group(2)}"
+
+
+def unread_mail(emails):
+    """(people [(name, subject, when)], mailing names) among the unread messages."""
+    people, mailings = [], []
+    for e in emails.get("emails", []):
+        if _md_plain(e.get("Read", "")).lower() != "no":
+            continue
+        name, mailing = _sender(e.get("From", ""))
+        if mailing:
+            mailings.append(name)
+        else:
+            people.append((name, _md_plain(e.get("Subject", "")), _mail_when(e.get("Date", ""))))
+    return people, mailings
+
+
+def build_unread(emails):
+    if not emails.get("source_read"):
+        return (f'<div class="card"><h2>Unread</h2><div class="hint r">mail {NOT_AVAILABLE}: '
+                f'not synced</div></div>')
+    people, mailings = unread_mail(emails)
+    hint = (f'{len(people)} from people, {len(mailings)} mailing{"s" if len(mailings) != 1 else ""} '
+            f'&middot; {_sync_hint(emails, "mail")}')
+    body = "".join(f'<tr><td style="width:27%">{esc(n)}</td><td>{esc(s)}</td>'
+                   f'<td class="m" style="width:19%">{esc(w)}</td></tr>' for n, s, w in people)
+    if not body:
+        body = '<tr><td colspan="3" class="dim">Nothing unread from people.</td></tr>'
+    more = ""
+    if mailings:
+        names = ", ".join(dict.fromkeys(mailings))
+        more = (f'<div class="more">and {len(mailings)} mailing{"s" if len(mailings) != 1 else ""}: '
+                f'{esc(names)}</div>')
+    return (f'<div class="card" id="email"><h2>Unread</h2><div class="hint">{hint}</div>'
+            f'<table class="cal"><tbody>{body}</tbody></table>{more}</div>')
+
+
+# ============================================================
+# Needs your action
+# ============================================================
+def _item(count, label, lines, href="", more="", quiet=False, red=True):
+    num = esc(str(count))
+    num = f'<a href="{href}">{num}</a>' if href else num
+    lis = "".join(f"<li>{esc(t)}</li>" for t in lines)
+    if more:
+        lis += f'<li class="more">{esc(more)}</li>'
+    ul = f"<ul>{lis}</ul>" if lis else ""
+    cls = "it quiet" if quiet else "it"
+    tone = "" if red else ' style="color:var(--ink)"'
+    return f'<div class="{cls}"><div class="hd"><b{tone}>{num}</b><span>{esc(label)}</span></div>{ul}</div>'
+
+
+def _na_item(label):
+    return f'<div class="it quiet"><div class="hd"><b>?</b><span>{esc(label)} {NOT_AVAILABLE}</span></div></div>'
+
+
+def _issue_number(issue):
+    m = re.search(r"(\d+)$", str(issue.get("identifier") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _short_title(title, limit=60):
+    """'P1 report loop' from 'P1: report loop: weekly digest for ...'."""
+    parts = str(title or "").split(": ")
+    short = f"{parts[0]} {parts[1]}" if len(parts) >= 2 and len(parts[0]) <= 4 else str(title or "")
+    short = re.split(r"\s(?:from|through|every|for|with|on)\s", short, maxsplit=1)[0]
+    return _clip(short, limit)
+
+
+def _action_title(action):
+    title = re.sub(r"^(?:Task|Reply|CRM|Pipeline|Note|Calendar)\s*(?::|->)\s*", "",
+                   str(action.get("title") or ""), flags=re.IGNORECASE)
+    title = _clip(title.split(";")[0].strip(), 80)
+    return f"{title} ({action['priority']})" if action.get("priority") == "P1" else title
+
+
+def _contact_line(c):
+    days = c.get("days_since")
+    tail = f", {days} days" if days is not None else ""
+    company = f", {c['company']}" if c.get("company") else ""
+    return f"{c.get('name', '')}{company}{tail}"
+
+
+def _is_investor(c):
+    return str(c.get("type") or "").lower().startswith("investor")
+
+
+def overdue_contacts(crm):
+    """The overdue contacts, investors first, then the longest overdue."""
+    return sorted(crm.get("red", []),
+                  key=lambda c: (not _is_investor(c), -(c.get("days_since") or 0)))
+
+
+def build_action(pipeline, crm, promises, mail_actions, approvals, tracker, freshness,
+                 hiring, strategy, cadence, payoff, decisions):
+    # Deals
+    deals = []
+    if pipeline.get("source_read"):
+        overdue, _undated = late_deals(pipeline)
+        lines = [f"{_deal_short(d)}, {_money(d.get('_weighted', 0))}, {(_today() - w).days} days"
+                 for d, w in overdue[:ACTION_ITEMS]]
+        more = f"and {len(overdue) - ACTION_ITEMS} more, in the deal monitor" if len(overdue) > ACTION_ITEMS else ""
+        deals.append(_item(len(overdue), "next steps overdue", lines, "#pipeline", more))
+        old = sum(1 for _d, w in overdue if (_today() - w).days > STALE_DUE_DAYS)
+        if old:
+            deals.append(_item(old, f"due dates over {STALE_DUE_DAYS} days old",
+                               [f"update the dates, not {len(overdue)} calls"], "#pipeline"))
     else:
-        max_count = max(counts[s] for s in bar_stages)
-        if max_count == 0:
-            max_count = 1
-        bars = []
-        for stage in bar_stages:
-            count = counts[stage]
-            height_pct = max(10, int((count / max_count) * 100)) if count > 0 else 4
-            bars.append(f"""
-<div class="bar-item">
-  <div class="bar-count">{count}</div>
-  <div class="bar-fill" style="height:{height_pct}%;"></div>
-  <div class="bar-label">{esc(stage)}</div>
-</div>""")
-        bars_html = f'<div class="bar-chart">{"".join(bars)}</div>'
-
-    # Format currency values
-    total_val = pipeline.get("total_value", 0)
-    weighted_val = pipeline.get("weighted_value", 0)
-    stale = pipeline.get("stale_count", 0)
-    total_str = f"${total_val / 1_000_000:.1f}M" if total_val >= 1_000_000 else f"${total_val:,.0f}"
-    weighted_str = f"${weighted_val / 1_000_000:.1f}M" if weighted_val >= 1_000_000 else f"${weighted_val:,.0f}"
-
-    stale_cls = "danger" if stale > 5 else ("accent" if stale > 0 else "up")
-
-    # Top 3 deals by weighted value
-    top_deals_html = ""
-    if pipeline.get("top_deals"):
-        top_rows = ""
-        for deal, wval in pipeline["top_deals"]:
-            company = deal.get("Company", "Unknown")
-            stage = deal.get("Stage", "")
-            w_str = f"${wval / 1_000_000:.1f}M" if wval >= 1_000_000 else f"${wval:,.0f}"
-            top_rows += f"<tr><td><strong>{esc(company)}</strong></td><td>{esc(stage)}</td><td style='text-align:right;'>{esc(w_str)}</td></tr>\n"
-        top_deals_html = f"""
-<div class="sync-label" style="margin-top:16px;">Top 3 by Weighted Value</div>
-<table class="dtable">
-  <thead><tr><th>Company</th><th>Stage</th><th style="text-align:right;">Weighted</th></tr></thead>
-  <tbody>{top_rows}</tbody>
-</table>"""
-
-    # Metrics strip
-    return f"""
-<div class="section">
-  <div class="section-num">03</div>
-  <div class="section-title">Pipeline Pulse</div>
-  {bars_html}
-  <div class="metrics-strip">
-    <div class="metric-box">
-      <div class="metric-val accent">{pipeline['total_deals']}</div>
-      <div class="metric-label">Active Deals</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val accent">{esc(total_str)}</div>
-      <div class="metric-label">Total Value</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val up">{esc(weighted_str)}</div>
-      <div class="metric-label">Weighted Value</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val {stale_cls}">{stale}</div>
-      <div class="metric-label">Stale (&gt;14d)</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val up">{pipeline['total_won']}</div>
-      <div class="metric-label">Won</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val">{pipeline['total_investors']}</div>
-      <div class="metric-label">Investor Talks</div>
-    </div>
-    <div class="metric-box">
-      <div class="metric-val">{pipeline['total_partnerships']}</div>
-      <div class="metric-label">Partnerships</div>
-    </div>
-  </div>
-  {top_deals_html}
-</div>
-"""
-
-
-def build_radar(crm):
-    red_count = len(crm["red"])
-    yellow_count = len(crm["yellow"])
-    green_count = len(crm["green"])
-    gray_count = len(crm["gray"])
-
-    # The fourth bucket: contacts whose health could not be read, drawn only
-    # when non-zero. Inline style rather than a class, because the stylesheet
-    # lives in the private data overlay and a class would need a matching edit there.
-    gray_circle = ""
-    if gray_count:
-        gray_circle = f"""
-    <div class="radar-circle" style="background:#f7f7f7;border:1px solid #dcdcdc;">
-      <div class="radar-num" style="color:var(--ink55);">{gray_count}</div>
-      <div class="radar-lbl" style="color:var(--ink55);">Health Unreadable</div>
-    </div>"""
-
-    # RED contact details
-    red_rows = ""
-    for c in crm["red"][:10]:
-        days_str = f"{c['days_since']}d" if c.get("days_since") is not None else "N/A"
-        red_rows += f"<tr><td><strong>{esc(c['name'])}</strong></td><td>{esc(c.get('company',''))}</td><td>{esc(c.get('type',''))}</td><td style='color:var(--red);'>{esc(days_str)}</td></tr>\n"
-
-    # YELLOW contact details
-    yellow_rows = ""
-    for c in crm["yellow"][:8]:
-        days_str = f"{c['days_since']}d" if c.get("days_since") is not None else "N/A"
-        yellow_rows += f"<tr><td><strong>{esc(c['name'])}</strong></td><td>{esc(c.get('company',''))}</td><td>{esc(c.get('type',''))}</td><td style='color:var(--yellow);'>{esc(days_str)}</td></tr>\n"
-
-    contacts_table = ""
-    if red_rows:
-        contacts_table += f"""
-<div class="sync-label" style="margin-top:16px;">Overdue &mdash; Need Attention</div>
-<table class="dtable">
-  <thead><tr><th>Name</th><th>Company</th><th>Type</th><th>Since</th></tr></thead>
-  <tbody>{red_rows}</tbody>
-</table>"""
-
-    if yellow_rows:
-        contacts_table += f"""
-<div class="sync-label" style="margin-top:16px;">Approaching &mdash; Watch</div>
-<table class="dtable">
-  <thead><tr><th>Name</th><th>Company</th><th>Type</th><th>Since</th></tr></thead>
-  <tbody>{yellow_rows}</tbody>
-</table>"""
-
-    return f"""
-<div class="section">
-  <div class="section-num">04</div>
-  <div class="section-title">Relationship Radar</div>
-  <div class="radar-row">
-    <div class="radar-circle r">
-      <div class="radar-num">{red_count}</div>
-      <div class="radar-lbl">Overdue</div>
-    </div>
-    <div class="radar-circle y">
-      <div class="radar-num">{yellow_count}</div>
-      <div class="radar-lbl">Approaching</div>
-    </div>
-    <div class="radar-circle g">
-      <div class="radar-num">{green_count}</div>
-      <div class="radar-lbl">On Track</div>
-    </div>{gray_circle}
-  </div>
-  {contacts_table}
-</div>
-"""
-
-
-#: What the Heading Check shows for anything the strategy record does not state.
-STRATEGY_NOT_SET = "not set"
-
-
-def build_heading(strategy, pipeline, metrics, hiring):
-    # Every indicator's state is computed from the data its caption quotes.
-    indicators = []
-
-    # 1. Revenue conversion
-    won = pipeline["total_won"]
-    rev_state = "g" if won >= 2 else ("y" if won >= 1 else "r")
-    rev_status = f"{won} won" if won else "Pre-revenue"
-    indicators.append(("Revenue Conversion", rev_state, rev_status))
-
-    # 2. Partner channel activation
-    active_partners = sum(1 for p in pipeline["partnerships"] if p.get("Stage", "").lower() == "active")
-    partner_state = "g" if active_partners >= 3 else ("y" if active_partners >= 1 else "r")
-    indicators.append(("Partner Channel Activation", partner_state, f"{active_partners} active"))
-
-    # 3. Hiring momentum. An unfilled URGENT role is the drag this indicator
-    # shows, and the status names the same numbers the state is read from.
-    open_roles = hiring["total"]
-    urgent_roles = len(hiring["urgent"])
-    hire_state = "r" if urgent_roles else ("y" if open_roles else "g")
-    # Plain text, no HTML entity: this string goes through `esc()` at the render
-    # below, which would turn a `&bull;` into the literal characters "&bull;".
-    hire_status = (f"{metrics['headcount']} of {metrics['hiring_target']}, "
-                   f"{open_roles} open, {urgent_roles} urgent")
-    indicators.append(("Hiring Momentum", hire_state, hire_status))
-
-    # 4. Fundraising progress, on the same bands as Partner Channel Activation
-    # above. Zero live investor conversations is a red state on this page.
-    investors_active = pipeline["total_investors"]
-    fund_state = "g" if investors_active >= 3 else ("y" if investors_active >= 1 else "r")
-    indicators.append(("Fundraising Progress", fund_state, f"{investors_active} conversations"))
-
-    items = ""
-    for label, state, status in indicators:
-        items += f"""
-<li class="heading-item">
-  <div class="heading-dot {state}"></div>
-  <div class="heading-text">{esc(label)}</div>
-  <div class="heading-status" style="color:var(--{'green' if state == 'g' else 'yellow' if state == 'y' else 'red'});">{esc(status)}</div>
-</li>"""
-
-    heading_text = strategy.get("heading") or STRATEGY_NOT_SET
-    phase_text = strategy.get("phase") or STRATEGY_NOT_SET
-
-    stated = strategy.get("indicators") or []
-    if stated:
-        stated_items = "".join(f"<li>{esc(i)}</li>" for i in stated)
-        stated_html = (f'<div class="sync-label" style="margin-top:16px;">Stated Indicators (strategy)</div>'
-                       f'<ul style="margin:6px 0 0 18px;font-size:12px;">{stated_items}</ul>')
+        deals.append(_na_item("pipeline"))
+    if approvals.get("available"):
+        cards = approvals["cards"]
+        if cards:
+            lines = [f"{_md_plain(c.get('title', ''))}, since {str(c.get('created_at') or '')[:10]}"
+                     for c in cards[:ACTION_ITEMS]]
+            more = f"and {len(cards) - ACTION_ITEMS} more" if len(cards) > ACTION_ITEMS else ""
+            deals.append(_item(len(cards), f"card{'s' if len(cards) != 1 else ''} to approve", lines,
+                               more=more))
     else:
-        stated_html = (f'<div class="sync-label" style="margin-top:16px;">Stated Indicators (strategy): '
-                       f'{STRATEGY_NOT_SET}</div>')
+        deals.append(_na_item("approval queue"))
 
-    return f"""
-<div class="section">
-  <div class="section-num">05</div>
-  <div class="section-title">Heading Check</div>
-  <div style="display:flex;gap:16px;margin-bottom:16px;">
-    <div style="flex:1;padding:12px 16px;background:var(--orlight);border-left:3px solid var(--orange);border-radius:0 4px 4px 0;">
-      <div class="sync-label" style="margin-bottom:2px;">Current Heading</div>
-      <div style="font-size:16px;font-weight:600;">{esc(heading_text)}</div>
-    </div>
-    <div style="padding:12px 16px;background:var(--ink);border-radius:4px;min-width:160px;text-align:center;">
-      <div style="font-family:'IBM Plex Mono',monospace;font-size:7.5px;letter-spacing:1.5px;text-transform:uppercase;color:rgba(255,255,255,0.4);margin-bottom:2px;">Go-To-Market</div>
-      <div style="font-family:'Bebas Neue',sans-serif;font-size:16px;color:var(--orange);">{esc(phase_text)}</div>
-    </div>
-  </div>
-  <ul class="heading-list">{items}</ul>
-  {stated_html}
-</div>
-"""
+    # People
+    people = []
+    if crm.get("failed"):
+        people.append(_na_item("contact cards"))
+    else:
+        red = overdue_contacts(crm)
+        more = f"and {len(red) - ACTION_ITEMS} more" if len(red) > ACTION_ITEMS else ""
+        people.append(_item(len(red), "contacts past their rhythm",
+                            [_contact_line(c) for c in red[:ACTION_ITEMS]], "#relationships", more))
+        owe = promises["owe"]
+        dated = sorted((p for p in owe if p.get("due")), key=lambda p: p["due"])
+        if dated:
+            lines = [f"{p['name']}: due {p['due']}" for p in dated[:ACTION_ITEMS]]
+        else:
+            lines = ["none has a date; see Promises below"] if owe else []
+        people.append(_item(len(owe), "promises you owe", lines, "#promises"))
 
+    # Inbox
+    inbox = []
+    if mail_actions.get("available"):
+        prop = mail_actions["proposed"]
+        more = (f"and {len(prop) - ACTION_ITEMS} more, from the {mail_actions['date']} review"
+                if len(prop) > ACTION_ITEMS else f"from the {mail_actions['date']} review")
+        label = "mail actions undecided"
+        if mail_actions.get("replies"):
+            label += f", {mail_actions['replies']} of them replies"
+        inbox.append(_item(len(prop), label, [_action_title(a) for a in prop[:ACTION_ITEMS]], more=more))
+    else:
+        inbox.append(_na_item("mail review"))
+    if tracker.get("available"):
+        issues = sorted(tracker["issues"], key=_issue_number)
+        more = f"and {len(issues) - ACTION_ITEMS} more" if len(issues) > ACTION_ITEMS else ""
+        inbox.append(_item(len(issues), "tracker issues to triage",
+                           [_short_title(i.get("title")) for i in issues[:ACTION_ITEMS]], more=more))
+    elif tracker.get("note"):
+        inbox.append(f'<div class="it quiet"><div class="hd"><b>-</b><span>{esc(tracker["note"])}'
+                     f'</span></div></div>')
+    else:
+        inbox.append(_na_item("tracker"))
 
-def build_market(metrics):
-    return f"""
-<div class="section" style="padding-top:20px;padding-bottom:20px;">
-  <div class="section-num">06</div>
-  <div class="section-title">Market Context</div>
-  <div class="market-strip">
-    <div class="market-item">
-      <div class="market-val">{esc(metrics['dpi_tam_2030'])}</div>
-      <div class="market-label">Global Market 2030</div>
-    </div>
-    <div class="market-item">
-      <div class="market-val">{esc(metrics['mea_2030'])}</div>
-      <div class="market-label">MEA 2030</div>
-    </div>
-    <div class="market-item">
-      <div class="market-val">{esc(metrics['cis_2030'])}</div>
-      <div class="market-label">Home Region 2030</div>
-    </div>
-    <div class="market-item">
-      <div class="market-val">{esc(metrics['predecessor_vacuum_countries'])}</div>
-      <div class="market-label">Incumbent Vacuum</div>
-    </div>
-    <div class="market-item">
-      <div class="market-val">{esc(metrics['cagr'])}</div>
-      <div class="market-label">CAGR</div>
-    </div>
-  </div>
-</div>
-"""
-
-
-def build_freshness(freshness):
-    rows = ""
-    for f in freshness:
-        dot_cls = {"green": "g", "yellow": "y", "red": "r"}.get(f["health"], "gray")
-        age_str = f"{f['age']}d ago" if f["age"] is not None else "unknown"
-        date_str = f["date"] if f["date"] else "no marker"
-        rows += f"""
-<div class="fresh-row">
-  <div class="fresh-dot {dot_cls}"></div>
-  <div class="fresh-name">{esc(f['name'])}</div>
-  <div class="fresh-age">{esc(date_str)}</div>
-  <div class="fresh-age">{esc(age_str)}</div>
-</div>"""
-
-    return f"""
-<div class="section" style="padding-top:16px;padding-bottom:16px;">
-  <div class="section-num">07</div>
-  <div class="section-title">Data Freshness</div>
-  {rows}
-</div>
-"""
-
-
-def build_hiring(hiring):
-    p1_count = len(hiring["p1"])
-    p2_count = len(hiring["p2"])
-    p3_count = len(hiring["p3"])
-    total = hiring["total"]
-    urgent = hiring["urgent"]
-
-    # Urgent roles alert
-    urgent_html = ""
+    # Company and records
+    company = []
+    urgent = hiring.get("urgent", [])
     if urgent:
-        for role in urgent:
-            role_name = role.get("Role", "Unknown")
-            status = role.get("Status", "")
-            urgent_html += f"""
-<div class="alert-card">
-  <div class="alert-label">Urgent Hire</div>
-  <div class="alert-text"><strong>{esc(role_name)}</strong></div>
-  <div class="alert-sub">Status: {esc(status)}</div>
-</div>"""
+        company.append(_item(len(urgent), f"urgent hire{'s' if len(urgent) != 1 else ''}",
+                             [_md_plain(r.get("Role", "")) for r in urgent[:ACTION_ITEMS]], "#company"))
+    stale = sorted((f for f in freshness if f["health"] == "red"),
+                   key=lambda f: -(f["age"] if f["age"] is not None else 10 ** 6))
+    if stale:
+        lines = []
+        for f in stale:
+            age = f"{f['age']} days" if f["age"] is not None else _no_date_text(f)
+            edited = f.get("edited")
+            if edited and f.get("date") and edited.isoformat() > f["date"]:
+                age += f" (edited {edited.isoformat()})"
+            lines.append(f"{f['label']} {age}")
+        company.append(_item(len(stale), f"record{'s' if len(stale) != 1 else ''} stale", lines))
+    # Gray: the file could not be read, carries no "Last verified" date, or an impossible one.
+    unreadable = [f for f in freshness if f["health"] == "gray"]
+    if unreadable:
+        lines = [f"{f['label']}, " + (f"impossible date {f['date']}" if f.get("date")
+                                      else "no readable check date") for f in unreadable]
+        company.append(_item(len(unreadable), "unreadable or unmarked", lines))
+    past = _quarter_past(strategy.get("heading", ""))
+    if past:
+        company.append(_item(past[0].split()[0], "heading names a past quarter", [], "#company", quiet=True))
+    if cadence.get("newsletter_status") == "BEHIND":
+        company.append(_item(cadence["newsletter_days"], "days since the newsletter", [], quiet=True))
+    if payoff.get("available") and (payoff.get("promote_ready") or 0) > 0:
+        n = payoff["promote_ready"]
+        company.append(_item(n, f"note cluster{'s' if n != 1 else ''} ready to become a principle",
+                             ["run /odin reflect"]))
+    elif payoff.get("cadence_error"):
+        company.append(_na_item("note clusters"))
+    found = decisions.get("decisions", [])
+    if found:
+        company.append(_item(len(found), f"decision{'s' if len(found) != 1 else ''} logged in "
+                             f"{DECISION_WINDOW_DAYS} days",
+                             [f"{d['date']} {d['thread']}: {_clip(d['text'], 80)}" for d in found[:ACTION_ITEMS]],
+                             red=False))
+    if not company:
+        company.append('<div class="it quiet"><div class="hd"><span>nothing waiting</span></div></div>')
 
-    if total == 0:
-        body = '<div style="color:var(--ink35);font-style:italic;">No hiring pipeline data available</div>'
+    if decisions.get("failed") or (decisions.get("skipped") and not decisions.get("threads_read")):
+        quiet = "the business threads could not be read"
+    elif not decisions.get("threads_read"):
+        quiet = "no business threads recorded"
+    elif found:
+        quiet = f"{len(found)} decision{'s' if len(found) != 1 else ''} logged in {DECISION_WINDOW_DAYS} days"
     else:
-        body = f"""
-{urgent_html}
-<div class="metrics-strip">
-  <div class="metric-box">
-    <div class="metric-val danger">{p1_count}</div>
-    <div class="metric-label">P1 Critical</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val accent">{p2_count}</div>
-    <div class="metric-label">P2 High</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val">{p3_count}</div>
-    <div class="metric-label">P3 Planned</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val accent">{total}</div>
-    <div class="metric-label">Total Open</div>
-  </div>
-</div>"""
-
-    return f"""
-<div class="section">
-  <div class="section-num">08</div>
-  <div class="section-title">Hiring Pipeline</div>
-  {body}
-</div>
-"""
+        quiet = f"no decisions logged in the business threads in {DECISION_WINDOW_DAYS} days"
+    groups = (f'<div class="grp" id="action-deals"><h4>Deals</h4>{"".join(deals)}</div>'
+              f'<div class="grp" id="action-people"><h4>People</h4>{"".join(people)}</div>'
+              f'<div class="grp" id="action-inbox"><h4>Inbox</h4>{"".join(inbox)}</div>'
+              f'<div class="grp" id="action-records"><h4>Company and records</h4>{"".join(company)}</div>')
+    return (f'<div class="row"><div class="p act"><div class="ph"><b>Needs your action</b>'
+            f'<span>by area &middot; click a count to drill in &middot; {esc(quiet)}</span></div>'
+            f'<div class="groups">{groups}</div></div></div>')
 
 
-def build_content_cadence(cadence):
-    nl_days = cadence["newsletter_days"]
-    nl_status = cadence["newsletter_status"]
-    nl_last = cadence["newsletter_last"]
-    li_count = cadence["linkedin_count_week"]
-    li_status = cadence["linkedin_status"]
+# ============================================================
+# Promises, and the company strip
+# ============================================================
+def _promise_rank(promises, crm, pipeline):
+    """Order: people on the heaviest late deal first, then investors, then longest overdue."""
+    weight = {}
+    overdue, _undated = late_deals(pipeline)
+    for d, _when in overdue:
+        for c in deal_contacts(d, crm.get("contacts", [])):
+            weight[c.get("name")] = max(weight.get(c.get("name"), 0), d.get("_weighted", 0))
 
-    # Newsletter indicator
-    if nl_days is not None:
-        nl_color = "var(--green)" if nl_status == "ON TRACK" else "var(--red)"
-        nl_detail = f"Last issue: {esc(nl_last)} ({nl_days}d ago)"
+    def key(p):
+        return (-weight.get(p["name"], 0), not _is_investor(p), -(p.get("days_since") or 0))
+    return key
+
+
+def build_promises(promises, crm, pipeline):
+    if promises.get("failed"):
+        na = f'<div class="foot r">The contact cards are {NOT_AVAILABLE}.</div>'
+        return (f'<div class="row rh" id="promises"><div class="p"><div class="ph"><b>Promises you owe</b>'
+                f'</div>{na}</div><div class="p"><div class="ph"><b>Promised to you</b></div>{na}</div></div>')
+    key = _promise_rank(promises, crm, pipeline)
+    overdue, undated = late_deals(pipeline)
+    first = (overdue + [(d, None) for d in undated])[:1]
+    linked = ({c.get("name") for c in deal_contacts(first[0][0], crm.get("contacts", []))}
+              if first else set())
+
+    def panel(title, items, tone, foot_extra=""):
+        items = sorted(items, key=key)
+        dated = sum(1 for p in items if p.get("due"))
+        hint = "no due dates recorded" if not dated else f"{dated} with a due date"
+        rows = "".join(
+            f'<tr{" class=sel" if p["name"] in linked else ""}><td style="width:30%">{esc(p["name"])}'
+            f'{"<br><span class=dim>" + esc(p["company"]) + "</span>" if p.get("company") else ""}</td>'
+            f'<td>{esc(p["text"])}{" <span class=r>due " + esc(p["due"]) + "</span>" if p.get("due") else ""}'
+            f'</td></tr>' for p in items[:ACTION_ITEMS])
+        if not rows:
+            rows = '<tr><td class="dim">none recorded</td></tr>'
+        more = [f"and {len(items) - ACTION_ITEMS} more"] if len(items) > ACTION_ITEMS else []
+        if foot_extra:
+            more.append(foot_extra)
+        foot = f'<div class="foot">{esc(" · ".join(more))}</div>' if more else ""
+        return (f'<div class="p"><div class="ph"><b>{title} &middot; <span class="{tone}">{len(items)}</span></b>'
+                f'<span>{hint}</span></div><table><tbody>{rows}</tbody></table>{foot}</div>')
+
+    unclear = promises.get("unclear", 0)
+    extra = (f"{unclear} more open notes in contact cards do not say who owes whom." if unclear else "")
+    return (f'<div class="row rh" id="promises">{panel("Promises you owe", promises["owe"], "r")}'
+            f'{panel("Promised to you", promises["owed"], "ac", extra)}</div>')
+
+
+def build_strip(hiring, strategy, cadence, freshness):
+    total = hiring.get("total", 0)
+    urgent = hiring.get("urgent", [])
+    record = next((f for f in freshness if f.get("label") == "hiring"), {})
+    checked = (f'list checked {record["date"]}' if record.get("date")
+               else _no_date_text(record, "no check date in the list"))
+    p1, p2, p3 = len(hiring.get("p1", [])), len(hiring.get("p2", [])), len(hiring.get("p3", []))
+    if hiring.get("available") and not total:
+        hire = (f'<div class="t"><span>Hiring</span><b>0 open</b>'
+                f'<div class="s">{esc(checked)}</div></div>')
+    elif total:
+        u = (f' <small>&middot; {len(urgent)} urgent: '
+             f'{esc(", ".join(_md_plain(r.get("Role", "")) for r in urgent))}</small>') if urgent else ""
+        hire = (f'<div class="t"><span>Hiring</span><b>{total} open{u}</b><div class="hbar">'
+                f'<i style="width:{_pct(p1, total)};background:var(--red)"></i>'
+                f'<i style="width:{_pct(p2, total)};background:var(--orange)"></i>'
+                f'<i style="width:{_pct(p3, total)};background:var(--accent)"></i></div>'
+                f'<div class="s{" r" if record.get("health") == "red" else ""}">P1 {p1} &middot; P2 {p2} '
+                f'&middot; P3 {p3} &middot; {esc(checked)}</div></div>')
     else:
-        nl_color = "var(--ink35)"
-        nl_detail = "No newsletter issues found"
-        nl_status = "NO DATA"
+        hire = f'<div class="t"><span>Hiring</span><b class="dim">{NOT_AVAILABLE}</b></div>'
 
-    # LinkedIn indicator, on the same three states as the newsletter beside it.
-    if li_status == "NO DATA":
-        li_color = "var(--ink35)"
-        li_detail = "No LinkedIn content directory found"
+    heading = strategy.get("heading", "")
+    indicators = strategy.get("indicators") or []
+    n_ind = f'{len(indicators)} stated indicator{"s" if len(indicators) != 1 else ""}'
+    if heading:
+        past = _quarter_past(heading)
+        label = re.search(r"\bQ[1-4]\s*\d{4}\b", heading)
+        if past:
+            sub = f'<div class="s r">labelled {past[0]}, which ended {past[1].isoformat()} &middot; {n_ind}</div>'
+        else:
+            sub = f'<div class="s">{"labelled " + label.group(0) + " &middot; " if label else ""}{n_ind}</div>'
+        tip = esc(" | ".join(indicators))
+        head = (f'<div class="t" title="{tip}"><span>Heading</span><b>{esc(_short_heading(heading))}</b>'
+                f'{sub}</div>')
     else:
-        li_color = "var(--green)" if li_status == "ON TRACK" else "var(--red)"
-        li_detail = f"{li_count} posts/drafts this week"
+        head = f'<div class="t"><span>Heading</span><b class="dim">not set</b></div>'
 
-    # The dots band the same three states the captions do; NO DATA is gray, never red.
-    def _dot(status):
-        if status == "ON TRACK":
-            return "g"
-        return "gray" if status == "NO DATA" else "r"
-
-    nl_dot = _dot(nl_status)
-    li_dot = _dot(li_status)
-
-    return f"""
-<div class="section">
-  <div class="section-num">09</div>
-  <div class="section-title">Content Cadence</div>
-  <div style="display:flex;gap:16px;">
-    <div style="flex:1;padding:14px 16px;border:1px solid var(--ink12);border-radius:4px;">
-      <div class="sync-label">Newsletter (Target: Weekly)</div>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:6px;">
-        <div class="heading-dot {nl_dot}"></div>
-        <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:{nl_color};font-weight:700;">{esc(nl_status)}</span>
-      </div>
-      <div class="alert-sub" style="margin-top:6px;">{nl_detail}</div>
-    </div>
-    <div style="flex:1;padding:14px 16px;border:1px solid var(--ink12);border-radius:4px;">
-      <div class="sync-label">LinkedIn (Target: 2+/week)</div>
-      <div style="display:flex;align-items:center;gap:10px;margin-top:6px;">
-        <div class="heading-dot {li_dot}"></div>
-        <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:{li_color};font-weight:700;">{esc(li_status)}</span>
-      </div>
-      <div class="alert-sub" style="margin-top:6px;">{esc(li_detail)}</div>
-    </div>
-  </div>
-</div>
-"""
-
-
-def build_assistant_inbox(assistant_tasks):
-    active = assistant_tasks["active_total"]
-    p1 = assistant_tasks["p1"]
-    p2 = assistant_tasks["p2"]
-    p3 = assistant_tasks["p3"]
-    aging = assistant_tasks["aging"]
-    rate = assistant_tasks["completion_rate"]
-
-    tasks_read = bool(assistant_tasks.get("tasks_read"))
-    rate_known = bool(assistant_tasks.get("rate_known"))
-
-    # The two sources are banded separately: an empty in-tray is a result, a
-    # file nobody opened is not. Only when NEITHER was read is there nothing to draw.
-    if not tasks_read and not rate_known:
-        body = '<div style="color:var(--ink35);font-style:italic;">No assistant-inbox tasks data available</div>'
+    if cadence.get("linkedin_status") == "NO DATA":
+        li = f'<div class="t"><span>LinkedIn this week</span><b class="dim">{NOT_AVAILABLE}</b></div>'
     else:
-        # The counts all come from tasks.md, so they are dashes when it was not
-        # read - the same rule `rate_str` follows one file over, and the same
-        # rule `_empty_row` follows two panels up. A "0" here would be a
-        # measurement nobody took.
-        def _count(n):
-            return str(n) if tasks_read else "-"
-
-        aging_cls = ("danger" if aging > 5 else ("accent" if aging > 0 else "up")) \
-            if tasks_read else ""
-        # "0%" is a measurement. An unreadable state.json is not one, and drew
-        # the same three characters.
-        rate_str = f"{rate:.0f}%" if rate_known else "-"
-        # Named on the page, not inferred from a row of dashes.
-        unread_note = "" if tasks_read else (
-            '<div style="color:var(--red);font-style:italic;margin-top:8px;">'
-            'Assistant-inbox tasks.md not read: the task counts above are '
-            'unknown, not zero.</div>')
-
-        body = f"""
-<div class="metrics-strip">
-  <div class="metric-box">
-    <div class="metric-val accent">{_count(active)}</div>
-    <div class="metric-label">Active Tasks</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val danger">{_count(p1)}</div>
-    <div class="metric-label">P1 Tasks</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val accent">{_count(p2)}</div>
-    <div class="metric-label">P2 Tasks</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val">{_count(p3)}</div>
-    <div class="metric-label">P3 Tasks</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val {aging_cls}">{_count(aging)}</div>
-    <div class="metric-label">Aging (&gt;3d)</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val">{rate_str}</div>
-    <div class="metric-label">Completion</div>
-  </div>
-</div>{unread_note}"""
-
-    return f"""
-<div class="section">
-  <div class="section-num">10</div>
-  <div class="section-title">Assistant Inbox Tasks</div>
-  {body}
-</div>
-"""
+        n = cadence.get("linkedin_count_week", 0)
+        ok = n >= LINKEDIN_TARGET
+        li = (f'<div class="t"><span>LinkedIn this week</span><b class="{"gr" if ok else "r"}">{n} of '
+              f'{LINKEDIN_TARGET} <small>published</small></b><div class="hbar"><i style="width:'
+              f'{min(100, round(100 * n / LINKEDIN_TARGET))}%;background:var(--{"green" if ok else "red"})">'
+              f'</i></div><div class="s">target {LINKEDIN_TARGET} a week</div></div>')
+    return f'<div class="ticks" id="company">{hire}{head}{li}</div>'
 
 
-def build_capture_payoff(payoff):
-    """R10: the daily capture-payoff panel. Hidden entirely when no Odin brain."""
-    if not payoff.get("available"):
-        return ""
-
-    signals = payoff.get("signals_week", 0)
-    promote = payoff.get("promote_ready")
-    days_since = payoff.get("days_since")
-    cadence_error = payoff.get("cadence_error")
-
-    sig_cls = "up" if signals > 0 else ""
-    # "?" and not "-" when the cadence read FAILED; a dash is the legitimate
-    # blank for a workspace with no cadence helper.
-    unknown = "?" if cadence_error else "-"
-    unread = bool(cadence_error)
-    promote_val = unknown if promote is None else str(promote)
-    if unread and promote is None:
-        promote_cls = "danger"
-    else:
-        promote_cls = "accent" if (promote or 0) > 0 else ""
-    collect_val = unknown if days_since is None else f"{days_since}d"
-    if unread and days_since is None:
-        collect_cls = "danger"
-    else:
-        collect_cls = "danger" if (days_since is not None and days_since >= 7) else ""
-
-    titles = payoff.get("recent_titles") or []
-    if titles:
-        recent = '<div style="margin-top:12px;color:var(--ink55);font-size:12px;">Recent: ' \
-                 + esc(", ".join(titles)) + "</div>"
-    else:
-        recent = '<div style="margin-top:12px;color:var(--ink35);font-style:italic;font-size:12px;">' \
-                 'No captures in the last 7 days &mdash; a quiet week for /zk.</div>'
-
-    if promote and promote > 0:
-        nudge = f'<div style="margin-top:10px;color:var(--accent);font-size:12px;">' \
-                f'{promote} episode cluster(s) ripe to promote &mdash; run <code>/odin reflect</code>.</div>'
-    else:
-        nudge = ""
-
-    # Named on the page, not only on stderr. The CEO reads the rendered file,
-    # often hours after the run, and a cadence read that failed silently is a
-    # nudge that did not fire: the "Since Last Harvest" box turns red at 7 days
-    # and a dead helper never turned it any colour at all.
-    if cadence_error:
-        failure = ('<div style="margin-top:10px;color:var(--red);font-size:12px;">'
-                   'Odin cadence unread: ' + esc(cadence_error)
-                   + '. Clusters and last-harvest figures above are unknown, '
-                     'not zero.</div>')
-    else:
-        failure = ""
-
-    body = f"""
-<div class="metrics-strip">
-  <div class="metric-box">
-    <div class="metric-val {sig_cls}">{signals}</div>
-    <div class="metric-label">Signals Captured (7d)</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val {promote_cls}">{promote_val}</div>
-    <div class="metric-label">Clusters to Promote</div>
-  </div>
-  <div class="metric-box">
-    <div class="metric-val {collect_cls}">{collect_val}</div>
-    <div class="metric-label">Since Last Harvest</div>
-  </div>
-</div>
-{recent}
-{nudge}{failure}"""
-
-    return f"""
-<div class="section">
-  <div class="section-num">11</div>
-  <div class="section-title">Capture Payoff &mdash; /zk &amp; Odin</div>
-  {body}
-</div>
-"""
-
-
-def build_footer():
-    return f"""
-<div class="footer">
-  <div class="footer-marks"><span class="sq blue"></span><span class="sq orange"></span></div>
-  <div class="footer-left">Morning Dashboard &middot; Generated {esc(_now().strftime("%Y-%m-%d %H:%M"))}{(' &middot; ' + _CO_CREDIT) if _CO_CREDIT else ''}</div>
-  <div class="footer-right">Internal &mdash; CEO Eyes Only</div>
-</div>
-"""
+_TOGGLE_JS = ("document.addEventListener('click',function(e){var r=e.target.closest('tr.dl');"
+              "if(!r)return;var x=r.nextElementSibling;if(!x||!x.classList.contains('xp'))return;"
+              "x.hidden=!x.hidden;r.classList.toggle('sel',!x.hidden);});")
 
 
 # ============================================================
 # CLI / Main
 # ============================================================
-def generate_html(crm, pipeline, calendar, emails, strategy, metrics, freshness,
-                   hiring, content_cadence, assistant_tasks, capture_payoff=None):
-    white_logo_b64 = load_logo_base64(logo_white_path())
-    gt_light_b64 = load_font_b64(gt_light_font())
-    gt_medium_b64 = load_font_b64(gt_medium_font())
-    css = build_css(gt_light_b64, gt_medium_b64)
+def generate_html(crm, pipeline, calendar, emails, strategy, freshness, hiring, content_cadence,
+                  capture_payoff=None, decisions=None, promises=None, mail_actions=None,
+                  approvals=None, tracker=None):
+    missing = []
+    gt_light_b64 = brand_font_b64("font_gt_l_light", missing)
+    gt_medium_b64 = brand_font_b64("font_gt_l_medium", missing)
+    css = build_css(gt_light_b64, gt_medium_b64, missing)
+    decisions = decisions or {}
+    promises = promises or collect_promises(crm)
+    mail_actions = mail_actions or {}
+    approvals = approvals or {}
+    tracker = tracker or {}
 
-    cover = build_cover(white_logo_b64)
+    overdue, _undated = late_deals(pipeline)
+    stale = sum(1 for f in freshness if f["health"] == "red")
+    unreadable = sum(1 for f in freshness if f["health"] == "gray")
+    # "current" only when every record is green or yellow.
+    fresh_txt = ", ".join(p for p in (f"{stale} stale" if stale else "",
+                                      f"{unreadable} unreadable" if unreadable else "") if p) or "current"
+    past = _quarter_past(strategy.get("heading", ""))
+    quarter = re.search(r"\bQ[1-4]\b", strategy.get("heading", ""))
+    li_n = content_cadence.get("linkedin_count_week", 0)
+    li_known = content_cadence.get("linkedin_status") != "NO DATA"
+    tabs = [
+        _tab("#top", "Overview", _today().strftime("%d %b").lstrip("0"), on=True),
+        _tab("#pipeline", "Pipeline", f"{len(overdue)} late" if pipeline.get("source_read") else "?",
+             red=bool(overdue)),
+        _tab("#relationships", "Relationships", len(crm.get("red", [])) if not crm.get("failed") else "?",
+             red=bool(crm.get("red"))),
+        _tab("#promises", "Promises", len(promises["owe"]) if not promises.get("failed") else "?",
+             red=bool(promises["owe"])),
+        _tab("#company", "Hiring", f"{hiring.get('total', 0)} open" if hiring.get("available") else "?"),
+        _tab("#company", "Content", f"{li_n} of {LINKEDIN_TARGET}" if li_known else "?",
+             red=li_known and li_n < LINKEDIN_TARGET),
+        _tab("#action-inbox", "Tracker", len(tracker.get("issues", [])) if tracker.get("available") else "?"),
+        _tab("#company", "Heading check", quarter.group(0) if quarter else "-", red=bool(past)),
+        _tab("#action-records", "Data freshness", fresh_txt, red=bool(stale or unreadable)),
+    ]
+
     sections = [
-        # Topbar sits on dark ink background -> use white logo.
-        build_header(white_logo_b64),
-        build_urgent(crm),
-        build_bridge(calendar, emails),
-        build_pipeline(pipeline),
-        build_radar(crm),
-        build_heading(strategy, pipeline, metrics, hiring),
-        build_market(metrics),
-        build_freshness(freshness),
-        build_hiring(hiring),
-        build_content_cadence(content_cadence),
-        build_assistant_inbox(assistant_tasks),
-        build_capture_payoff(capture_payoff or {}),
-        build_footer(),
+        (f'<div class="assets">Brand assets missing: {esc(", ".join(missing))}. This page is drawn '
+         f'without them (a missing stylesheet means the engine&#39;s default styling); '
+         f'nothing was substituted for them.</div>'
+         if missing else ""),
+        build_topbar(tabs),
+        build_greeting(),
+        build_kpis(pipeline, promises),
+        build_charts(pipeline, crm, freshness),
+        build_deal_monitor(pipeline, crm, promises),
+        f'<div class="row r2">{build_today(calendar)}{build_unread(emails)}</div>',
+        build_action(pipeline, crm, promises, mail_actions, approvals, tracker, freshness,
+                     hiring, strategy, content_cadence, capture_payoff or {}, decisions),
+        build_promises(promises, crm, pipeline),
+        build_strip(hiring, strategy, content_cadence, freshness),
     ]
 
     # Inter fallback (Google Fonts) only loaded if GT Standard embed failed.
@@ -1981,15 +2454,15 @@ def generate_html(crm, pipeline, calendar, emails, strategy, metrics, freshness,
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Morning Dashboard &mdash; {esc(_today().strftime("%Y-%m-%d"))}</title>
+<title>Morning Dashboard &middot; {esc(_today().strftime("%Y-%m-%d"))}</title>
 {inter_link}
 <style>{css}</style>
 </head>
 <body>
-{cover}
-<div class="page">
+<div class="wrap">
 {"".join(sections)}
 </div>
+<script>{_TOGGLE_JS}</script>
 </body>
 </html>"""
 
@@ -2017,17 +2490,24 @@ def main():
     pipeline = collect_pipeline()
     print(f"  Pipeline: {pipeline['total_deals']} deals, {pipeline['total_investors']} investors, {pipeline['total_partnerships']} partnerships")
 
+    decisions = collect_decisions()
+    print(f"  Deals/decisions/commitments: {len(pipeline['deals'])} deal rows, "
+          f"{len(decisions['decisions'])} decisions in {DECISION_WINDOW_DAYS}d "
+          f"({decisions['threads_read']} threads read, {decisions['skipped']} skipped), "
+          f"{len(crm['commitments_due'])} commitments due")
+
     calendar = collect_calendar()
-    print(f"  Calendar: {len(calendar['meetings'])} meetings today")
+    blocks = sum(1 for m in calendar["meetings"] if m.get("_block"))
+    # "meetings today" counts meetings only; the operator's own blocks are named apart.
+    print(f"  Calendar: {len(calendar['meetings']) - blocks} meetings today, {blocks} blocks")
 
     emails = collect_emails()
-    print(f"  Email: {emails['count']} recent emails")
+    people, mailings = unread_mail(emails)
+    print(f"  Email: {emails['count']} recent emails, {len(people)} unread from people, "
+          f"{len(mailings)} unread mailings")
 
     strategy = collect_strategy()
     print(f"  Strategy: heading = {strategy['heading']}")
-
-    metrics = collect_metrics()
-    print(f"  Metrics: {metrics['headcount']} headcount, {metrics['modules_live']} modules live")
 
     freshness = collect_freshness()
     print(f"  Freshness: {freshness_summary(freshness)}")
@@ -2036,10 +2516,23 @@ def main():
     print(f"  Hiring: {hiring['total']} open roles ({len(hiring['p1'])} P1, {len(hiring['p2'])} P2, {len(hiring['p3'])} P3), {len(hiring['urgent'])} urgent")
 
     content_cadence = collect_content_cadence()
-    print(f"  Content: newsletter {content_cadence['newsletter_status']}, LinkedIn {content_cadence['linkedin_status']} ({content_cadence['linkedin_count_week']} this week)")
+    print(f"  Content: newsletter {content_cadence['newsletter_status']}, LinkedIn {content_cadence['linkedin_status']} ({content_cadence['linkedin_count_week']} published this week)")
 
-    assistant_tasks = collect_assistant_inbox()
-    print(f"  assistant inbox: {assistant_tasks['active_total']} active tasks ({assistant_tasks['p1']} P1, {assistant_tasks['p2']} P2, {assistant_tasks['p3']} P3), {assistant_tasks['aging']} aging")
+    promises = collect_promises(crm)
+    print(f"  Promises: {len(promises['owe'])} you owe, {len(promises['owed'])} owed to you, "
+          f"{promises['unclear']} that do not say")
+
+    mail_actions = collect_mail_actions()
+    print("  Mail review: " + (f"{len(mail_actions['proposed'])} undecided from {mail_actions['date']}"
+                               if mail_actions["available"] else NOT_AVAILABLE))
+
+    approvals = collect_approvals()
+    print("  Approval queue: " + (f"{len(approvals['cards'])} pending" if approvals["available"]
+                                  else NOT_AVAILABLE))
+
+    tracker = collect_tracker()
+    print("  " + (f"Tracker: {len(tracker['issues'])} at backlog" if tracker["available"]
+                  else tracker.get("note") or f"Tracker: {NOT_AVAILABLE}"))
 
     capture_payoff = collect_capture_payoff()
     if capture_payoff.get("available"):
@@ -2052,8 +2545,9 @@ def main():
         print(line)
 
     print("\nGenerating HTML...")
-    html_content = generate_html(crm, pipeline, calendar, emails, strategy, metrics, freshness,
-                                 hiring, content_cadence, assistant_tasks, capture_payoff)
+    html_content = generate_html(crm, pipeline, calendar, emails, strategy, freshness, hiring,
+                                 content_cadence, capture_payoff, decisions, promises,
+                                 mail_actions, approvals, tracker)
     html_path.write_text(html_content, encoding="utf-8")
     size = html_path.stat().st_size
     print(f"  Dashboard: {html_path}")

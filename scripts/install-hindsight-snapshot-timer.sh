@@ -63,6 +63,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now hindsight-snapshot.timer 2>/dev/null || true
+    systemctl --user stop hindsight-snapshot.service 2>/dev/null || true
     rm -f "$DEST_DIR/hindsight-snapshot.service" "$DEST_DIR/hindsight-snapshot.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] hindsight-snapshot.timer uninstalled."

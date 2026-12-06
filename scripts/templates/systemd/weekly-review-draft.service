@@ -1,0 +1,20 @@
+[Unit]
+Description=HEADING OS weekly review draft: assemble the week from records and the local model (HOS-443)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+Restart=no
+WorkingDirectory={{WORKSPACE}}
+# Reads the commitments register, the pipeline record, the active business
+# threads and the calendar cache (read only: nothing is sent, posted or deleted)
+# and sends ONE prompt to the LOCAL model through the inference queue, which
+# refuses any provider but Lemonade. Writes one new folder under the registry
+# name `drafts`. Exits 1 only when the draft cannot be written or the queue
+# refuses; Restart=no, so a failure never writes a second folder.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/weekly-review-draft.py run
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

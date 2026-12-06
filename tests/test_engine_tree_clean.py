@@ -340,6 +340,40 @@ def test_a_script_carrying_a_document_is_refused(tmp_path):
     assert kinds(["scripts/tool.py", "scripts/plain.py"]) == []
 
 
+def test_a_history_entry_the_push_wall_could_not_trust_is_refused(tmp_path):
+    """HOS-494: the allowlist's `history` list lets the push wall send the old
+    versions of a path HEAD no longer carries. MEASURED 2026-12-06: an empty
+    template renamed before its first push refused 26 unpushed commits, and a
+    per-file entry for the old path refused as stale-allow. Each entry the wall
+    could not trust refuses here; a valid one adds nothing to `covered`."""
+    import importlib.util
+
+    root = get_workspace_root()
+    spec = importlib.util.spec_from_file_location("engine_only", root / "scripts" / "check-engine-only.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    classes = [{"class": "code", "reason": "code", "patterns": ["scripts/**/*.py"]}]
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "kept.py").write_text("print('x')\n")
+    seen = frozenset({"scripts/gone.py", "scripts/kept.py", "records/zzqx.md",
+                      "config/zzqx.pdf", "scripts/no_reason.py"})
+
+    def kinds(entry):
+        v = mod.judge(tmp_path, ["scripts/kept.py"], classes, [], set(), {},
+                      history=[entry], history_seen=seen)
+        assert "scripts/gone.py" not in v["covered"]
+        return sorted((k, p) for k, p, _ in v["findings"])
+
+    assert kinds({"path": "scripts/no_reason.py"}) == [("stale-allow", "scripts/no_reason.py")]
+    assert kinds({"path": "scripts/kept.py", "reason": "r"}) == [("history", "scripts/kept.py")]
+    assert kinds({"path": "records/zzqx.md", "reason": "r"}) == [("history", "records/zzqx.md")]
+    assert kinds({"path": "config/zzqx.pdf", "reason": "r"}) == [("history", "config/zzqx.pdf")]
+    assert kinds({"path": "scripts/never_seen.py", "reason": "r"}) == [
+        ("stale-allow", "scripts/never_seen.py")]
+    # Passed: untracked, carried by the history, with a reason.
+    assert kinds({"path": "scripts/gone.py", "reason": "renamed before its first push"}) == []
+
+
 def test_a_skill_stating_a_business_figure_is_refused(tmp_path):
     """HOS-164: the class `engine-code` covers the skill tree whole, so a
     company's prices, hiring record and patent count in a SKILL.md passed as

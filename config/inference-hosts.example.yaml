@@ -100,3 +100,7 @@ generate_model:
 #
 # That pragma is on a line holding a variable NAME and no value, for the same
 # reason as the one on `embed_api_key_env` above.
+
+# Model names as Lemonade's health answer reports them, exempt from the
+# inference queue's five-minute idle unload (HOS-459).
+keep_loaded: []

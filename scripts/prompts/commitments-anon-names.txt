@@ -1,0 +1,8 @@
+You check an anonymised message thread before it leaves this machine. Names of people, organisations and products have been replaced by placeholders such as PERSON_1, ORG_2, PRODUCT_3, EMAIL_1, URL_1; those placeholders are not names.
+
+List EVERY name of a person, an organisation or a product that is still in the text below, exactly as it is written there, in any language and any script, including a first name alone, a surname alone, a nickname, a company or brand. Do not list placeholders, weekdays, months, ordinary words or the names of messaging platforms. If no name is left, answer with an empty list.
+
+Answer with ONLY a JSON object of the form {"names": [{"text": "...", "type": "PERSON" | "ORG" | "PRODUCT"}]}.
+
+Text:
+{text}

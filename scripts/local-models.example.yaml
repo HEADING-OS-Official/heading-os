@@ -1,0 +1,83 @@
+# Local models of this workspace: one numbered slot per model (HOS-485, HOS-486).
+#
+# What this file is
+#   This is the one place that names every local model the workspace uses.
+#   The program that reads it is scripts/utils/local_models.py in the engine.
+#   Each job asks that program for its slot number and gets the model name back.
+#   To try another model you edit this file; no code changes.
+#
+# When an edit takes effect
+#   Every job reads this file at the start of every run.
+#   An edit takes effect on the next run of each job, with nothing restarted.
+#
+# How to change a model
+#   Edit the `id` of one slot and save the file.
+#   Write the name exactly as the local model server lists it.
+#   Keep the quotes off a name; quotes are needed only for an empty value, written "".
+#   Leave `role` and `note` as they are, or update them to match.
+#
+# What happens when something is missing
+#   The engine has no built-in default model (HOS-491).
+#   A job that needs an empty or missing slot, or a missing or broken file, stops with exit 2 and one line naming the slot.
+#   A library reader returns empty instead and reports it.
+#   On a fresh install the installer creates this file and asks for slots 1, 2 and 4.
+#
+# The fields of a slot
+#   id: the model name. Required for the slot to be used.
+#   role: a short label that `show` prints. No job reads it.
+#   thinking: optional. It sets thinking on (true) or off (false) for every chat request built for that slot.
+#     When it is absent, each job sends what it always sent.
+#     Only true or false is accepted. The reader refuses anything else with one log line and ignores it.
+#     Words such as off, on, yes and no read differently between YAML versions, so they are not used here.
+#   note: optional. History and trial dates. No job reads it.
+#
+# How to check the file
+#   .venv/bin/python scripts/utils/local_models.py show
+#   It prints all 13 slots with their id and role, and marks a slot whose thinking is set.
+#
+# This is the empty template, shipped by the engine with field names and explanations only.
+# The real file lives in the private data repository under the registry name `local-models`.
+# Print where it goes with:
+#   .venv/bin/python scripts/data-path.py path local-models
+# Copy this template there, then fill the `id` of each slot you use.
+
+slots:
+  1:
+    id: ""
+    role: ""
+  2:
+    id: ""
+    role: ""
+  3:
+    id: ""
+    role: ""
+  4:
+    id: ""
+    role: ""
+  5:
+    id: ""
+    role: ""
+  6:
+    id: ""
+    role: ""
+  7:
+    id: ""
+    role: ""
+  8:
+    id: ""
+    role: ""
+  9:
+    id: ""
+    role: ""
+  10:
+    id: ""
+    role: ""
+  11:
+    id: ""
+    role: ""
+  12:
+    id: ""
+    role: ""
+  13:
+    id: ""
+    role: ""

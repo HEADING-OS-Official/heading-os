@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import fnmatch
 import hashlib
+import html
 import io
 import json
 import logging
@@ -1015,9 +1016,14 @@ class MeetingInviteSource:
         self.logger.info(f"Accepted invite: {item.subject}")
 
     def decline_invite(self, item, message: str):
-        """Decline a meeting request with message."""
-        from exchangelib import Body
-        item.decline(body=Body(message))
+        """Decline a meeting request with message.
+
+        A `TribeDeclineHtml` goes as an HTML body, so the RUNE box renders;
+        every other message goes as plain text, as before.
+        """
+        from exchangelib import Body, HTMLBody
+        body = HTMLBody(message) if isinstance(message, TribeDeclineHtml) else Body(message)
+        item.decline(body=body)
         self.logger.info(f"Declined invite: {item.subject}")
 
 
@@ -1151,10 +1157,18 @@ def subject_has_rune(subject: str, rune_token: str = _DEFAULT_RUNE_TOKEN) -> boo
     return token in _normalize_subject(subject).lower()
 
 
+class TribeDeclineHtml(str):
+    """A decline body that is HTML; `decline_invite` sends it as an HTML body."""
+
+
 def build_tribe_decline_message(subject: str, alternative,
                                 rune_token: str = _DEFAULT_RUNE_TOKEN,  # noqa: S107 — rune_token is a subject tag, not a credential
                                 template: str = None) -> str:
-    """Warm, team-specific decline body with a ready-to-copy override example."""
+    """Team decline body: the RUNE box with a ready-to-copy subject, then the offer.
+
+    A configured template is plain text and returned as `str`; the built-in
+    body is HTML and returned as `TribeDeclineHtml`.
+    """
     subject = subject or "your meeting"
     # The same guard `subject_has_rune` has carried all along. Without it the
     # detector and the message disagree about what tag to look for, and the
@@ -1174,19 +1188,33 @@ def build_tribe_decline_message(subject: str, alternative,
             logging.getLogger("sentinel").warning(
                 "tribe decline template is malformed (%s: %s); using the built-in body",
                 type(exc).__name__, exc)
-    parts = [
-        "Thanks for the invite. This is an internal team request, so it matters to me.",
-        "It clashes with time I keep protected, so I can't take this exact slot.",
-    ]
-    if alternative:
-        parts.append(f"Could we do {alternative} instead?")
-    parts.append(
-        f"If it's genuinely time-critical and needs me regardless, resend the same "
-        f"invite with the tag {rune_token} added to the front of the subject, square "
-        f"brackets included, and it comes straight to me to decide personally."
+    # The built-in body is the operator's chosen layout (2026-11-26): the RUNE
+    # box first, because the old one-paragraph body put the RUNE instruction in
+    # its fourth sentence and recipients stopped before it. Every value from the
+    # invite is escaped: the subject is typed by whoever sent the invite.
+    esc = html.escape
+    # Signed with the operator's first name from the data overlay, never a
+    # literal: this engine is public and runs for whoever configures it.
+    first_name = (get_operator().get("name") or "").split()[:1]
+    signature = (f'<div style="margin-top:14px">{esc(first_name[0])}</div>'
+                 if first_name else "")
+    offer = (f"I can't make this slot. Could we do <b>{esc(str(alternative))}</b> instead?"
+             if alternative else "I can't make this slot.")
+    return TribeDeclineHtml(
+        '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;color:#1b1f24">'
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" '
+        'style="border-collapse:collapse;margin:0 0 14px 0"><tr>'
+        '<td style="border:2px solid #b42318;background:#fff5f4;padding:12px 14px">'
+        '<div style="font-size:12px;font-weight:bold;letter-spacing:1px;color:#b42318">'
+        f"URGENT AND NEEDS ME? USE {esc(rune_token.strip('[]').upper())}</div>"
+        '<div style="margin-top:6px">If this meeting is time-critical and cannot go '
+        'ahead without me, resend the invite with this subject:</div>'
+        '<div style="margin-top:6px;font-family:Consolas,monospace;font-size:16px;'
+        'background:#ffffff;border:1px dashed #b42318;padding:6px 10px">'
+        f"{esc(rune_token)} {esc(subject)}</div>"
+        "</td></tr></table>"
+        f"<div>{offer}</div>{signature}</div>"
     )
-    parts.append(f"Your subject would look exactly like this: {rune_token} {subject}")
-    return " ".join(parts)
 
 
 def select_decline_message(is_tribe: bool, subject: str, alternative,

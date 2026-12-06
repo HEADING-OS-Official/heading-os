@@ -1,0 +1,21 @@
+[Unit]
+Description=HEADING OS meeting loop: tomorrow's briefs for meetings with an external attendee, on the local model (HOS-441)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+# No restart: a restart would repeat model calls. The next day's run writes no
+# second brief for an event whose brief folder already exists.
+Restart=no
+WorkingDirectory={{WORKSPACE}}
+# Reads the calendar cache, the CRM cards, the active business threads and the
+# mail cache (read only), and asks the LOCAL model through the inference queue,
+# which refuses any provider but Lemonade. Writes one brief folder per meeting
+# under the registry name `deliverables`. Sends nothing. Exits 1 when the queue
+# refuses.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/meeting-loop.py brief
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

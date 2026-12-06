@@ -24,17 +24,27 @@ what the install adds.
 
 `--check` names every registration the live file lacks and exits 1 when the
 live file is absent or short (`.claude/settings.local.json` is gitignored and is
-where the session hooks are registered). It says a hook is REGISTERED, not that
-it RAN.
+where the session hooks are registered), and also when the live file still
+registers a hook named in `RETIRED_HOOKS`. It says a hook is REGISTERED, not
+that it RAN.
+
+A template that itself registers a hook named in `RETIRED_HOOKS` contradicts
+this script, so every mode (install, `--check`, `--force`, `--dry-run`, first
+install) refuses it with exit 3 and writes nothing.
 
 Timeouts are raised to the template's, never lowered (2026-10-06: a raised
 template timeout never reached the live file and `--check` said armed). A live
 timeout at or above the template's is kept; `--check` names every one below it.
 
-Apart from that raise, the merge only APPENDS. It never removes a live group, so
-when a template rewrites a matcher (`Read` to `Read|Grep|Glob`) the new group
-lands beside the old one and those tools fire the hook twice; removing the stale
-group is a decision about deleting local content and is not taken here.
+Apart from that raise, the merge only APPENDS, with one exception: it removes
+every live registration of a hook named in `RETIRED_HOOKS`, and nothing else
+(HOS-474: a hook retired from the templates otherwise kept running on every
+clone that had registered it). A group that removal leaves empty goes, and an
+event it leaves with no group goes; a group or event that was already empty
+stays. Any other live group stays, so when a template rewrites a matcher
+(`Read` to `Read|Grep|Glob`) the new group lands beside the old one and those
+tools fire the hook twice; removing the stale group is a decision about
+deleting local content and is not taken here.
 
 The backup taken before a write goes to this checkout's scratch directory in
 the data repository (registry name `checkout-scratch`); beside the live file
@@ -65,6 +75,15 @@ _PY_TOKEN = re.compile(r"[\w.-]+\.py")
 #: A double-quoted span, which is where the bootstrap program sits. What is left
 #: outside it are the hook's own arguments.
 _QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
+
+#: Hook scripts the templates retired, script name -> one-line reason. The
+#: merge removes a live registration of one, `--check` fails on one, and a
+#: template registering one is refused. Kept here and never as a key in a
+#: settings template, which the harness would read as configuration.
+RETIRED_HOOKS = {
+    "memory-reconcile.py":
+        "retired 2026-12-03 (HOS-472): sessions load the shared store through autoMemoryDirectory",
+}
 
 
 def _matcher_of(group: object) -> str:
@@ -135,6 +154,72 @@ def hook_registrations(settings: dict) -> set[tuple[str, str, str]]:
             for entry in entries:
                 out |= _entry_ids(event, matcher, entry)
     return out
+
+
+def _bare(identity: str) -> str:
+    """The script name of a registration identity, its `--flags` dropped."""
+    return identity.split(" ", 1)[0]
+
+
+def retired_registrations(settings: dict) -> list[tuple[str, str, str, str]]:
+    """(event, matcher, script, reason) for every registration of a retired hook.
+
+    Pure. Matched by the bare script name, so a retired hook registered with
+    flags is found too.
+    """
+    out = set()
+    for event, matcher, name in hook_registrations(settings):
+        script = _bare(name)
+        if script in RETIRED_HOOKS:
+            out.add((event, matcher, script, RETIRED_HOOKS[script]))
+    return sorted(out)
+
+
+def remove_retired(hooks: object) -> tuple[object, list[tuple[str, str, str, str]]]:
+    """Remove every hook entry naming a script in `RETIRED_HOOKS`.
+
+    Returns (hooks, removed), removed as (event, matcher, script, reason),
+    sorted. Pure: the input is deep-copied and never mutated. A group this
+    removal leaves with no entries is dropped, and an event it leaves with no
+    groups is dropped; a group or event that was already empty stays, because
+    deleting local content the retirement did not create is not this
+    function's decision.
+    """
+    if not isinstance(hooks, dict):
+        return hooks, []
+    out: dict = {}
+    removed = set()
+    for event, groups in hooks.items():
+        groups = copy.deepcopy(groups)
+        if not isinstance(groups, list):
+            out[event] = groups
+            continue
+        kept_groups = []
+        dropped_group = False
+        for group in groups:
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            if not isinstance(entries, list):
+                kept_groups.append(group)
+                continue
+            matcher = _matcher_of(group)
+            kept = []
+            for entry in entries:
+                hits = sorted({_bare(name) for _, _, name in _entry_ids(event, matcher, entry)}
+                              & set(RETIRED_HOOKS))
+                if hits:
+                    for script in hits:
+                        removed.add((str(event), matcher, script, RETIRED_HOOKS[script]))
+                else:
+                    kept.append(entry)
+            if entries and not kept:
+                dropped_group = True
+                continue
+            group["hooks"] = kept
+            kept_groups.append(group)
+        if groups and dropped_group and not kept_groups:
+            continue
+        out[event] = kept_groups
+    return out, sorted(removed)
 
 
 def _timeout_of(entry: object) -> float | None:
@@ -268,8 +353,11 @@ def merge_hooks(t_hooks: dict, l_hooks: dict) -> dict:
     return out
 
 
-def merge_settings(template: dict, live: dict) -> dict:
+def merge_settings(template: dict, live: dict) -> tuple[dict, list[tuple[str, str, str, str]]]:
     """Template proposes, live disposes. Pure: no I/O, no clock, no globals.
+
+    Returns (merged, removed): `removed` lists the live registrations of hooks
+    in `RETIRED_HOOKS` that the merge took out, as `remove_retired` reports them.
 
     Deliberately shallow apart from `permissions` and `hooks`. A deep merge of
     arbitrary nested JSON invents a policy for structures nobody has thought
@@ -307,12 +395,16 @@ def merge_settings(template: dict, live: dict) -> dict:
     # whether or not its event already has a sibling. What identity a
     # registration has, and the two measurements behind it: the module
     # docstring and `merge_hooks`.
+    # A registration of a hook in `RETIRED_HOOKS` is removed first, so the
+    # retirement reaches a clone that registered it before the template dropped it.
     t_hooks = template.get("hooks") or {}
-    l_hooks = merged.get("hooks") or {}
+    l_hooks, removed = remove_retired(merged.get("hooks") or {})
     if t_hooks or l_hooks:
         merged["hooks"] = merge_hooks(t_hooks, l_hooks)
+    elif removed:
+        merged["hooks"] = l_hooks
 
-    return merged
+    return merged, removed
 
 
 def _load(path: Path, what: str) -> dict:
@@ -362,13 +454,17 @@ def _describe(before: dict, after: dict) -> list[str]:
 def stale_registrations(live: dict, hooks_dir: Path) -> list[tuple[str, str, str]]:
     """Live registrations whose `*.py` hook is not in `hooks_dir` (engine audit F-8.2).
 
-    The merge never removes a live group, so a hook deleted from the engine
-    stays registered until someone edits the live file by hand, and the harness
-    runs a missing script on every matching event.
+    The merge removes only registrations of hooks in `RETIRED_HOOKS`, so any
+    other hook deleted from the engine stays registered until someone edits the
+    live file by hand, and the harness runs a missing script on every matching
+    event. A retired hook is reported under RETIRED instead, never here, even
+    when its file is gone.
     """
     out = set()
     for event, matcher, name in hook_registrations(live):
-        script = name.split(" ", 1)[0]
+        script = _bare(name)
+        if script in RETIRED_HOOKS:
+            continue
         if script.endswith(".py") and not (hooks_dir / script).is_file():
             out.add((event, matcher, name))
     return sorted(out)
@@ -393,7 +489,7 @@ def env_differences(template: dict, live: dict) -> list[tuple[str, object, objec
 
 
 def _check(template_path: Path, target_path: Path) -> int:
-    """Name every hook registration the live file lacks. 0 armed, 1 short."""
+    """Name every hook registration the live file lacks. 0 armed, 1 short or retired."""
     template = _load(template_path, "template")
     expected = hook_registrations(template)
 
@@ -430,8 +526,17 @@ def _check(template_path: Path, target_path: Path) -> int:
         for event, matcher, script in stale:
             where = f"  (matcher: {matcher})" if matcher else ""
             print(f"  {event:18s} {script}{where}")
-        if not missing and not short:
-            return 1
+
+    retired = retired_registrations(live)
+    if retired:
+        print(f"RETIRED: {target_path.name} still registers a hook the templates retired:")
+        for event, matcher, script, reason in retired:
+            where = f" (matcher: {matcher})" if matcher else ""
+            print(f"  {script} in {event}{where}: {reason}")
+        print(f"  Fix: bash scripts/setup-platform.sh")
+
+    if (stale or retired) and not missing and not short:
+        return 1
 
     if short:
         print(f"NOT ARMED: {target_path.name} gives {len(short)} hook registration(s) "
@@ -481,7 +586,7 @@ def _self_test() -> int:
     ]
     for name, live, template, want, short_before in cases:
         before = json.dumps(live, sort_keys=True)
-        merged = merge_settings(template, live)
+        merged, _ = merge_settings(template, live)
         problems = []
         if timeout_in(merged) != want:
             problems.append(f"merged timeout {timeout_in(merged)}, want {want}")
@@ -526,12 +631,22 @@ def main() -> int:
         print(f"template not found: {args.template}", file=sys.stderr)
         return 1
 
+    # Every mode parses the template first, the first-install copy included: a
+    # template that registers a retired hook contradicts RETIRED_HOOKS, and
+    # installing it would arm what this script exists to remove.
+    template = _load(args.template, "template")
+    contradicting = sorted({script for _, _, script, _ in retired_registrations(template)})
+    if contradicting:
+        print(f"refused: {args.template} registers {', '.join(contradicting)}, "
+              f"which RETIRED_HOOKS retires", file=sys.stderr)
+        return 3
+
     if args.check:
         return _check(args.template, args.target)
 
     if not args.target.exists():
-        # First install. No merge to do and nothing to lose, so this path needs
-        # no JSON parsing at all and works on a clone that has no venv yet.
+        # First install. No merge to do and nothing to lose; standard library
+        # only, so it works on a clone that has no venv yet.
         if args.dry_run:
             print(f"would create {args.target} from {args.template.name}")
             return 0
@@ -540,10 +655,10 @@ def main() -> int:
         print(f"created {args.target.name} from {args.template.name}")
         return 0
 
-    template = _load(args.template, "template")
     live = _load(args.target, "live settings file")
 
-    result = template if args.force else merge_settings(template, live)
+    # `--force` takes the template whole, which carries no retired hook (refused above).
+    result, removed = (template, []) if args.force else merge_settings(template, live)
     changes = _describe(live, result)
 
     if args.force:
@@ -556,9 +671,16 @@ def main() -> int:
               f"{args.template.name}; nothing to do")
         return 0
 
+    def removal_lines(verb: str) -> list[str]:
+        lines = []
+        for event, matcher, script, reason in removed:
+            where = f" (matcher: {matcher})" if matcher else ""
+            lines.append(f"{verb} retired {script} from {event}{where}: {reason}")
+        return lines
+
     if args.dry_run:
         print(f"would update {args.target.name}:")
-        for line in changes or ["values differ"]:
+        for line in changes + removal_lines("would remove") or ["values differ"]:
             print(f"  {line}")
         return 0
 
@@ -579,7 +701,7 @@ def main() -> int:
     tmp.replace(args.target)
 
     print(f"updated {args.target.name} (backup: {backup})")
-    for line in changes or ["values differ"]:
+    for line in changes + removal_lines("removed") or ["values differ"]:
         print(f"  {line}")
     return 0
 

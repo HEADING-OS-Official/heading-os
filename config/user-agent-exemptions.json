@@ -140,6 +140,11 @@
       "path": "official/overlay/README.md",
       "function": "HEADING-OS-Official/heading-os/main/install.sh",
       "reason": "The official README: bootstrap: the one-line download of the installer, before the engine exists, so config/user-agent.txt does not exist yet."
+    },
+    {
+      "path": "scripts/meeting-offload-worker.py",
+      "function": "_post",
+      "reason": "Loopback: Lemonade on the AI server's own 127.0.0.1, called by the offload worker there; it cannot import the engine's User-Agent helper because the engine is not installed on that server; not the outside world."
     }
   ]
 }

@@ -22,7 +22,7 @@ RECALL_LOG_NAME = "recall.jsonl"
 
 
 def log_recall(*, query_snippet, collection, layer, top_score, gap, n_hits,
-               threshold, latency_ms, hit_paths=None):
+               threshold, latency_ms, hit_paths=None, channel=None):
     """Append one recall record. Local-only; redacts query text under SENSITIVE_MODE;
     keeps numeric metrics. Never raises."""
     try:
@@ -38,6 +38,7 @@ def log_recall(*, query_snippet, collection, layer, top_score, gap, n_hits,
             "threshold": threshold,
             "latency_ms": latency_ms,
             "hit_paths": list(hit_paths or []),
+            "channel": channel,
         }
         path = data_write_dir("runtime:memory-index/logs") / RECALL_LOG_NAME
         with path.open("a", encoding="utf-8") as fh:

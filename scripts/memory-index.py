@@ -111,6 +111,7 @@ from scripts.utils.workspace import (
 # ============================================================
 
 CONFIG_REL = "config/memory-index.yaml"
+EMBED_MODEL_SLOT = 2          # models file slot (HOS-485); no fallback model (HOS-491)
 STORE_NAME = "index.db"
 # The content store, RELATIVE TO THE DATA ROOT, is `content_store_rel(root)`:
 # what `content_store_path(root)` resolves to, as the relative string the lock
@@ -306,7 +307,11 @@ def load_config(root: Path, *, allow_fallback: bool = False) -> dict:
     except (UnicodeDecodeError, yaml.YAMLError) as e:
         sys.stderr.write(f"Cannot parse {path}: {e}\n")
         sys.exit(1)
-    cfg.setdefault("model", "bge-m3")
+    # The embed model: slot 2 of the models file (`local-models`, HOS-485),
+    # then `model:` in this config, else "" (HOS-491). `build`, `refresh` and
+    # `query` stop on "" before their first embed call.
+    from scripts.utils import local_models
+    cfg["model"] = (local_models.model(EMBED_MODEL_SLOT) or cfg.get("model") or "")
     # WHICH ROOT THIS CONFIG CAME FROM, carried with it so that nothing
     # downstream has to choose one again.
     #
@@ -912,7 +917,20 @@ def _layer_store_map(cfg):
     return m
 
 
+def _embed_model_empty() -> bool:
+    """True, after printing the one stderr line, when slot 2 and the config name no
+    embed model (HOS-491). Reads two files and probes no host, so it runs first."""
+    from scripts.utils.embeddings import index_embed_model
+    if index_embed_model(root=get_workspace_root()):
+        return False
+    sys.stderr.write(f"memory-index: slot {EMBED_MODEL_SLOT} of the models file "
+                     f"`local-models` is empty; fill it\n")
+    return True
+
+
 def cmd_build(args) -> int:
+    if _embed_model_empty():
+        return 2
     # memory-index.yaml is engine config. The flag travels into resolution: with
     # it, an unreachable pin degrades to the local daemon (loudly); without it,
     # resolution leaves `host` None and the refusal below fires.
@@ -962,6 +980,8 @@ def cmd_refresh(args) -> int:
     runs whatever the pass returns, and the job's own exit code carries the
     failure of either half.
     """
+    if _embed_model_empty():
+        return 2
     script = Path(__file__).resolve().parent / "datastore-extract.py"
     try:
         extract_rc = subprocess.run(
@@ -1929,18 +1949,26 @@ def _build_store(cfg, root, store_rel, layers, force, *, tree=None) -> int:
 # Query
 # ============================================================
 
-def _load_index(conn):
-    """Return (ids, metas_by_id, normalized matrix) for the whole index.
+def _load_index(conn, layers=None):
+    """Return (ids, metas_by_id, normalized matrix) for the requested layers, or the whole index when `layers` is None.
 
     ids align row-for-row with the matrix; metas_by_id maps id -> meta dict.
-    Layer filtering is applied later in Python so the dense and sparse channels
-    share one consistent universe of ids.
+    The universe of ids is the rows of the searched layers: the loader selects
+    them in SQL, so a query never decodes the rows of a layer it cannot return.
+    The dense and sparse channels still agree, because the sparse channel keeps
+    only ids present in metas_by_id, and the caller's in-layer check stays as a
+    guard over both.
     """
-    rows = conn.execute(
-        "SELECT id, path, title, layer, ntype, dim, mtime, "
-        "created, updated, confidence, status, classification, chunk, "
-        "access_count, last_accessed, written_by, embedding FROM notes"
-    ).fetchall()
+    sql = ("SELECT id, path, title, layer, ntype, dim, mtime, "
+           "created, updated, confidence, status, classification, chunk, "
+           "access_count, last_accessed, written_by, embedding FROM notes")
+    params: tuple = ()
+    if layers is not None:
+        params = tuple(sorted(layers))
+        if not params:
+            return [], {}, None
+        sql += " WHERE layer IN (" + ", ".join("?" for _ in params) + ")"
+    rows = conn.execute(sql, params).fetchall()
     if not rows:
         return [], {}, None
     ids, metas, vecs = [], {}, []
@@ -1992,7 +2020,40 @@ def _sparse_ids(conn, match_expr, limit):
     return [r[0] for r in rows]
 
 
-def _path_match_ids(text, ids, cos_by_id, in_layer_fn, df_cap=PATH_TOKEN_DF_CAP):
+def _keyword_query(conn, query, layer_filter, limit):
+    """Keyword-only hits for ONE store, for when no embedder answers (HOS-472).
+
+    Chunk ids come from `_sparse_ids` in FTS (bm25) order; each chunk's
+    metadata is read from the same `notes` table `_query_store` reads, filtered
+    by `layer_filter(layer)` exactly as the normal path's `in_layer`, and
+    collapsed to one hit per file, keeping the first chunk in FTS order. At most
+    `limit` hits. No score: a bm25 rank is a lead, never a confidence.
+    """
+    # Every match, unlimited (SQLite `LIMIT -1`): the layer filter and the
+    # per-file collapse run BEFORE the limit, so a matching file in the
+    # requested layer is found however many other-layer chunks rank above it
+    # (review finding, 2026-12-04). The walk below stops at `limit` files.
+    ids = _sparse_ids(conn, _fts_match_expr(query), -1)
+    if not ids:
+        return []
+    hits, seen = [], set()
+    for id_ in ids:
+        row = conn.execute(
+            "SELECT path, title, layer FROM notes WHERE id = ?", (id_,)).fetchone()
+        if row is None:
+            continue
+        path, title, lyr = row
+        if not layer_filter(lyr) or path in seen:
+            continue
+        seen.add(path)
+        hits.append({"path": path, "title": title, "layer": lyr})
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _path_match_ids(text, ids, cos_by_id, in_layer_fn, df_cap=PATH_TOKEN_DF_CAP,
+                    df_ids=None):
     """Ids whose humanized PATH contains a RARE query token, best-cosine first.
 
     A folder/project/client name (e.g. 'Meridian') is a high-precision identifier:
@@ -2001,6 +2062,12 @@ def _path_match_ids(text, ids, cos_by_id, in_layer_fn, df_cap=PATH_TOKEN_DF_CAP)
     unrelated to the bare name. The rarity cap (document-frequency <= df_cap) keeps
     generic path words (outputs, datastore, a year) -- which match many files --
     OUT of this channel; those remain subject to the normal gated sparse channel.
+
+    Candidates come from `ids`; rarity is counted over `df_ids` when given (every
+    id in the store), else over `ids`. The caller passes the whole store's ids
+    when it loaded only some layers, so a token's rarity does not depend on which
+    layers a query searches: a word common across the store stays common inside
+    one small layer.
     """
     toks = {t for t in TOKEN_RE.findall(text.lower()) if len(t) >= 2}
     if not toks:
@@ -2017,7 +2084,21 @@ def _path_match_ids(text, ids, cos_by_id, in_layer_fn, df_cap=PATH_TOKEN_DF_CAP)
         ptoks = set(humanize_path(id_).lower().split())
         for t in toks & ptoks:
             by_tok.setdefault(t, []).append(id_)
-            docs_by_tok.setdefault(t, set()).add(doc)
+            if df_ids is None:
+                docs_by_tok.setdefault(t, set()).add(doc)
+    if df_ids is not None:
+        for id_ in df_ids:
+            # Every token `humanize_path` yields is a substring of the id, so an
+            # ASCII id (lowercased char by char) holding no query token as a
+            # substring cannot match one: skip it unhumanized. Non-ASCII ids take
+            # the full path, since their lowercasing can depend on context.
+            if id_.isascii():
+                low = id_.lower()
+                if not any(t in low for t in toks):
+                    continue
+            doc = id_.rsplit("#", 1)[0]
+            for t in toks & set(humanize_path(id_).lower().split()):
+                docs_by_tok.setdefault(t, set()).add(doc)
     admitted = set()
     for t, lst in by_tok.items():
         if len(docs_by_tok[t]) <= df_cap:   # rare token -> specific identifier
@@ -2138,10 +2219,16 @@ def _query_store(conn, qvec, full_text, *, threshold, layer, allowed, near_miss_
     here (per store) -- not over a concatenated matrix. ``best`` is the store's
     max cosine (None for an unbuilt/empty store). Dense uses the truncated query
     vector; sparse/path use ``full_text`` -- exactly as the pre-split path did."""
-    ids, metas, matrix = _load_index(conn)
+    scope = {layer} if layer else allowed
+    ids, metas, matrix = _load_index(conn, scope)
     if matrix is None:
+        # `has_rows` keeps "this store is empty" apart from "it holds rows, none
+        # in the searched layers": only the first is an empty index, the second
+        # is a plain gap. One existence probe, no rows decoded.
+        has_rows = conn.execute("SELECT 1 FROM notes LIMIT 1").fetchone() is not None
         return {"dense_ids": [], "sparse_ids": [], "path_ids": [], "near_ids": [],
-                "cos_by_id": {}, "metas": {}, "chunks_total": {}, "best": None}
+                "cos_by_id": {}, "metas": {}, "chunks_total": {}, "best": None,
+                "has_rows": has_rows}
     q = np.asarray(qvec, dtype=np.float32)
     qn = np.linalg.norm(q) or 1.0
     scores = matrix @ (q / qn)
@@ -2203,7 +2290,12 @@ def _query_store(conn, qvec, full_text, *, threshold, layer, allowed, near_miss_
     # Path-match channel: rare query tokens that match a file's PATH (folder /
     # project / client name). Admitted WITHOUT the convergence gate -- a path name
     # is a precise identifier, not generic-content noise.
-    path_ids = _path_match_ids(full_text, ids, cos_by_id, in_layer)
+    # Rarity is counted over the whole store, as when every row was loaded; only
+    # the ids are read for it, never the vectors of the layers not searched.
+    df_ids = None
+    if scope is not None:
+        df_ids = [r[0] for r in conn.execute("SELECT id FROM notes")]
+    path_ids = _path_match_ids(full_text, ids, cos_by_id, in_layer, df_ids=df_ids)
 
     return {
         "dense_ids": _collapse(dense_ids),
@@ -2218,6 +2310,7 @@ def _query_store(conn, qvec, full_text, *, threshold, layer, allowed, near_miss_
         # "Nothing above threshold 0.55 (best 0.62)" -- a number contradicting
         # the message, from a row that was never a candidate.
         "best": _best_in_scope(ids, cos_by_id, in_layer),
+        "has_rows": True,
     }
 
 
@@ -2416,16 +2509,19 @@ def resolve_threshold(cfg, cli_threshold, allowed):
 
 
 def cmd_query(args) -> int:
+    if _embed_model_empty():
+        return 2
     _t0 = time.perf_counter()
 
-    def _emit(gap, hits_list):
+    def _emit(gap, hits_list, channel="dense+bm25"):
         try:
             from scripts.utils.memory_ops_log import log_recall
             log_recall(
+                channel=channel,
                 query_snippet=getattr(args, "text", ""),
                 collection=getattr(args, "collection", "content"),
                 layer=getattr(args, "layer", None),
-                top_score=(hits_list[0]["score"] if hits_list else None),
+                top_score=(hits_list[0].get("score") if hits_list else None),
                 gap=bool(gap),
                 n_hits=len(hits_list),
                 threshold=getattr(args, "threshold", None),
@@ -2440,20 +2536,6 @@ def cmd_query(args) -> int:
             return
 
     cfg = load_config(get_workspace_root())  # memory-index.yaml is engine config
-
-    # Nothing below can run without an embedder, and a silent empty result is
-    # indistinguishable from "memory has nothing on this" — the exact confusion
-    # the 2026-08-23 directive exists to end. Refuse, in both renderings.
-    if cfg.get("host") is None:
-        reason = cfg.get("host_error") or "the pinned embedder is unreachable"
-        if getattr(args, "json", False):
-            print(json.dumps(embed_unavailable_payload(reason, cfg.get("host_remedy")),
-                             ensure_ascii=False))
-        else:
-            sys.stderr.write(
-                f"{RED}Cannot search memory: {reason}{RESET}\n"
-            )
-        return 3
 
     near_miss_margin = float(cfg.get("near_miss_margin", 0.12) or 0.0)
     top_k = args.top_k or cfg["top_k"]
@@ -2499,6 +2581,56 @@ def cmd_query(args) -> int:
         )
         return 1
 
+    def _keyword_fallback(reason):
+        """No embedder answered: say so, then answer from the bm25 channel.
+
+        HOS-472 (operator decision 2026-12-03): memory degrades instead of
+        refusing. `--json` keeps printing `embed_unavailable_payload` exactly as
+        before, so `.claude/hooks/recall-inject.py` still shows its "embedder is
+        down" warning and never shows a keyword hit as confident memory; the
+        keyword hits ride beside it under `keyword_hits`, with `channel`.
+        """
+        def layer_filter(lyr):
+            if layer:
+                return lyr == layer
+            return allowed is None or lyr in allowed
+
+        kw = []
+        for s_root, s_rel in stores:
+            if not (s_root / s_rel).is_file():
+                continue  # a read path never materializes a store (see below)
+            conn = open_store(s_root, s_rel)
+            try:
+                kw.extend(_keyword_query(conn, args.text, layer_filter, top_k))
+            finally:
+                conn.close()
+        kw = kw[:top_k]
+        for rank, h in enumerate(kw, 1):
+            h["rank"] = rank
+        if want_json:
+            payload = embed_unavailable_payload(reason, cfg.get("host_remedy"))
+            payload["channel"] = "bm25-only"
+            payload["keyword_hits"] = [
+                {"path": h["path"], "title": h["title"], "layer": h["layer"],
+                 "rank": h["rank"]} for h in kw]
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print(f"{YELLOW}Embedder unavailable ({reason}): keyword-only results "
+                  f"from the bm25 channel.{RESET}")
+            for h in kw:
+                print(f"  {GREEN}bm25 #{h['rank']}{RESET} {CYAN}{h['layer']:10}{RESET}"
+                      f"  {h['title']}")
+                print(f"          {GRAY}{h['path']}{RESET}")
+        _emit(gap=not kw, hits_list=kw, channel="bm25-only")
+        return 0 if kw else 1
+
+    # No embedder: the dense channel cannot run, and a silent empty result is
+    # indistinguishable from "memory has nothing on this" (the 2026-08-23
+    # directive). So it is said loudly, in both renderings, and the keyword
+    # channel answers what it can.
+    if cfg.get("host") is None:
+        return _keyword_fallback(cfg.get("host_error") or "the pinned embedder is unreachable")
+
     # Per-layer threshold; the reasoning and the measurements live on
     # `resolve_threshold`, which is what the tests call.
     threshold = resolve_threshold(cfg, args.threshold, allowed)
@@ -2515,12 +2647,9 @@ def cmd_query(args) -> int:
         # degraded blind on every prompt until the host recovered. That is
         # precisely the case `embed_unavailable_payload` was written for, and the
         # host-down branch above already routes through it.
-        if want_json:
-            print(json.dumps(embed_unavailable_payload(str(e), cfg.get("host_remedy")),
-                             ensure_ascii=False))
-        else:
-            sys.stderr.write(f"{RED}Embedding failed:{RESET} {e}\n")
-        return 1
+        # Since HOS-472 it also takes the keyword fallback, which keeps that
+        # payload and adds the bm25 hits beside it.
+        return _keyword_fallback(f"embedding failed: {e}")
 
     # Per-store hybrid retrieval, then pool. Each store runs its own dense + BM25
     # + path channels (BM25/path are FTS-bound per store); we pool the candidates
@@ -2530,6 +2659,7 @@ def cmd_query(args) -> int:
     cos_by_id, metas, chunks_total = {}, {}, {}
     all_dense, all_sparse, all_path, all_near = [], [], [], []
     best = None
+    any_rows = False
     for s_root, s_rel in stores:
         # A read path must not materialize a store. `open_store` mkdirs the
         # parent and lets sqlite3.connect create the file, then runs the schema
@@ -2553,10 +2683,11 @@ def cmd_query(args) -> int:
         all_sparse.extend(res["sparse_ids"])
         all_path.extend(res["path_ids"])
         all_near.extend(res["near_ids"])
+        any_rows = any_rows or res["has_rows"]
         if res["best"] is not None:
             best = res["best"] if best is None else max(best, res["best"])
 
-    if not metas:
+    if not any_rows:
         # `--json` must emit JSON on EVERY exit, including this one. Until
         # 2026-08-21 this path printed prose regardless, so a machine caller got
         # unparseable output and had to guess: `.claude/hooks/recall-inject.py`
@@ -2621,7 +2752,8 @@ def cmd_query(args) -> int:
             best_val = best if best is not None else 0.0
             if want_json:
                 payload = {"hits": [], "gap": True, "best": round(best_val, 4),
-                           "threshold": round(float(threshold), 4)}
+                           "threshold": round(float(threshold), 4),
+                           "channel": "dense+bm25"}
                 # A gap on the wrong embedder still has to say so: "nothing found"
                 # and "found nothing because the pinned host was asleep" read the
                 # same to the caller, and only one of them is a gap.
@@ -2660,7 +2792,9 @@ def cmd_query(args) -> int:
             weights,
         )
 
-    fused = sorted(fused, key=_rank_score, reverse=True)[:top_k]
+    # Path, then row id, break an exact tie, so equal scores come out in one
+    # order whatever order the candidates arrived in.
+    fused = sorted(fused, key=lambda i: (-_rank_score(i), metas[i]["path"], i))[:top_k]
 
     # Reverse layer -> collection map, so each hit carries its collection tag.
     coll_of = {}
@@ -2700,7 +2834,7 @@ def cmd_query(args) -> int:
         _touch_memory_hits(hits, cfg)
 
     if want_json:
-        payload = {"hits": hits, "gap": False}
+        payload = {"hits": hits, "gap": False, "channel": "dense+bm25"}
         if near_miss:
             payload["near_miss"] = True
             payload["confident"] = False

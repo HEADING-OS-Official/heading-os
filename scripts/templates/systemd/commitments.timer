@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily commitments register extraction (06:30, configured timezone; HOS-440)
+
+[Timer]
+# Daily at 06:30, before the morning dashboard is read. Persistent=true runs a
+# fire missed while the host was off on the next boot.
+OnCalendar=*-*-* 06:30:00 {{TZ}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -2413,6 +2413,86 @@ def test_memory_reconcile_syncs_with_a_git_data_root_holding_auto_memory(tmp_pat
     assert (root / "auto-memory" / "note.md").read_bytes() == native.read_bytes()
 
 
+# ---------------------------------------------------------------------------
+# The thirteenth: the memory-index contract hook writes only a real data
+# repository's store, never a scratch root (HOS-472).
+# ---------------------------------------------------------------------------
+
+_CONTRACT = ROOT / ".claude" / "hooks" / "memory-index-contract.py"
+_POINTER = "- [Invented harbour note](invented-harbour-note.md) — an invented hook\n"
+_ROUTER = "- Active threads: run thread.py list\n"
+
+
+def _run_contract(tmp_path, root, *, store=None):
+    """The hook in hook mode (SessionStart payload), or in `--store` mode."""
+    env = dict(os.environ)
+    env["HEADING_OS_DATA"] = str(root)
+    env["PYTHONPATH"] = str(ROOT)
+    env.pop("HEADING_OS_RUNTIME_REDIRECT", None)
+    argv = [str(ROOT / ".venv" / "bin" / "python"), str(_CONTRACT)]
+    if store is not None:
+        argv += ["--store", str(store)]
+    payload = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(tmp_path)}
+    return subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True,
+                          env=env, cwd=str(tmp_path), timeout=60, check=False)
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def _contract_refusal_roots(tmp_path):
+    """Two invented scratch roots the hook must not write: an index with no
+    `.git` beside it, and a git root with no `auto-memory/` store."""
+    no_git = tmp_path / "no-git"
+    (no_git / "auto-memory").mkdir(parents=True)
+    (no_git / "auto-memory" / "MEMORY.md").write_text(_POINTER, encoding="utf-8")
+    no_store = tmp_path / "no-store"
+    no_store.mkdir()
+    subprocess.run(["git", "init", "-q", str(no_store)], check=True, timeout=60)
+    (no_store / "MEMORY.md").write_text(_POINTER, encoding="utf-8")
+    return no_git, no_store
+
+
+@pytest.mark.parametrize("mode", ["hook", "store"])
+def test_memory_index_contract_never_writes_a_scratch_data_root(tmp_path, mode):
+    """A data root that is not a git root, or a git root with no `auto-memory/`
+    directory, is left byte-for-byte as it was, in hook mode and in `--store`
+    mode, and the exit is 0. MEASURED 2026-12-04 against a copy of the hook with
+    its gate removed: FAILED in both modes (the copy created MEMORY-catalog.md
+    and rewrote the index on the root with no `.git`)."""
+    roots = _contract_refusal_roots(tmp_path)
+    assert len(roots) == 2  # MEASURED 2026-12-04: two invented refusal roots
+    for root in roots:
+        before = _tree(root)
+        proc = _run_contract(tmp_path, root,
+                             store=(root / "auto-memory") if mode == "store" else None)
+        assert proc.returncode == 0, proc.stderr
+        assert _tree(root) == before, (root.name, proc.stdout, proc.stderr)
+
+
+def test_memory_index_contract_moves_pointers_on_a_git_data_root(tmp_path):
+    """The honest half: on a git root holding `auto-memory/`, the pointer line
+    leaves the index for MEMORY-catalog.md, the router line stays, and the
+    record file is untouched, so the gate does not just switch the hook off.
+    MEASURED 2026-12-04: PASSED."""
+    root = tmp_path / "root"
+    store = root / "auto-memory"
+    store.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+    (store / "MEMORY.md").write_text("# Invented index\n" + _ROUTER + _POINTER, encoding="utf-8")
+    record = store / "invented-harbour-note.md"
+    record.write_text("# Invented harbour note\nA record.\n", encoding="utf-8")
+    record_before = record.read_bytes()
+    proc = _run_contract(tmp_path, root)
+    assert proc.returncode == 0, proc.stderr
+    assert (store / "MEMORY.md").read_text(encoding="utf-8") == "# Invented index\n" + _ROUTER
+    catalog = (store / "MEMORY-catalog.md").read_text(encoding="utf-8").splitlines(keepends=True)
+    assert catalog[1:] == [_POINTER], catalog
+    assert record.read_bytes() == record_before
+    assert "1 memory pointer(s) moved" in proc.stdout, proc.stdout
+
+
 # ============================================================
 # The yard marker wall: an unmarked yard session is refused every tool
 # ============================================================
@@ -2601,3 +2681,86 @@ def test_the_relay_journals_each_hc_send_and_refuses_from_a_yard(tmp_path, monke
         assert status == 0 and tokens == ['"content":"commit"'], tokens
     else:
         assert status == 3 and tokens == []
+
+
+_PEER_AGENT_ID = "a0f3c9e2d1b4a5c6"
+_PEER_AGENT_NAME = "scout"
+
+
+def _peer_message_transcript(tmp_path: Path, *, parsable: bool = True) -> Path:
+    """One Agent call named `scout` and its result recording a known id, in the
+    shape MEASURED 2026-11-26 on Claude Code 2.1.332 (id in `toolUseResult`)."""
+    path = tmp_path / "session.jsonl"
+    if not parsable:
+        path.write_text("not json\n{nope\n", encoding="utf-8")
+        return path
+    call = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "toolu_peer01", "name": "Agent",
+         "input": {"name": _PEER_AGENT_NAME, "prompt": "x", "description": "x"}}]}}
+    result = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu_peer01",
+         "content": [{"type": "text", "text": "launched"}]}]},
+        "toolUseResult": {"status": "async_launched", "agentId": _PEER_AGENT_ID}}
+    path.write_text(json.dumps(call) + "\n" + json.dumps(result) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("case, in_yard, refused", [
+    ("own-id", True, False),
+    ("own-name", True, True),
+    ("other-name", True, True),
+    ("no-target", True, True),
+    ("no-transcript", True, True),
+    ("unparsable-transcript", True, True),
+    ("empty-transcript-with-sidecar", True, True),
+    ("other-name-in-helm", False, False),
+])
+def test_yard_peer_message_guard(dispatch, monkeypatch, tmp_path, case, in_yard, refused):
+    """HOS-433: from a yard, SendMessage reaches only a subagent id this
+    session's own Agent call returned; a name, a peer, a missing target or an
+    unreadable transcript is refused, and HELM is untouched.
+    MEASURED 2026-11-26 before: no check refused a SendMessage from a yard."""
+    module = dispatch[0]
+    monkeypatch.setattr(module, "_IN_A_YARD", in_yard)
+    transcript = _peer_message_transcript(
+        tmp_path, parsable=case != "unparsable-transcript")
+    if case == "empty-transcript-with-sidecar":
+        # Review round 1: an empty parent must refuse, even when a sidecar
+        # records the target id. MEASURED 2026-11-26 on db7613ee: allowed.
+        sidecars = tmp_path / transcript.stem / "subagents"
+        sidecars.mkdir(parents=True)
+        transcript.replace(sidecars / "agent-x.jsonl")
+        transcript.write_text(" \n", encoding="utf-8")
+    target = {"own-id": _PEER_AGENT_ID, "own-name": _PEER_AGENT_NAME,
+              "empty-transcript-with-sidecar": _PEER_AGENT_ID}.get(case, "w999-other-yard")
+    tool_input = {"message": "hello", "summary": "s"}
+    if case != "no-target":
+        tool_input["to"] = target
+    payload = {"tool_name": "SendMessage", "tool_input": tool_input}
+    if case != "no-transcript":
+        payload["transcript_path"] = str(transcript)
+    decision = module.check_yard_peer_message_guard(payload)
+    if refused:
+        assert decision is not None and decision.get("decision") == "block", (case, decision)
+    else:
+        assert decision is None, (case, decision)
+
+
+def test_yard_peer_message_guard_fails_closed_and_leaves_listagents(dispatch, monkeypatch, tmp_path):
+    """HOS-433: when whether this is a yard cannot be told, SendMessage is
+    refused; `ListAgents`, which only lists, is never refused in a yard.
+    MEASURED 2026-11-26 before: no check refused a SendMessage from a yard."""
+    module = dispatch[0]
+    transcript = _peer_message_transcript(tmp_path)
+
+    def _unknown():
+        raise OSError("git dir unreadable")
+
+    monkeypatch.setattr(module, "_yard_in_a_yard", _unknown)
+    send = {"tool_name": "SendMessage", "transcript_path": str(transcript),
+            "tool_input": {"to": _PEER_AGENT_ID, "message": "hello"}}
+    decision = module.check_yard_peer_message_guard(send)
+    assert decision is not None and decision.get("decision") == "block", decision
+    monkeypatch.setattr(module, "_yard_in_a_yard", lambda: True)
+    listing = {"tool_name": "ListAgents", "transcript_path": str(transcript), "tool_input": {}}
+    assert module.check_yard_peer_message_guard(listing) is None

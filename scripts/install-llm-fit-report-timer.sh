@@ -61,6 +61,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now llm-fit-report.timer 2>/dev/null || true
+    systemctl --user stop llm-fit-report.service 2>/dev/null || true
     rm -f "$DEST_DIR/llm-fit-report.service" "$DEST_DIR/llm-fit-report.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] llm-fit-report.timer uninstalled."

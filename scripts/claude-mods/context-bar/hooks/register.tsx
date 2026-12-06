@@ -32,64 +32,95 @@ const history = atom({ plugin: 'context-bar', key: 'history' } as const, [])
 // The status line's file
 // ============================================================
 
-// The directory the status line's pointer names for this session, or
-// undefined while there is no valid pointer: then the band is drawn above the
-// prompt. Never built here (no physical data path, M051).
-let barDir: string | undefined
-// The status line's own row width, from the same pointer (HOS-420): the rows it
-// prints are laid out for it, never for the chat column beside a docked pane.
-let barColumns: number | undefined
-// The session id and rows last written, so an unchanged render writes nothing.
+// The status line's pointer for a session, or undefined while there is no
+// valid one: then the band is drawn above the prompt. A render works from the
+// snapshot `refreshPointer` returned, never from module state, so a render
+// reading the pointer cannot change the directory of a write in flight
+// (HOS-431). `dir` is never built here (no physical data path, M051);
+// `columns` is the status line's own row width (HOS-420): the rows it prints
+// are laid out for it, never for the chat column beside a docked pane.
+type Pointer = { readonly session: string; readonly dir: string; readonly columns: number | undefined }
+// What the file holds (directory, session id, columns and rows), so an
+// unchanged render writes nothing. Read and set only inside the write queue
+// below.
 let lastWritten: string | undefined
+// The write queue: each write runs after the previous one finished, so the
+// last write to touch a file is the last one started and `lastWritten` always
+// names the file's content (HOS-431, review round 2). The queue goes on after
+// a step fails, so one failure cannot stop the writes behind it.
+let writeQueue: Promise<unknown> = Promise.resolve()
 
 // The id becomes part of a file name; the status line applies the same pattern.
 const SESSION_ID = /^[A-Za-z0-9-]+$/
 
-// The session the pointer was read for, and when, so a render reads the
-// pointer only when the id changes, or while there is none, at most every 5 s.
-let pointerFor: string | undefined
-let pointerReadAt = 0
+// The last pointer read: the session it was read for, when, and the read
+// itself, so a render reads the pointer only when the id changes, or at most
+// every 5 s. The key and the read are one value set in one assignment, so a
+// render that finds the key finds that read and waits for it, never a snapshot
+// of another session (HOS-431, review round 1).
+type PointerRead = { readonly session: string; readonly at: number; readonly read: Promise<Pointer | undefined> }
+let lastRead: PointerRead | undefined
 const POINTER_EVERY_MS = 5000
 
 // Reads `<HOME>/.claude/context-bar/<id>.json`, which the engine's status line
 // writes (HOS-369, F2): the only trusted source of the directory. Any folder a
-// session opens is untrusted, so nothing found through it is ever run.
-const refreshPointer = async ($: EngineInterface): Promise<void> => {
-  const id = await $.session.id()
-  const now = Date.now()
-  if (id === pointerFor && now - pointerReadAt < POINTER_EVERY_MS) return
-  pointerFor = id
-  pointerReadAt = now
-  barDir = undefined
-  barColumns = undefined
+// session opens is untrusted, so nothing found through it is ever run. Never
+// rejects: a missing or invalid pointer is undefined.
+const readPointer = async ($: EngineInterface, id: string): Promise<Pointer | undefined> => {
   try {
     const home = ((await $.env.get('HOME')) ?? '').replace(/\/+$/, '')
-    if (!home.startsWith('/') || !SESSION_ID.test(id)) return
+    if (!home.startsWith('/') || !SESSION_ID.test(id)) return undefined
     const p = JSON.parse(await $.fs.read(`${home}/.claude/context-bar/${id}.json`))
     const dir = p?.dir
-    if (p?.session !== id || typeof dir !== 'string' || !dir.startsWith('/') || dir.split('/').includes('..')) {
+    if (p?.session !== id || !isUsableDir(dir)) {
       $.ui.log('context-bar: pointer invalid, bar stays above the prompt', { to: 'debug' })
-      return
+      return undefined
     }
-    barDir = dir.replace(/\/+$/, '')
     const cols = p?.columns
-    if (Number.isInteger(cols) && cols >= 20 && cols <= 1000) barColumns = cols
+    return {
+      session: id,
+      dir: dir.replace(/\/+$/, ''),
+      columns: Number.isInteger(cols) && cols >= 20 && cols <= 1000 ? cols : undefined,
+    }
   } catch (err) {
     // No pointer: the engine's status line does not draw in this session.
     $.ui.log(`context-bar: no pointer: ${String(err)}`, { to: 'debug' })
+    return undefined
   }
 }
 
-// Writes this session's rows for the status line; true when the file holds
-// them (written now or before), false when the write failed.
-const writeRows = async ($: EngineInterface, rows: Run[][], columns: number): Promise<boolean> => {
+// The pointer this render must use: the current session's, or undefined.
+const refreshPointer = async ($: EngineInterface): Promise<Pointer | undefined> => {
+  const id = await $.session.id()
+  const now = Date.now()
+  let r = lastRead
+  if (r === undefined || r.session !== id || now - r.at >= POINTER_EVERY_MS) {
+    r = { session: id, at: now, read: readPointer($, id) }
+    lastRead = r
+  }
+  const got = await r.read
+  return got?.session === id ? got : undefined
+}
+
+// A directory a write may use: absolute, not the root, no `..`.
+const isUsableDir = (dir: unknown): dir is string =>
+  typeof dir === 'string' && dir.startsWith('/') && dir.replace(/\/+$/, '') !== '' && !dir.split('/').includes('..')
+
+// One write, run only from the queue. Never rejects: a failure is logged and
+// is false.
+const writeNow = async ($: EngineInterface, to: Pointer, rows: Run[][], columns: number): Promise<boolean> => {
   try {
-    const id = await $.session.id()
+    const id = to.session
     if (!SESSION_ID.test(id)) throw new Error(`session id not usable in a file name: ${JSON.stringify(id)}`)
-    const key = id + '\n' + JSON.stringify(rows)
+    if (!isUsableDir(to.dir)) throw new Error(`directory not usable: ${JSON.stringify(to.dir)}`)
+    // Everything the file holds: its directory, session, columns and rows,
+    // except `written_at`, which is the time of the write and changes on
+    // every one (HOS-431, review round 3).
+    const key = JSON.stringify([to.dir, id, columns, rows])
     if (key === lastWritten) return true
+    lastWritten = undefined
     const body = { session: id, written_at: new Date().toISOString(), columns, rows }
-    await $.fs.write(`${barDir}/context-bar-${id}.json`, JSON.stringify(body))
+    await $.fs.write(`${to.dir}/context-bar-${id}.json`, JSON.stringify(body))
     lastWritten = key
     return true
   } catch (err) {
@@ -97,6 +128,22 @@ const writeRows = async ($: EngineInterface, rows: Run[][], columns: number): Pr
     $.ui.log(`context-bar: write for the status line failed: ${String(err)}`, { to: 'debug' })
     return false
   }
+}
+
+// Writes the pointer's session's rows into the pointer's directory for the
+// status line, after every write queued before it; true when the file holds
+// them (written now or before), false when the write failed or was refused.
+// The path comes only from the pointer passed in, never from module state
+// (HOS-431).
+const writeRows = ($: EngineInterface, to: Pointer, rows: Run[][], columns: number): Promise<boolean> => {
+  const job = writeQueue.then(() => writeNow($, to, rows, columns))
+  // The queue goes on past any outcome of this step; a rejection still
+  // reaches this caller through `job`.
+  writeQueue = job.then(
+    () => undefined,
+    () => undefined,
+  )
+  return job
 }
 
 // ============================================================
@@ -246,15 +293,16 @@ export const register: Register = on => {
   // and nothing is drawn here; with nothing to draw, the file holds no rows.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    await refreshPointer($)
+    // This render's own snapshot: every write below goes to its directory.
+    const ptr = await refreshPointer($)
     const isOn = await read($, isBandOn)
     const f = await read($, figures)
     // Rows for the status line are laid out at its own width when the pointer
     // gave one (HOS-420); the band above the prompt keeps the chat column.
-    const toBar = barDir !== undefined && barColumns !== undefined
-    const width = toBar && barColumns !== undefined ? barColumns : e.props.bodyColumns
+    const toBar = ptr?.columns !== undefined
+    const width = ptr?.columns ?? e.props.bodyColumns
     if (!isOn || f === null) {
-      if (barDir !== undefined) await writeRows($, [], width)
+      if (ptr !== undefined) await writeRows($, ptr, [], width)
       return next(e)
     }
     const inner = await next(e)
@@ -269,12 +317,12 @@ export const register: Register = on => {
     }
     let lines = bandOf({ ...input, columns: width })
     if (lines === undefined) {
-      if (barDir !== undefined) await writeRows($, [], width)
+      if (ptr !== undefined) await writeRows($, ptr, [], width)
       return inner
     }
     // No theme API turns a key into RGB (2.1.312 types), so the colours stay
     // theme keys and the status line maps them.
-    if (barDir !== undefined && (await writeRows($, lines, width))) return inner
+    if (ptr !== undefined && (await writeRows($, ptr, lines, width))) return inner
     if (toBar) {
       lines = bandOf({ ...input, columns: e.props.bodyColumns })
       if (lines === undefined) return inner

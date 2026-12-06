@@ -77,6 +77,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now recall-calibration.timer 2>/dev/null || true
+    systemctl --user stop recall-calibration.service 2>/dev/null || true
     rm -f "$DEST_DIR/recall-calibration.service" "$DEST_DIR/recall-calibration.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] recall-calibration.timer uninstalled."

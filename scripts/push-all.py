@@ -99,6 +99,7 @@ from scripts.utils.push_ratchets import (
 from scripts.utils.push_history import (
     HistoryUnavailable,
     generations,
+    history_allowed_paths,
     read_blob,
     published_bytes,
     published_engine_paths,
@@ -544,11 +545,13 @@ def engine_clean_scan(repo: Path) -> None:
     that leaves the engine, taking its `engine` rule with it, makes any earlier
     unpushed edit to it unpushable. A path new to the remote is judged by the
     current map exactly as before, and `engine_content_scan` still reads the
-    excused blobs.
+    excused blobs. So is a path the `history:` section of HEAD's allowlist names
+    and HEAD's tree no longer holds (`history_allowed_paths`, HOS-494): judged
+    by HEAD's file, never by an allowlist that lives only inside the range.
     """
     try:
         carried_history = unpushed_paths(repo)
-        published = published_engine_paths(repo)
+        published = published_engine_paths(repo) | history_allowed_paths(repo)
     except HistoryUnavailable as exc:
         print(f"{RED}REFUSING TO PUSH — cannot read the unpushed history of "
               f"{repo.name}: {exc}{RESET}")
@@ -1061,7 +1064,7 @@ def engine_content_scan(repo: Path, data_root: Path, *,
     # `published` is the set `engine_clean_scan` excuses from the routing wall;
     # passing it here is what keeps every excused blob READ.
     try:
-        published = published_engine_paths(repo)
+        published = published_engine_paths(repo) | history_allowed_paths(repo)
         history = [b for b in unpushed_blobs(repo)
                    if b.rel in set(engine_text_rels([b.rel], published))]
     except HistoryUnavailable as exc:
@@ -2018,7 +2021,7 @@ def _push_notify(args, text: str) -> None:
 
 def _finish_progress(args, failure: BaseException | None,
                      skipped: list[tuple[str, str]]) -> None:
-    """Record how the run ended (HOS-346) and send the end message.
+    """Record how the run ended (HOS-346) and send the end message unless it is `done`.
 
     Called from `main()`'s `finally`, so it never raises: an exception here
     would replace the run's own exit code.
@@ -2034,6 +2037,10 @@ def _finish_progress(args, failure: BaseException | None,
         rec = push_progress.last()
         if not rec or not rec.get("ended_at"):
             return  # start() or finish() failed and said so; there is no end to tell
+        # A clean run sends nothing (HOS-478, bot audit 2026-12-04, rec 9); a
+        # partial or failed run still sends its end message.
+        if rec.get("state") == "done":
+            return
         took = push_progress.duration(rec["ended_at"] - rec["started_at"])
         _push_notify(args, f"HEADING OS push {rec['state']}: {rec['result']} ({took})")
     except Exception as exc:  # noqa: BLE001 - the run's own exit must stand
@@ -2058,7 +2065,7 @@ def main() -> None:
     ap.add_argument("-m", "--message", help="commit message (default: dated backup message)")
     ap.add_argument("--no-commit", action="store_true", help="push existing commits only; do not commit working-tree changes")
     ap.add_argument("--dry-run", action="store_true", help="show what would happen; make no commits or pushes")
-    ap.add_argument("--no-notify", action="store_true", help="send no Telegram message at the start and the end of the run")
+    ap.add_argument("--no-notify", action="store_true", help="send no Telegram message when the run ends partial or failed")
     args = ap.parse_args()
 
     message = args.message or f"chore: workspace backup {datetime.now(get_default_tz()).strftime('%Y-%m-%d %H:%M')}"
@@ -2076,7 +2083,8 @@ def main() -> None:
     data = get_data_root()
     skipped: list[tuple[str, str]] = []
     attempted = 1 if data == engine else 2
-    # The progress record and its two messages (HOS-346) open here, after every
+    # The progress record (HOS-346) and its one end message, sent only when the
+    # run did not end `done` (HOS-478), open here, after every
     # early refusal and the hook entry above, so those never create a record; a
     # dry run writes and sends nothing. Every call is best-effort and never
     # changes what this run checks, prints or exits with.
@@ -2084,7 +2092,6 @@ def main() -> None:
     repos = ["repo"] if data == engine else ["data", "engine"]
     if track:
         push_progress.start("repo" if data == engine else "full", repos)
-        _push_notify(args, f"HEADING OS push started: {' + '.join(repos)}")
     failure: BaseException | None = None
     try:
         if data == engine:

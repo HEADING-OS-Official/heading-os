@@ -227,6 +227,36 @@ Run each check from the engine directory, in a terminal opened after the install
 
 The three `--check` commands confirm that a hook is registered or installed. They do not prove that a hook ran.
 
+## Choose your local models
+
+Several features call a local model on your own model server. Among them are the memory index behind `/recall`, the commitments scan, session summaries and meeting transcription. Each reads its model name from one file, the local models file. To try another model, you change one line in that file, and no code changes.
+
+The file is private to you, so it lives in your data repository. The engine ships an empty template, `scripts/local-models.example.yaml`.
+
+How it is used:
+
+- The file has thirteen numbered slots. Each slot has an `id`, the model name exactly as your model server lists it, and a `role` label.
+- Slot 1 is the main LLM: it serves commitments, chronicle and meeting analysis. Slot 2 is the embedding model.
+- Slot 4 is speech to text on Lemonade.
+- Slots 3 and 5 record the translation and speech models. Slots 6 to 13 are free.
+- A slot can also set `thinking: true` or `thinking: false`. Leave it out, and each feature sends what it always sent.
+- Every feature reads the file at the start of every run. An edit takes effect on the next run, and nothing needs a restart.
+- The engine has no built-in default model. A feature that needs a slot stops when the slot is empty or the file is missing or broken. It then writes one line that names the slot to fill.
+
+> **Warning:** after you change slot 2, rebuild the memory index at once. Until you do, `/recall` gives wrong results without an error.
+
+On a fresh install, the installer creates the file for you. It asks for three names: the main LLM (slot 1), the embedding model (slot 2) and the speech to text model (slot 4). Give them on the command line instead with `--llm-model`, `--embed-model` and `--stt-model`, or as `llm_model`, `embed_model` and `stt_model` in an answers file. Answer `later` to leave a slot empty and fill it in the file afterwards.
+
+On an existing install, create the file by hand:
+
+1. Print where the file goes: `uv run python scripts/data-path.py path local-models`.
+2. Copy the template there: `cp scripts/local-models.example.yaml "$(uv run python scripts/data-path.py path local-models)"`.
+3. Fill the `id` of each slot you use, for example `id: bge-m3` under slot 2.
+4. Check what the engine reads: `uv run python scripts/utils/local_models.py show`.
+5. After a change to slot 2, run `uv run python scripts/memory-index.py build --force`.
+
+The full explanation, with a filled example, is in `LOCAL-MODELS.md`.
+
 ## Update
 
 Updates arrive as release tags.

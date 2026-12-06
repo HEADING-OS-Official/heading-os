@@ -81,11 +81,15 @@ into the handoff and into the sentence spoken before execution.
 
 THE SPEC BLOCK (HOS-366). An expansion carries one fenced `yaml` block in
 schema v1, owned by `scripts/utils/prompt_spec.py`. `save` checks its form and
-writes `Spec: valid`, `Spec: none` or `Spec: invalid (<reasons>)` directly
-under the `Task:` line, so `Task:` stays inside the first 12 lines that
-`dossier.header_tasks` reads. `save` NEVER refuses because of the spec: the
-archive exists so that no prompt is lost, so an invalid block is saved and the
-exit code 3 tells the caller. `check --original <file|-> --expanded <file|->`
+writes `Spec: valid`, `Spec: none`, `Spec: waiting on N open question(s)` or
+`Spec: invalid (<reasons>)` directly under the `Task:` line, so `Task:` stays
+inside the first 12 lines that `dossier.header_tasks` reads. `waiting` means
+the block is well formed and only its `open_questions` are unanswered: a plan
+waiting on the operator, not a defect, so it exits 0, and the printed form
+lists each question on its own `- ` line (HOS-435). Execution still starts
+only after `Spec: valid`. `save` NEVER refuses because of the spec: the archive
+exists so that no prompt is lost, so an invalid block is saved and the exit
+code 3 tells the caller. `check --original <file|-> --expanded <file|->`
 gives the same verdict and exit code and writes nothing. The spec module is
 imported inside `save` and `check` only, so `list` and `latest`, which the
 hooks run, do not depend on `yaml` or `jsonschema`. An acceptance `run` is
@@ -94,7 +98,8 @@ checked for shape and never executed.
   python scripts/prompt-archive.py check --original verbatim.txt --expanded expansion.md
 
 Exit codes:
-  0  done (for `save` and `check`: the spec is valid, or there is none).
+  0  done (for `save` and `check`: the spec is valid, waiting on open
+     questions, or there is none).
   1  a named refusal: an unreadable source, an empty prompt, no writable overlay.
   2  bad usage.
   3  `save` or `check`: the spec block is invalid (`save` still wrote the file).
@@ -296,9 +301,17 @@ def _internal_reason(exc: Exception) -> str:
 
 def _spec_header(status: str, reasons: list[str]) -> str:
     """The `Spec:` header line; each reason cut to 120 characters."""
+    if status == "waiting":
+        return _waiting_line(reasons)
     if status != "invalid":
         return f"Spec: {status}"
     return f"Spec: invalid ({'; '.join(r[:120] for r in reasons)})"
+
+
+def _waiting_line(questions: list[str]) -> str:
+    """`Spec: waiting on N open question(s)`: one line, no parentheses."""
+    n = len(questions)
+    return f"Spec: waiting on {n} open question{'' if n == 1 else 's'}"
 
 
 def _report_spec(status: str) -> int:
@@ -309,6 +322,11 @@ def _report_spec(status: str) -> int:
 
 
 def _print_spec_lines(status: str, reasons: list[str]) -> None:
+    if status == "waiting":
+        print(_waiting_line(reasons))
+        for question in reasons:
+            print(f"- {question}")
+        return
     print(f"Spec: {status}")
     for reason in reasons:
         print(reason)

@@ -28,7 +28,7 @@ the untracked files `.gitignore` does not hide, because `scripts/push-all.py`
 runs `git add -A` after its ratchets when it commits, and a file created
 between the two would otherwise be carried without being judged.
 
-EIGHT REFUSALS.
+NINE REFUSALS.
   not-engine      a tracked file no class and no entry covers, and not in the
                   baseline.
   stale-baseline  a baseline entry whose file is gone or is now covered.
@@ -52,6 +52,12 @@ EIGHT REFUSALS.
                   document written out as its own generator passed as engine.
   departed        a tracked path in the allowlist's `departed` list: a file that
                   left for the data repository and may not come back.
+  history         an entry of the allowlist's `history` list naming a tracked
+                  path, a NEVER path or a binary suffix. The list names paths
+                  this branch's history carries and HEAD does not, which the
+                  push wall may send (HOS-494); an entry with no reason, or
+                  naming no path any commit reachable from HEAD carried, is
+                  stale-allow.
   business-figure a covered Markdown file under a skill, rule, agent or
                   reference directory, or a covered Python file outside
                   `tests/`, that states a business figure of the class in
@@ -106,7 +112,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils import engine_allowlist  # noqa: E402
-from scripts.utils.engine_guard import repo_carried_paths  # noqa: E402
+from scripts.utils.engine_guard import BINARY_SUFFIXES, repo_carried_paths  # noqa: E402
 from scripts.utils.repo_files import IndexUnreadable, git_index_paths  # noqa: E402
 
 #: The checkout this file sits in, so a yard judges the yard's tree.
@@ -251,11 +257,11 @@ def business_figure(text: str, formats: frozenset[str] = frozenset()) -> str | N
     return None
 
 
-def load_allowlist(root: Path) -> tuple[list[dict], list[dict], list[dict]]:
-    """The allowlist's classes, per-file entries and departed list, from one read."""
+def load_allowlist(root: Path) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """The allowlist's classes, per-file entries, departed and history lists, from one read."""
     data = yaml.safe_load((root / ALLOWLIST_REL).read_text(encoding="utf-8")) or {}
     return (list(data.get("classes") or []), list(data.get("files") or []),
-            list(data.get("departed") or []))
+            list(data.get("departed") or []), list(data.get("history") or []))
 
 
 def load_baseline(text: str | None) -> set[str] | None:
@@ -272,9 +278,26 @@ def _git_show(root: Path, rev: str, rel: str) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+def _has_reason(entry: dict) -> bool:
+    """A reason is present only as a non-empty string: YAML reads `reason:`
+    with no value as None, and `str(None)` is the non-empty "None" (HOS-494)."""
+    reason = entry.get("reason")
+    return isinstance(reason, str) and bool(reason.strip())
+
+
+def _git_last_commit(root: Path, rel: str) -> str | None:
+    """The newest commit reachable from HEAD that touched `rel`, or None."""
+    proc = subprocess.run(  # nosec B603 B607 - fixed argv, no shell
+        ["git", "log", "-1", "--format=%H", "HEAD", "--", rel], cwd=str(root),
+        capture_output=True, text=True, check=False,
+    )
+    return (proc.stdout.strip() or None) if proc.returncode == 0 else None
+
+
 def judge(root: Path, paths: list[str], classes: list[dict], entries: list[dict],
           baseline: set[str], references: dict[str, set[str]],
-          departed: list[dict] | None = None) -> dict:
+          departed: list[dict] | None = None, history: list[dict] | None = None,
+          history_seen: frozenset[str] = frozenset()) -> dict:
     """Every verdict for one tree. Pure apart from its arguments and the bytes
     of the covered Python and in-scope Markdown files under `root`."""
     findings: list[tuple[str, str, str]] = []
@@ -282,7 +305,7 @@ def judge(root: Path, paths: list[str], classes: list[dict], entries: list[dict]
     pattern_hits: dict[tuple[str, str], int] = {}
     for cls in classes:
         name = cls.get("class", "?")
-        if not str(cls.get("reason", "")).strip():
+        if not _has_reason(cls):
             findings.append(("stale-allow", f"class {name}", "carries no reason"))
         for pat in cls.get("patterns") or []:
             hits = [p for p in paths if matches(pat, p)]
@@ -294,7 +317,7 @@ def judge(root: Path, paths: list[str], classes: list[dict], entries: list[dict]
     index = set(paths)
     for entry in entries:
         rel, name = entry.get("path", ""), entry.get("class", "?")
-        if not str(entry.get("reason", "")).strip():
+        if not _has_reason(entry):
             findings.append(("stale-allow", rel, "per-file entry carries no reason"))
         if rel not in index:
             findings.append(("stale-allow", rel, "per-file entry names no tracked file"))
@@ -328,10 +351,21 @@ def judge(root: Path, paths: list[str], classes: list[dict], entries: list[dict]
                 findings.append(("business-figure", rel, why))
     for entry in departed or []:
         rel = entry.get("path", "")
-        if not str(entry.get("reason", "")).strip():
+        if not _has_reason(entry):
             findings.append(("stale-allow", rel, "departed entry carries no reason"))
         if rel in index:
             findings.append(("departed", rel, f"left the engine and may not come back: {entry.get('reason')}"))
+    for entry in history or []:
+        rel = entry.get("path")
+        rel = rel if isinstance(rel, str) else ""
+        if not _has_reason(entry):
+            findings.append(("stale-allow", rel, "history entry carries no reason"))
+        if rel in index:
+            findings.append(("history", rel, "history entry names a tracked file; use a per-file entry"))
+        if is_never(rel) or Path(rel).suffix.lower() in BINARY_SUFFIXES:
+            findings.append(("history", rel, "history entry names a content or binary path the content wall cannot read"))
+        if rel not in history_seen:
+            findings.append(("stale-allow", rel, "history entry names no path in this branch's history"))
     outside = sorted(p for p in paths if p not in covered or is_never(p))
     for rel in outside:
         if rel not in baseline:
@@ -362,7 +396,11 @@ def main() -> int:
     if not paths:
         print("engine-only: the index is empty, nothing judged.", file=sys.stderr)
         return 2
-    classes, entries, departed = load_allowlist(ROOT)
+    classes, entries, departed, history = load_allowlist(ROOT)
+    # Which `history` paths a commit reachable from HEAD carried; `judge` runs no git.
+    history_seen = frozenset(
+        rel for rel in (entry.get("path") for entry in history)
+        if isinstance(rel, str) and rel.strip() and _git_last_commit(ROOT, rel))
     baseline_path = ROOT / BASELINE_REL
     current_text = baseline_path.read_text(encoding="utf-8") if baseline_path.exists() else None
     if current_text is None:
@@ -376,7 +414,8 @@ def main() -> int:
         if ref is not None:
             references[rev] = ref
 
-    verdict = judge(ROOT, paths, classes, entries, baseline, references, departed)
+    verdict = judge(ROOT, paths, classes, entries, baseline, references, departed,
+                    history=history, history_seen=history_seen)
     if not verdict["covered"]:
         print("engine-only: the allowlist covers no tracked file, nothing judged.", file=sys.stderr)
         return 2

@@ -17,10 +17,10 @@
 # email-intelligence, whose prompts carry email bodies and calendar subjects,
 # which are ceo-only. The operator's named remote trust list admits Moonshot
 # Kimi and OpenAI ChatGPT Astra here (his answer of 2026-10-12: "yes, Kimi and
-# Astra"); Gemini and Grok are not on it and left every chain. The yaml is not
-# the guard: `llm_fallback.TRUSTED_FALLBACK_VENDORS` refuses any other vendor in
-# code, so a chain edited back to gemini is refused at call time and logged,
-# never sent.
+# Astra"). Gemini 4 Neon joined the trust list on 2026-11-28 and is admitted by
+# the code guard for model gemini-4-neon-xhigh only, but is in no chain; Grok
+# and other Gemini models are not on it, and a chain naming them is refused at
+# call time and logged, never sent.
 #
 # Permanent errors (401/403 auth fail, 400 bad request) are NOT retried -
 # fallback would just waste budget on a request the next vendor would also
@@ -40,6 +40,7 @@
 # Vendor strings are case-sensitive identifiers expected by llm_fallback:
 #   kimi-for-coding -> consult_kimi()
 #   gpt-6-astra     -> consult_chatgpt()
+#   gemini-4-neon-xhigh -> consult_gemini() (guard admits this model only; in no chain)
 #
 # Kimi leads every chain and ChatGPT follows it. Not a benchmark ranking:
 # ChatGPT joined haiku on 2026-10-12 because the trust boundary outranks the

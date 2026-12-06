@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily meeting briefs for tomorrow (19:00, configured timezone; HOS-441)
+
+[Timer]
+# Daily at 19:00, the evening before. Persistent=true runs a fire missed while
+# the host was off on the next boot.
+OnCalendar=*-*-* 19:00:00 {{TZ}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

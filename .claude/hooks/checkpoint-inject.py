@@ -283,11 +283,18 @@ def _file_mechanical(text: str, hdir: Path, slug: str) -> Path | None:
 
 
 def _after_clear(payload: dict, project: Path, slug: str,
-                 state_path: Path) -> tuple[str, str, str] | None:
-    """(context, top, bottom): the injection, what was carried, where work resumes.
+                 state_path: Path) -> tuple[str, str, str, bool] | None:
+    """(context, top, bottom, handed_over): the injection, what was carried, where work resumes.
 
     `top` is drawn above the `/clear` line and `bottom` below it (`_rewake`);
-    no line is in both (HOS-213).
+    no line is in both (HOS-213). Something is carried only when the previous
+    session's fresh handoff is of kind `clear` or `second-wind`, i.e. the
+    `/clear` was sent by /clear-handover or /second-wind; then `handed_over`
+    is True. A typed `/clear` returns None and carries nothing, even with
+    unattended on (operator decision, 2026-12-04): the previous
+    session's record is still filed (a mechanical handoff when it wrote none)
+    and marked consumed, but the new session gets no context, no state, no
+    tasks, no pins and no banner.
     """
     proc = CP.claude_process()
     if proc is None:
@@ -314,47 +321,48 @@ def _after_clear(payload: dict, project: Path, slug: str,
     newest = handoffs[0] if handoffs else None
     fresh = newest is not None and (
         last_said is None or newest.stat().st_mtime >= last_said - 1.0)
-
+    handed_over = False
     if fresh:
-        text = newest.read_text(encoding="utf-8", errors="replace")
-        written_under = CP.master_line_in(text)
-        master = _with_pins(CP.master_block(master_value, written_under), pins)
-        body = _bounded_handoff(newest, master, MAX_INJECT - 600)
-        how = f"its handoff, written {_stamp_of(newest)}"
-        top = CP.clear_passport(text, newest, session=prev_sid or prev_slug,
-                                master=master_value, pins=len(pins),
-                                written=_stamp_of(newest))
-        bottom = CP.resume_lines(text) or (
-            "The handoff names no objective, state or next step; read it first.")
-    else:
-        master = CP.master_block(master_value, None)
-        body = _mechanical(prev, project, master, newest, pins)
-        if body is None:
-            body_consumed = True
-        else:
-            body_consumed = False
-            filed = _file_mechanical(body, hdir, prev_slug)
-            top = CP.clear_passport(body, filed, session=prev_sid or prev_slug,
-                                    master=master_value, pins=len(pins),
-                                    written=CP.utc_now().isoformat(timespec="seconds"))
-            said = next((ln for ln in digest["operator"][-1][1].splitlines()
-                         if ln.strip()), "")
-            bottom = ("Stopped at: that session wrote no handoff after its last "
-                      "message.\n"
-                      f"Last message: {CP.cut_line(said, CP.RESUME_LINE_CHARS - 14)}")
-            _post_mechanical(prev, filed, bottom)
-            if len(body) > MAX_INJECT - 600:
-                body = body[: MAX_INJECT - 700] + (
-                    f"\n\n[Cut to fit the hook cap. Full text: {filed}]" if filed
-                    else "\n\n[Cut to fit the hook cap.]")
-        how = "a mechanical handoff built from its transcript"
-        if body_consumed:
-            body = None
+        kind = newest.name.split("_handoff_", 1)[1][: -len(f"_{prev_slug}.md")]
+        handed_over = kind in ("clear", "second-wind")
 
     def _consume(fresh_state: dict) -> dict:
         fresh_state["clear_consumed_by"] = CP.session_id(payload)
         fresh_state["clear_consumed_at"] = CP.utc_now().isoformat()
         return fresh_state
+
+    if not handed_over:
+        # A typed /clear starts a clean session (operator decision,
+        # 2026-12-04): the previous session's record is filed and marked
+        # consumed, and nothing reaches the new one.
+        if not fresh:
+            master = CP.master_block(master_value, None)
+            body = _mechanical(prev, project, master, newest, pins)
+            if body is not None:
+                filed = _file_mechanical(body, hdir, prev_slug)
+                said = next((ln for ln in digest["operator"][-1][1].splitlines()
+                             if ln.strip()), "")
+                bottom = ("Stopped at: that session wrote no handoff after its last "
+                          "message.\n"
+                          f"Last message: {CP.cut_line(said, CP.RESUME_LINE_CHARS - 14)}")
+                _post_mechanical(prev, filed, bottom)
+        try:
+            with CP.locked_state(prev_path) as locked:
+                _consume(locked)
+        except Exception as exc:  # noqa: BLE001 - nothing is injected either way
+            print(f"checkpoint-inject: consumed mark not written: {exc}", file=sys.stderr)
+        return None
+
+    text = newest.read_text(encoding="utf-8", errors="replace")
+    written_under = CP.master_line_in(text)
+    master = _with_pins(CP.master_block(master_value, written_under), pins)
+    body = _bounded_handoff(newest, master, MAX_INJECT - 600)
+    how = f"its handoff, written {_stamp_of(newest)}"
+    top = CP.clear_passport(text, newest, session=prev_sid or prev_slug,
+                            master=master_value, pins=len(pins),
+                            written=_stamp_of(newest))
+    bottom = CP.resume_lines(text) or (
+        "The handoff names no objective, state or next step; read it first.")
 
     try:
         with CP.locked_state(prev_path) as locked:
@@ -381,8 +389,6 @@ def _after_clear(payload: dict, project: Path, slug: str,
             print(f"checkpoint-inject: pins not carried to this session: {exc}",
                   file=sys.stderr)
 
-    if body is None:
-        return None
     if tasks:
         body += (f"\n\nCarried, not yet this session's tasks: {', '.join(tasks)}. A prompt "
                  f"saved with prompt-archive.py binds the ones its verbatim half names "
@@ -397,11 +403,11 @@ The session before this /clear, in this same Claude Code process
 
 ---
 
-{CLEAR_FIRST_REPLY_UNATTENDED if unattended else CLEAR_FIRST_REPLY_ATTENDED}
+{CLEAR_FIRST_REPLY_UNATTENDED if unattended and handed_over else CLEAR_FIRST_REPLY_ATTENDED}
 BEGIN
 {bottom}
 END
-""", top, bottom
+""", top, bottom, handed_over
 
 
 def _after_compact(payload: dict, project: Path, slug: str, state: dict, unattended: bool) -> str:
@@ -446,10 +452,12 @@ def _after_compact(payload: dict, project: Path, slug: str, state: dict, unatten
     return "\n\n".join(parts)
 
 
-# Carried across /clear in HELM and in a yard alike (operator decision
-# 2026-10-14, "carry it over in HELM and in a yard"): the unattended switch
-# and the session-wide record behind the `Unattended:` line and the status
-# line's two counters (HOS-349). Read in `_after_clear`.
+# Carried across a /clear sent by /clear-handover or /second-wind, in HELM and
+# in a yard alike (operator decision 2026-10-14, "carry it over in HELM and in
+# a yard"): the unattended switch and the session-wide record behind the
+# `Unattended:` line and the status line's two counters (HOS-349). A typed
+# /clear carries none of them (operator decision, 2026-12-04). Read in
+# `_after_clear`.
 CARRIED_KEYS = (
     "session_unattended", "unattended_total", "unattended_first_at", "unattended_last_at_total",
     "unattended_last_stop", "second_wind_attempts", "second_wind_total",
@@ -473,7 +481,7 @@ BEGIN
 {banner}
 END"""
 
-# Chosen by the same unattended_mode read as _rewake, so the injected context and the rewake reason never disagree (2026-11-21: "nothing else" stopped an unattended session after /second-wind).
+# A typed /clear returns None from `_after_clear` and carries nothing (operator decision, 2026-12-04), so both wordings below follow only a /clear-handover or /second-wind handoff: the attended one when unattended is off, the continue one when it is on; `_rewake` reads the same `handed_over` from the banner entry, so the injected context and the rewake reason never disagree (2026-11-21: "nothing else" stopped an unattended session after /second-wind; 2026-12-04: a typed /clear resumed the old task).
 CLEAR_FIRST_REPLY_ATTENDED = """Your first reply shows where the work resumes and nothing else: the lines
 between BEGIN and END below, verbatim, without the two marker lines. If the
 operator has already asked for something, show them first and then answer.
@@ -572,7 +580,10 @@ def _rewake(payload: dict, state_path: Path) -> int:
     if (not isinstance(text, str) or not text.strip() or written is None
             or CP.utc_now().timestamp() - written > REWAKE_MAX_AGE):
         return 0
-    reason = REWAKE_CONTINUE if AU.unattended_mode(CP.read_json(state_path)) else REWAKE_REASON
+    # A banner written by the old code has no "continue" key: not a handoff.
+    handed_over = entry.get("continue") is True
+    reason = (REWAKE_CONTINUE if handed_over and AU.unattended_mode(CP.read_json(state_path))
+              else REWAKE_REASON)
     print(reason.format(banner=text.strip()), file=sys.stderr)
     return 2
 
@@ -619,10 +630,11 @@ def main() -> int:
             # session's state for the `--rewake` registration, whose model turn
             # draws it BELOW `/clear`. One block sent to both was printed twice
             # (the operator's report of 2026-10-08, HOS-213).
-            context, top, bottom = carried
+            context, top, bottom, handed_over = carried
             try:
                 with CP.locked_state(state_path) as mine:
-                    mine[BANNER_KEY] = {"text": bottom, "at": CP.utc_now().isoformat()}
+                    mine[BANNER_KEY] = {"text": bottom, "at": CP.utc_now().isoformat(),
+                                        "continue": handed_over}
             except Exception as exc:  # noqa: BLE001 - the injection still goes out
                 print(f"checkpoint-inject: banner not left for --rewake: {exc}",
                       file=sys.stderr)

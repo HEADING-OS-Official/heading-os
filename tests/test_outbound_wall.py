@@ -15,6 +15,9 @@ copies resolve the same roots.
 HOS-324 (2026-11-02) adds Google Calendar connector writes, which carry no send
 word in their names: each is a send the operator must ask for, while calendar
 reads and Gmail drafting stay free.
+
+HOS-493 (2026-12-06) adds the shell scripts a command runs: a send inside one
+needs the same word as a send on the command line.
 """
 from __future__ import annotations
 
@@ -273,9 +276,7 @@ def _relay_decide(dispatch, monkeypatch, tmp_path, *, yard=True, me=None, addr=H
     {},
     {"after_slash": True},
     {"yard": False, "word": MERGE},
-    {"kind": "bridge"}, {"kind": "bridge", "word": "закоммить и запушь"}, {"kind": "bridge", "yard": False},
-], ids=["relayed-commit", "after-a-slash-command", "merge-in-helm", "bridge-commit", "bridge-russian",
-        "bridge-in-helm"])
+], ids=["relayed-commit", "after-a-slash-command", "merge-in-helm"])
 def test_a_word_helm_relayed_through_hc_is_heard_with_its_journal_entry(
         dispatch, monkeypatch, tmp_path, case):
     assert _relay_decide(dispatch, monkeypatch, tmp_path, **case) is None
@@ -302,46 +303,67 @@ def test_a_word_helm_relayed_through_hc_is_heard_with_its_journal_entry(
     {"word": MERGE},
     {"yard": False},
     {"yard": False, "addr": OTHER_T, "word": MERGE},
-    {"before": True}, {"claimed": True}, {"uuid": None}, *[{"kind": "bridge", **c} for c in (
-        {"entry": {"target": OTHER_T}}, {"entry": {"sha256": "0" * 64}}, {"outcome": "failed"},
-        {"source": "queued"}, {"uuid": None}, {"before": True}, {"claimed": True}, {"word": "не коммить"},
-        {"entry": {"at": "2026-11-18T23:58:00.000+00:00"}}, {"content": "commit"}, {"claimed": "deep"},
-        {"before": "deep"}, {"before": "edge"})], {"claimed": "deep"}, {"before": "deep"}, {"before": "edge"},
+    {"before": True}, {"claimed": True}, {"uuid": None},
+    {"claimed": "deep"}, {"before": "deep"}, {"before": "edge"},
+    # HOS-432: the bridge types nothing any more, so a bridge journal entry
+    # authorises nothing; these three were heard until then.
+    {"kind": "bridge"}, {"kind": "bridge", "word": "закоммить и запушь"}, {"kind": "bridge", "yard": False},
 ], ids=["no-journal", "wrong-sender", "wrong-target", "word-mismatch", "entry-after-the-record",
         "outside-the-window", "failed-outcome", "no-outcome", "a-later-boundary", "a-brief",
         "yard-report-into-helm", "sender-not-live", "foreground-not-claude",
         "foreground-outside-helm", "prompt-source-system", "hc-terminal-unset",
         "merge-sentence-in-a-yard", "commit-in-helm", "merge-in-helm-from-another-address",
-        "relay-replayed-record", "relay-claimed-by-another-record", "relay-no-uuid", "bridge-other-terminal",
-        "bridge-digest-mismatch", "bridge-failed-outcome", "bridge-queued", "bridge-no-uuid", "bridge-replayed-record",
-        "bridge-claimed-by-another-record", "bridge-negated", "bridge-entry-too-old", "bridge-no-envelope",
-        "bridge-claim-beyond-the-tail", "bridge-first-record-beyond-the-tail", "bridge-first-record-at-the-horizon",
-        "relay-claim-beyond-the-tail", "relay-first-record-beyond-the-tail", "relay-first-record-at-the-horizon"])
+        "relay-replayed-record", "relay-claimed-by-another-record", "relay-no-uuid",
+        "relay-claim-beyond-the-tail", "relay-first-record-beyond-the-tail", "relay-first-record-at-the-horizon",
+        "bridge-commit", "bridge-russian", "bridge-in-helm"])
 def test_an_hc_word_without_helms_matching_journal_entry_is_refused(
         dispatch, monkeypatch, tmp_path, case):
     decision = _relay_decide(dispatch, monkeypatch, tmp_path, **case)
     assert decision is not None and decision.get("decision") == "block"
 
 
-@pytest.mark.parametrize("conflict", [True, False], ids=["after-a-409", "no-conflict"])
-def test_the_bridge_types_presses_and_posts_nothing_while_another_reader_polls_its_bot(
-        tmp_path, monkeypatch, conflict):
-    """HOS-408 review round 1: after a 409 the cycle still handled pending messages and
-    button presses, so a second reader of the bot did not stop live typing. MEASURED
-    2026-11-22: the conflict case fails on commit 4d9da92e and passes after the fix."""
-    for name in ("STATE", "LOG"):
-        monkeypatch.setenv(f"TELEGRAM_BRIDGE_{name}_DIR", str(tmp_path / name))
-    spec = importlib.util.spec_from_file_location("tg_bridge_conflict", ROOT / "scripts" / "telegram-bridge.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    bot = type("Bot", (), {"get_updates": staticmethod(lambda **kw: [])})
-    bridge = module.Bridge(module.TB.Store(tmp_path / "b.db"), bot, None, operator_id=1, helm=tmp_path,
-                           clock=lambda: 1000.0)
-    if conflict:
-        bridge.store.put("conflict_until", "1300")
-    calls = []
-    monkeypatch.setattr(bridge, "refresh_sessions", lambda: calls.append("sessions") or {})
-    monkeypatch.setattr(bridge, "handle_inbound", lambda live: calls.append("inbound"))
-    monkeypatch.setattr(bridge, "watch", lambda live: calls.append("watch"))
-    bridge.cycle(0)
-    assert calls == ([] if conflict else ["sessions", "inbound", "watch"]), calls
+# HOS-493 (2026-12-06): the gate read the command line only, so a send or a
+# push inside a shell script the command ran passed with no operator word
+# (MEASURED in yard w209: `bash record-send.sh`, a wrapper around
+# send-email.py). The scripts are written under `tmp_path`, handed over as the
+# payload `cwd`, and never executed.
+WRAP_SEND = ".venv/bin/python scripts/send-email.py --to a@example.invalid --subject s --body b"
+SCRIPT_FILES = {
+    "wrap2.sh": WRAP_SEND + "\n",
+    "wrap.sh": WRAP_SEND + " --dry-run\n",
+    "outer.sh": "#!/bin/sh\nbash wrap2.sh\n",
+    "bash": "print(1)\n", "python": "#!/bin/sh\nexec \"$@\"\n",
+}
+SCRIPT_REFUSED = ["bash wrap2.sh", "nohup ./outer.sh", "bash missing.sh", "exec -a python bash wrap2.sh",
+                  "./python bash wrap2.sh", "cp /usr/bin/env ./py && ./py bash wrap2.sh"]
+SCRIPT_ALLOWED = ["bash wrap.sh", "cat wrap2.sh", "bash -n wrap2.sh", "python3 ./bash missing.sh",
+                  "bash -lc 'git status'", "bash <<'EOF'\necho hi\nEOF"]
+SCRIPT_REFUSED_FLOOR = 6
+SCRIPT_ALLOWED_FLOOR = 6
+
+
+def test_a_send_inside_a_shell_script_the_command_runs_needs_the_operators_word(
+        dispatch, tmp_path):
+    assert len(SCRIPT_REFUSED) >= SCRIPT_REFUSED_FLOOR, "script refusal cases came back short"
+    assert len(SCRIPT_ALLOWED) >= SCRIPT_ALLOWED_FLOOR, "script acceptance cases came back short"
+    work = tmp_path / "work"
+    work.mkdir()
+    for name, text in SCRIPT_FILES.items():
+        (work / name).write_text(text, encoding="utf-8")
+    (work / "outer.sh").chmod(0o755)
+
+    def decide(tag: str, command: str, prompt: str):
+        path = _transcript(tmp_path / f"{tag}.jsonl", prompt)
+        return dispatch.check_release_gate(
+            {"tool_name": "Bash", "tool_input": {"command": command},
+             "transcript_path": str(path), "cwd": str(work)})
+
+    survivors = [c for i, c in enumerate(SCRIPT_REFUSED)
+                 if decide(f"script-refuse-{i}", c, NEUTRAL) is None]
+    assert not survivors, f"the release gate released on {survivors}"
+    deaf = [c for i, c in enumerate(SCRIPT_REFUSED)
+            if decide(f"script-asked-{i}", c, SEND) is not None]
+    assert not deaf, f"the release gate did not hear the operator on {deaf}"
+    over = [c for i, c in enumerate(SCRIPT_ALLOWED)
+            if decide(f"script-allow-{i}", c, NEUTRAL) is not None]
+    assert not over, f"the release gate refused a harmless command: {over}"

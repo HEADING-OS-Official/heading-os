@@ -64,8 +64,8 @@ Perform a reflective pass over memory files. Synthesize recent learnings into du
   ```bash
   .venv/bin/python -c "from scripts.utils.workspace import get_auto_memory_dir; print(get_auto_memory_dir())"
   ```
-  This is the authoritative store. Do NOT operate on the native harness store `~/.claude/projects/<project-slug>/memory/` - `memory-reconcile.py` re-syncs from the canonical dir at SessionStart.
-- **Index file:** `MEMORY.md` (inside that dir, 200-line and 25000-unit budget). Since 2026-09-20 it is a router plus the rules whose violation cannot be undone. It links no individual record. Read it. Never write into it. Only the operator puts a line there.
+  This is the authoritative store. Do NOT operate on the native harness store `~/.claude/projects/<project-slug>/memory/` - nothing syncs it any more (memory-reconcile retired 2026-12-03); the canonical dir is the only store.
+- **Index file:** `MEMORY.md` (inside that dir, 200-line and 25000-unit budget). Since 2026-09-20 it is a router plus the rules whose violation cannot be undone. It links no individual record. Read it. Never write into it. Only the operator puts a line there. A pointer line (`- [Title](file.md)`) written into it is moved to `MEMORY-catalog.md` beside it by `.claude/hooks/memory-index-contract.py`; the catalog is not loaded at session start.
 - **Transcripts:** `~/.claude/projects/<project-slug>/*.jsonl`
 - **Context7:** `.venv/bin/python scripts/context7.py "<library>" "<topic>"`
 - **Security rules:** `.claude/rules/security.md`. Engine code, so every clone has it.
@@ -230,7 +230,7 @@ Write or update memory files based on signals gathered in Phase 1. Every write m
 
 6. **Fix contradictions at the source:** If a memory file contains a fact that is now wrong, edit the file directly. Don't leave stale information.
 
-7. **Superseding a memory means editing it, not removing it.** When a fact is replaced, rewrite the file in place so the current fact stands and the record survives. Retiring a file outright happens ONLY on an explicit instruction from the operator ("delete this memory"). Use `.venv/bin/python scripts/retire-memory.py <name.md>` for it, which removes the file from the canonical store AND every native harness store. A plain `rm` on one store alone is resurrected at the next SessionStart, because `memory-reconcile.py` never propagates a delete.
+7. **Superseding a memory means editing it, not removing it.** When a fact is replaced, rewrite the file in place so the current fact stands and the record survives. Retiring a file outright happens ONLY on an explicit instruction from the operator ("delete this memory"). Use `.venv/bin/python scripts/retire-memory.py <name.md>` for it, which removes the file from the canonical store AND every native harness store. A plain rm is no longer resurrected: memory-reconcile was retired on 2026-12-03. Still retire through retire_memory. Then the per-project copies and the index stay consistent.
 
 8. **Do not stamp `expires:`.** Auto-memory is never retired on a clock. A fact whose relevance ends on a known date is rewritten to say so, not scheduled for deletion. There is no auto-retire script or timer.
 

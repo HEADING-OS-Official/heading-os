@@ -47,6 +47,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Workspace import bootstrap (per development-standards.md)
@@ -233,7 +234,7 @@ def gather_live_signals(engine_root: Path, data_root: Path, *, refresh: bool = F
     """
     if cache_dir is None:
         cache_dir = resolve_autoheal_dir()
-    return [
+    signals = [
         ops.backup_state(engine_root, data_root),
         ops.weekly_review_state(data_root),
         ops.odin_cadence_state(engine_root),
@@ -255,7 +256,29 @@ def gather_live_signals(engine_root: Path, data_root: Path, *, refresh: bool = F
         ops.disabled_timers_state(),
         ops.mcp_liveness_state(cache_dir, refresh, start_stdio, engine_root),
         ops.update_telemetry_state(data_root),
+        # After the MCP probes, which record the laptop-side network errors it reads.
+        ops.laptop_offline_state(),
     ]
+    return _cover_offline(signals)
+
+
+def _cover_offline(signals: list[dict]) -> list[dict]:
+    """When the laptop is offline (HOS-475), lower the MCP servers it could not reach.
+
+    The roll-up names the laptop's network as the cause, so each HTTP MCP server
+    whose host is among the hosts the laptop failed to reach is lowered to ok and
+    marked "(covered by laptop offline)". Ollama signals are not lowered.
+    """
+    if not any(s.get("key") == "laptop_offline" and s.get("severity") == "high" for s in signals):
+        return signals
+    try:
+        from scripts.utils import presence
+        _window, hosts = presence.offline_hosts(datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001 - presence unreadable: every line stays as measured
+        print(f"ops-radar: offline hosts not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return signals
+    return [ops.lower_covered_mcp(s, hosts) if s.get("key") == "mcp_liveness" else s
+            for s in signals]
 
 
 def autoheal_signals(signals: list[dict], autoheal: dict) -> list[dict]:
@@ -681,6 +704,14 @@ def main(argv=None) -> int:
         return cmd_crunch(args, state_dir)
     if args.cmd == "heal":
         return cmd_heal(args, autoheal_dir, engine_root, data_root)
+
+    # HOS-475: send the presence gate's held alerts whose grace ended.
+    try:
+        from scripts.utils import presence
+        for key, outcome in presence.release_due(datetime.now(timezone.utc)):
+            print(f"ops-radar: held alert {key}: {outcome}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - a failed release is retried by the next caller
+        print(f"ops-radar: held alerts not released ({type(exc).__name__}: {exc})", file=sys.stderr)
 
     # Default: assess + render.
     result = assess(engine_root, data_root, state_dir, autoheal_dir=autoheal_dir,

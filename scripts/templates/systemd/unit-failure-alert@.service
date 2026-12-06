@@ -6,9 +6,20 @@ After=network-online.target
 # This unit deliberately carries no OnFailure= of its own: a failing alert run
 # must not start another alert run. It shows in
 # `systemctl --user --failed` instead, which ops-radar's failed_units signal reads.
+# No start limit (HOS-480): every OnFailure start counted toward it, the
+# repeats the script itself suppresses included, so the old limit (4 per
+# 1800 s) refused new alerts; on 2026-12-04 it refused 27 starts. The flood
+# control is the script's own dedup and the watchdog grouping of HOS-478.
+# Accepted consequence: the script exits 1 when a message was NOT SENT, so an
+# instance whose send keeps failing (a Telegram outage, say) retries every
+# RestartSec until it gets through: one try per instance per 5 minutes, the
+# intended delivery retry.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=300
 WorkingDirectory={{WORKSPACE}}
 # Quoted, as in update-manager.service: an unquoted path containing a space is
 # split into two arguments.

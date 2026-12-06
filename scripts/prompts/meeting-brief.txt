@@ -1,0 +1,22 @@
+You prepare a brief for a meeting tomorrow. Use ONLY the records below. Do not invent any fact, name, title, date or number; when the records say nothing about something, write "not in the records".
+
+Write in plain English, short, with these four headings:
+1. Who they are: each external attendee, from the CRM card and the mail lines.
+2. History: what has happened between us so far, from the mail lines and the threads.
+3. Open items: anything promised, asked or unanswered on either side.
+4. Three calibrated questions to ask in the meeting: open "how" or "what" questions, no yes/no questions.
+
+The meeting:
+{event}
+
+External attendees:
+{attendees}
+
+CRM cards:
+{cards}
+
+Active business threads:
+{threads}
+
+Recent mail lines naming the attendees:
+{mail}

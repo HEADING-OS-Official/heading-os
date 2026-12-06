@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.utils import reminders_store as rs  # noqa: E402
 from scripts.utils.workspace import get_default_tz, get_workspace_root  # noqa: E402
 from scripts.utils.paths import load_env  # noqa: E402
-from scripts.utils import telegram_notify  # noqa: E402
+from scripts.utils import morning_outbox, telegram_notify  # noqa: E402
 
 # Unconfigured default when no env target is set -- never a send attempt
 # (Telegram's own-account "me"/Saved Messages sentinel is not a valid
@@ -94,6 +94,12 @@ def _telegram_sender():
         return _no_target
 
     def _send(message: str) -> bool:
+        # HOS-479: a due reminder joins the 08:00 morning package (this timer
+        # fires at 07:45; the store has no time-of-day field). Queued counts as
+        # sent, so send_due marks it fired; False means not queued and it goes
+        # directly, as before.
+        if morning_outbox.add("reminders-notify", message, late="direct"):
+            return True
         if not telegram_notify.notify(recipient, message):
             _log("telegram send failed (see telegram_notify log); /prime will backstop")
             return False

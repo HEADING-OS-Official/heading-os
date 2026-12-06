@@ -180,8 +180,8 @@ Do NOT continue implementation, do NOT call `/compact`, do NOT clear the session
 
 ## Freeing the context: the menu and /second-wind
 
-The Stop hook shows one menu at the first threshold (45%) and a last call at the
-second (55%), each once. The menu offers `/second-wind` and "Continue as is".
+The Stop hook shows one menu at the first threshold (35%) and a last call at the
+second (40%), each once. The menu offers `/second-wind` and "Continue as is".
 `/second-wind` writes a handoff like this skill does. The hook then sends
 `/clear` when nothing runs in the background. It sends `/compact` when `/loop`,
 cron, `/goal`, background agents or monitors run. Claude Code compacts by itself near

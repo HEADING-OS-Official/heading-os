@@ -218,7 +218,7 @@ Some checks only give advice and never block:
 | `turn-check.py` | End of each turn | Runs a fast check (compile, import, matching tests) on the Python files this session changed. If it fails, it holds the turn once with the failure text, so Claude fixes it or says why not. |
 | `hindsight-shown.py` | End of each turn | Only with Hindsight: when Hindsight supplied facts and the answer does not show them, it holds the turn once. The answer must contain "From Hindsight memory", a line starting "Hindsight:", or "from snapshot of". |
 | `yard-watch.py` | End of each turn, HELM only | At most every five minutes, names yards that are dead, stalled, ready to merge, or unknown. It starts nothing. |
-| `checkpoint-statusline.py`, `checkpoint-offer.py`, `checkpoint-save.py`, `checkpoint-inject.py` | Status line, end of turn, after compaction, after `/clear` | Track how full the context is. At 45% and 55% they offer `/second-wind`, which saves a handoff and clears the context. After a compaction or a clear they put the handoff and the saved instruction back. |
+| `checkpoint-statusline.py`, `checkpoint-offer.py`, `checkpoint-save.py`, `checkpoint-inject.py` | Status line, end of turn, after compaction, after `/clear` | Track how full the context is. At 35% and 40% they offer `/second-wind`, which saves a handoff and clears the context. After a compaction or a clear they put the handoff and the saved instruction back. |
 
 **Permission denials.** The settings template also tells Claude Code to refuse some commands outright, with no hook involved: `git push --force`, `git push -f`, `git push --force-with-lease`, `git commit --no-verify`, `git commit -n`, `rm -rf /`, and reading `.env`, `.sessions/`, `*.pem`, `*.key` and `.credentials.json`.
 

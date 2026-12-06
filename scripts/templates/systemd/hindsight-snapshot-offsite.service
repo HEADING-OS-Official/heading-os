@@ -3,9 +3,13 @@ Description=Encrypted off-machine copies of the Hindsight snapshot and the machi
 After=network-online.target hindsight-snapshot.service
 Wants=network-online.target
 OnFailure=unit-failure-alert@%n.service
+StartLimitIntervalSec=1800
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=120
 WorkingDirectory={{WORKSPACE}}
 # Archives `current/` of `runtime:hindsight-snapshot/cache` under the snapshot's own lock,
 # encrypts it with gpg (passphrase file named by HINDSIGHT_OFFSITE_PASSPHRASE_FILE in .env),

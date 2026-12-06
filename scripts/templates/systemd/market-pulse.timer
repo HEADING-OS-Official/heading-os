@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly market pulse (Sunday 09:00, configured timezone; HOS-442)
+
+[Timer]
+# Sunday at 09:00. Persistent=true runs a fire missed while the host was off on
+# the next boot.
+OnCalendar=Sun *-*-* 09:00:00 {{TZ}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

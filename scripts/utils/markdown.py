@@ -441,13 +441,19 @@ def split_table_row(line: str) -> List[str]:
     after the blank shifted one column left: Owner showed the company, health
     showed a number. Splitting on the pipes and dropping only the two outside
     the first and last pipe keeps the columns lined up.
+
+    A pipe escaped as `\\|` is text inside its cell, as GFM reads it, and comes
+    back as a plain `|`. Splitting on every pipe gave a row whose note quoted a
+    mail subject such as `'Acme \\| Project X'` an extra cell per escape, so its
+    last columns held fragments of the note (MEASURED 2026-11-27 on a pipeline
+    row with two escapes: 10 cells against a header of 8; after the fix, 8).
     """
-    cells = line.split("|")
+    cells = re.split(r"(?<!\\)\|", line)
     if cells and not cells[0].strip():
         cells = cells[1:]
     if cells and not cells[-1].strip():
         cells = cells[:-1]
-    return [c.strip() for c in cells]
+    return [c.replace("\\|", "|").strip() for c in cells]
 
 
 def parse_md_table(text: str, header_pattern: Optional[str] = None, *,

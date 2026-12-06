@@ -55,6 +55,7 @@ fi
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
     systemctl --user disable --now proxy-usage-dashboard.timer 2>/dev/null || true
+    systemctl --user stop proxy-usage-dashboard.service 2>/dev/null || true
     rm -f "$DEST_DIR/proxy-usage-dashboard.service" "$DEST_DIR/proxy-usage-dashboard.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     echo "  [ok] proxy-usage-dashboard.timer uninstalled."

@@ -26,6 +26,10 @@ __pycache__/
 *.pyc
 *.pyo
 
+# REBUILDABLE: the Node packages, installed from package-lock.json by
+# `npm ci --ignore-scripts` (StatiCrypt for scripts/html-protect.py).
+node_modules/
+
 # REBUILDABLE: pytest-cov artifacts.
 .coverage
 .coverage.*
@@ -339,7 +343,10 @@ config/skill-custom/*.user.toml
 # OPERATIONAL DATA: the per-worktree bootstrap receipt and the two pytest logs
 # yard-bootstrap.sh writes (scripts/herdr/heading-os-yard/). Worthless in any
 # other checkout. Literal names on purpose: `.claude/` is mostly tracked source.
+# `.yard-agent-refusal` is the same kind: the reason yard-bootstrap.sh refused
+# the agent command at step 11 (HOS-434), operational data.
 .claude/.yard-bootstrap-status
+.claude/.yard-agent-refusal
 .claude/.yard-bootstrap-tree-clean.log
 .claude/.yard-bootstrap-canary.log
 

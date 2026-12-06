@@ -1065,8 +1065,12 @@ CURATED_CATEGORIES = ("companies", "events", "codenames", "competitors",
 # are deliberately absent: `_harvest_person_slugs` already emits every contact
 # slug as `crm-slug`.
 
-# The index is not a record, and its name is public engine vocabulary.
-RECORD_NAME_EXCLUDED = frozenset({"MEMORY.md"})
+# The index and its pointer catalog are not records, and their names are public
+# engine vocabulary. `.claude/hooks/memory-index-contract.py` moves every pointer
+# line out of `MEMORY.md` into `MEMORY-catalog.md` beside it (HOS-472), so every
+# reader that walks the store's `*.md` as records excludes both, by this one set.
+INDEX_FILE_NAMES = frozenset({"MEMORY.md", "MEMORY-catalog.md"})
+RECORD_NAME_EXCLUDED = INDEX_FILE_NAMES
 
 
 def _harvest_record_names(data_root: Path, tokens: dict[str, str]) -> None:

@@ -1,0 +1,30 @@
+[Unit]
+Description=HEADING OS meeting offload: OBS recordings transcribed and analysed on the AI server, results collected into the meeting records (HOS-463, HOS-464)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+# No restart: a restart would repeat uploads and model calls. A failed recording or job is
+# recorded in the offload ledger and retried by a later run, at most three attempts.
+Restart=no
+WorkingDirectory={{WORKSPACE}}
+# Reads the recordings in MEETING_RECORDINGS_DIR (read only: never moved,
+# renamed, written or deleted). For each new recording matched to a calendar
+# event it extracts the audio locally, uploads it over ssh to the host in
+# MEETING_OFFLOAD_SSH_HOST and starts the worker there. Finished results are
+# collected after a checksum check into the same records the meeting loop
+# writes; after a collection it runs `commitments.py extract --source meeting`.
+# Sends nothing to anyone. A recording or job that failed is retried by a later
+# run, at most three attempts.
+# Exit codes: 0 the run finished (also when MEETING_RECORDINGS_DIR or
+# MEETING_OFFLOAD_SSH_HOST is unset); 1 the recordings folder is set but missing
+# or has a symlinked component, or the inference queue refused in laptop
+# analysis; 2 a bad setting.
+# No start timeout: the commitments extract a collection starts has its own 6-hour limit.
+# A later fire does not start while this run is still active.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/meeting-offload.py run
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal
