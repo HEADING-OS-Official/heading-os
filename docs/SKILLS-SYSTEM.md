@@ -1,10 +1,10 @@
 # Skills: System, quality and maintenance
 
-These skills look after HEADING OS itself rather than your business. They set up a fresh install, back it up and keep it in step with GitHub, give a second, harder look at a claim, a draft, a plan or a piece of code, watch your mail and Telegram in the background, and keep the memory store in order. Most of them start only when you type the command, because each one either writes to your records, runs something live, or costs real time. For the full list of skills and how a skill is called, see `SKILLS.md`.
+These skills look after HEADING OS itself rather than your business. They set up a fresh install, back it up and keep it in step with GitHub, give a second, harder look at a claim, a draft, a plan or a piece of code, watch your mail and Telegram in the background, keep the memory store in order, and make a password-protected copy of an HTML page. Most of them start only when you type the command, because each one either writes to your records, runs something live, or costs real time. For the full list of skills and how a skill is called, see `SKILLS.md`.
 
 ## /setup-wizard
 
-Personalises a fresh HEADING OS clone by asking you 18 questions, one at a time, and writing your answers into the right files. For short questions it saves what you type. For the bigger ones (your voice, who you are, your business) it drafts a 200 to 400 word document from your short answer and shows it to you before saving. API keys are written into `.env`, and the wizard shows them back to you masked. When you run it again, it opens a dashboard with your completion percentage and lets you edit any answer, walk through all of them again, or re-apply the saved answers to the files. Your answers are kept in `.setup/answers.json`.
+Personalises a fresh HEADING OS clone by asking you 16 questions, one at a time, and writing your answers into the right files. The questions cover your company, you, your product, your team, your core values, your voice, your personal and business background, and your calendar policy. For short questions it saves what you type. For the bigger ones (your voice, who you are, your business) it drafts a 200 to 400 word document from your short answer, and a 100 to 200 word one for your calendar policy, and shows it to you before saving. It never takes a key or password in the chat: a secret is set in your own terminal with `.venv/bin/python scripts/heading-secrets.py set <NAME>`, which writes it to `.env`, and if you paste one into the chat anyway, the wizard tells you to replace that key with a new one. When you run it again, it opens a dashboard with your completion percentage and lets you edit any answer, walk through all of them again, or re-apply the saved answers to the files. Your answers are kept in `.setup/answers.json`.
 
 **How to call it.** `/setup-wizard`, with no arguments. Only the typed command starts it; plain words do not. Inside the wizard you can type `skip`, `example` or `help` at any question. On a draft you answer `y` (save), `t` (tell it what to tweak), `r` (redraft from a new short answer) or `s` (skip). On the dashboard you type a row number, `all`, `apply` or `done`.
 
@@ -12,7 +12,7 @@ Personalises a fresh HEADING OS clone by asking you 18 questions, one at a time,
 
 ```text
 You:        /setup-wizard
-Assistant:  Welcome. I'll ask you ~18 questions to set up your workspace.
+Assistant:  Welcome. I'll ask you ~16 questions to set up your workspace.
             Q3 of 18 - Your voice
             How would you describe the way you write?
             Your answer: _
@@ -21,7 +21,7 @@ Assistant:  Drafting your voice guide... [draft shown]
             Does this sound like you?  [y] [t] [r] [s]
 ```
 
-**What it needs.** Nothing beyond the core install (`INSTALL.md`). Every write goes through `scripts/apply-wizard-answers.py`, which is the only thing allowed to touch `.setup/answers.json`. For a key, the wizard can optionally check that it works with one call through `scripts/wizard-verify-key.py`; the default answer is no, and that check is the wizard's only network call. It refuses to run, and stops at once, if it detects the original master workspace instead of a public clone.
+**What it needs.** Nothing beyond the core install (`INSTALL.md`). Every write goes through `scripts/apply-wizard-answers.py`, which is the only thing allowed to touch `.setup/answers.json`. The wizard makes no network calls. It refuses to run, and stops at once, if it detects the original master workspace instead of a public clone. Skipping a question that already has an answer would discard that answer, so the wizard asks you before it does.
 
 **When not to use it.** To change your settings or records after setup, edit them directly or run the wizard again. To load your context at the start of a session, use `/prime`.
 
@@ -65,11 +65,11 @@ Assistant:  Data repository: committed 6 files, pushed, verified [0 0].
 
 **What it needs.** `GH_TOKEN` in `.env`, and a private GitHub remote for each repository. It runs only from HELM, your main copy of the engine; in a yard the script refuses (see `YARDS.md`). If it ends with `Partial: N of M repo(s) not pushed`, the others were pushed and the skipped one is still committed locally. If it ends with `NOTHING PUSHED`, there is no new copy off the machine. Either way the skill names the repository and the reason. If the script cannot run at all, the skill stops and reports the error; it never falls back to a plain `git push`.
 
-**When not to use it.** To fetch updates from GitHub, use `/backup pull` or its short name `/sync`. No single command pulls and then backs up any more: type `/sync`, then `/backup`.
+**When not to use it.** To fetch updates from GitHub, use `/backup pull` or its short name `/sync`. To pull and then back up, type `/sync`, then `/backup`.
 
 ## /sync
 
-Brings your copy up to date. It is the short name of `/backup pull`: it runs `git pull --ff-only` on the engine and on the data repository, so a local history that has drifted apart shows up as a plain error instead of a silent merge. It commits nothing and pushes nothing. It no longer backs up after the pull, and the form `/sync backup` is removed. It never deletes files, and never forces, merges, rebases or resets to make a pull succeed.
+Brings your copy up to date. It is the short name of `/backup pull`: it runs `git pull --ff-only` on the engine and on the data repository, so a local history that has drifted apart shows up as a plain error instead of a silent merge. It commits nothing and pushes nothing. It does not back up after the pull. It never deletes files, and never forces, merges, rebases or resets to make a pull succeed.
 
 **How to call it.** `/sync`, with no arguments; typing an argument makes it say that it takes none, and stop. Only the typed command starts it; plain words do not.
 
@@ -155,9 +155,9 @@ Assistant:  This deliverable should follow the decision-note arc; its primary ru
 
 ## /scrutinize
 
-A strict review gate. It checks a target against a fixed list of checks, then lists findings, each with a severity, a confidence score from 0 to 100, the evidence and a concrete fix. Before showing them, it tries to knock its own findings down: other models argue each serious finding, and the ones that do not hold up are dropped. Findings below confidence 75 are hidden unless you ask. Nothing is changed until you approve. For anything other than a plan, the report is saved as `YYYY-MM-DD-<slug>.md` under the registry name `scrutiny-sheets`.
+A strict review gate. It checks a target with a Validate, Identify, Improve, Adjust pass, then lists findings, each with a severity, a confidence score from 0 to 100, the evidence and a concrete fix. Before showing them, it tries to knock its own findings down: judges from three model families (Claude, Kimi and ChatGPT) argue the findings, and the ones that do not hold up are dropped. Findings below confidence 75, and the ones the judges could not settle, are listed in a separate "Not proposed" section after the approval block. A code target also gets an outside code reviewer, and a plan also gets a `/goldfish` cold read. Nothing is changed until you approve. Every report is saved as `YYYY-MM-DD-<slug>.md` under the registry name `scrutiny-sheets`.
 
-**How to call it.** `/scrutinize [target] [flags]`. The target is `plan`, `execution` (your uncommitted changes and this session's commits), `file:<path>`, `dir:<path>`, `workspace`, or `trajectory:<run_id>`; leave it out and the skill works out the target and asks you to confirm. Flags: `--relentless` (apply every fix and loop, up to 10 rounds; not for plans), `--no-refute` (skip the knock-down step), `--include-low-confidence`, `--include-ambiguous`, `--no-code-review`. Only the typed command starts it; plain words do not. You answer with `approve all`, `approve <ids>`, `reject <ids>`, `revise <id>: <note>`, `skip <ids>` or `flag-as-fp <ids>`; anything else means it waits.
+**How to call it.** `/scrutinize [target] [flags]`. The target is `execution` (your uncommitted changes and this session's commits), `file:<path>`, `dir:<path>`, `workspace`, or `trajectory:<run_id>` (a run recorded by `/implement`). A plan is reviewed as `file:<path of the plan>`. Leave the target out and the skill works out the target and asks you to confirm. Two flags: `--relentless` (apply every fix and loop, up to 10 rounds; not for plans) and `--no-refute` (skip the knock-down step). Only the typed command starts it; plain words do not. You answer with `approve all`, `approve <ids>`, `reject all`, `revise <id>: <note>`, `skip <ids>` (approve everything except those) or `flag-as-fp <ids>` (mark them as false positives); anything else means it waits.
 
 **Example.**
 
@@ -170,13 +170,13 @@ Assistant:  Grade: NEEDS-REWORK. Refutation: 4 findings argued, 1 dropped.
 You:        approve H1, skip M1
 ```
 
-**What it needs.** The core install for a basic pass. The other models that argue findings (Kimi and ChatGPT) and the extra code reviewer (Kimi) are reached through CLIProxyAPI (`CLIPROXY.md`). Without the proxy the pass still runs: the code reviewer is skipped and noted, and the report says which model judged what and why.
+**What it needs.** The core install for a basic pass. The Kimi and ChatGPT judges and the outside code reviewer (Kimi) are reached through CLIProxyAPI (`CLIPROXY.md`). Without the proxy the pass still runs: the code reviewer is skipped and noted, the judging falls back to Claude alone, and the report says which model judged what and why.
 
 **When not to use it.** To reason through a decision, use `/deep-think`. For a quick contrarian take, use `/devil`. For a full audit report of the whole setup, use `/workspace-deep-audit`. It is not meant for checking a post or an email.
 
 ## /goldfish
 
-A cold read. It hands one document or change to a reviewer that starts with none of your conversation, none of the instruction files and no memory, and that reads only the document and a written standard for the kind of review you ask for. A reviewer who watched the work tends to repeat the author's reasoning; this one cannot, so it finds the gap between what you meant and what the page says. You then answer each finding as FIX (change it), CONTEST (the reviewer missed something it could have read) or ESCALATE (only you can decide). The report is saved as `YYYY-MM-DD-goldfish-<mode>-<slug>.md` under the registry name `scrutiny-sheets`.
+A cold read. It hands one document or change to a reviewer that starts with none of your conversation, none of the instruction files and no memory, and that reads only the document and a written standard for the kind of review you ask for. A reviewer who watched the work tends to repeat the author's reasoning; this one cannot, so it finds the gap between what you meant and what the page says. Each finding is then sorted as FIX (change it), CONTEST (the reviewer missed something it could have read) or ESCALATE (only you can decide). FIX items are applied at once when the document is the session's own draft, such as a plan, a brief or a report; for anything else the changes are listed and wait for your approval. After a BLOCKER or HIGH fix, the document gets one fresh re-review. The report is saved as `YYYY-MM-DD-goldfish-<mode>-<slug>.md` under the registry name `scrutiny-sheets`.
 
 **How to call it.** `/goldfish <mode> <path or this>`. The modes: `plan` (a plan before you approve it), `reader` (would a stranger act on it correctly: a brief, a handoff, a report, a proposal or a tender answer), `ready` (could someone carry it out without asking a single question), `proposal` (an initiative or investment, against the Heilmeier questions), `drift` (does a document still describe what the code does), `code` (a change, read without knowing what it was meant to do). Add `--as <audience>` to have it read as a given reader, and `--context <path>` to give it a file it may consult. Or say it in your own words: "goldfish review this", "cold read this", "would a stranger understand this".
 
@@ -189,7 +189,7 @@ Assistant:  ESCALATE 1: section 4 promises delivery "in Q3"; only you can say
             FIX 3, CONTEST 1, ESCALATE 1. Verdict: needs changes before it goes.
 ```
 
-**What it needs.** Nothing beyond the core install. The reviewer is the `goldfish` agent in `.claude/agents/`, so a session started before that file existed has to be restarted first; the skill says so and stops rather than fall back to an ordinary agent.
+**What it needs.** Nothing beyond the core install. The reviewer is the `goldfish` agent in `.claude/agents/`. If that agent is not loaded in the session, for example because the session started before the file existed, the skill tells you to start a new session and stops rather than fall back to an ordinary agent.
 
 **When not to use it.** For the full review gate, where other models argue each finding, use `/scrutinize`. For an opinion from other model families, use `/council`. To reorder a draft, use `/editorial-review`.
 
@@ -213,7 +213,7 @@ Assistant:  1. Define the Value
             You are at step 3: the plan for the Acme export is drafted, not yet reviewed.
 ```
 
-**What it needs.** Git, and for step 5 a yard (`YARDS.md`); the finished branch is reviewed in HELM with `scripts/review-branch.py`. No plugin is needed: steps 2, 3 and 5 no longer use the `superpowers` plugin. Steps 4 and 7 are always yours; the skill never takes them for you.
+**What it needs.** Git, and for step 5 a yard (`YARDS.md`); the finished branch is reviewed in HELM with `scripts/review-branch.py`. No plugin is needed. Steps 4 and 7 are always yours; the skill never takes them for you.
 
 **When not to use it.** For a typo or a config-only edit, skip it. To review finished work, use `/scrutinize`. To plan a smaller change, use `/create-plan`, then `/implement`.
 
@@ -221,7 +221,7 @@ Assistant:  1. Define the Value
 
 Starts, stops and checks Sentinel, a background program that watches your Exchange mail and your Telegram for urgent messages. It scores each message from 1 to 10, uses Claude to suggest an action (reply, forward, schedule, decide, FYI or escalate), and sends you an alert on Telegram when a score reaches the threshold, plus morning and evening digests. It also checks meeting invites against your calendar policy. Its log is kept under `runtime:sentinel/logs`.
 
-**How to call it.** `/sentinel` with no argument shows the status and starts nothing. `/sentinel start`, `/sentinel stop`, `/sentinel status`, `/sentinel logs` and `/sentinel config` do what they say. Only the typed command starts it; plain words do not. For a safe trial, `scripts/sentinel.py --test` runs one cycle in which nothing is sent, no invite is answered and nothing is saved.
+**How to call it.** `/sentinel` with no argument shows the status and starts nothing; Sentinel starts only when you say start. `/sentinel start`, `/sentinel stop`, `/sentinel status`, `/sentinel logs` and `/sentinel config` do what they say. Only the typed command starts it; plain words do not. For a safe trial, `scripts/sentinel.py --test` runs one cycle in which nothing is sent, no invite is answered and nothing is saved.
 
 **Example.**
 
@@ -232,7 +232,7 @@ Assistant:  Sentinel is running (PID 48213), last check 09:45.
             1 invite escalated to you. No errors in the log.
 ```
 
-**What it needs.** `ANTHROPIC_API_KEY`, `EXCHANGE_EMAIL`, `EXCHANGE_PASSWORD` and `EXCHANGE_SERVER` in `.env`. A signed-in Telegram session for reading (run the `setup` command of `/telegram` once). `TELEGRAM_NOTIFY_BOT_TOKEN` and `SENTINEL_TELEGRAM_TARGET` (or `ODIN_CADENCE_TELEGRAM_TARGET`) in `.env` for alerts; without them nothing is delivered. Settings live in `sentinel_config.yaml` under the registry name `data-config`, copied from `scripts/sentinel_config.example.yaml`. Be aware that the example file sets `calendar.auto_accept` and `calendar.auto_decline` to `true`, so Sentinel answers invites by itself: it accepts the ones that fit your policy and declines internal ones that do not, proposing another time. Invites from VIP and external senders are passed to you. Set both keys to `false` if you want to answer every invite yourself. It runs only from HELM, never from a yard (see `YARDS.md`).
+**What it needs.** `ANTHROPIC_API_KEY` or `CLIPROXY_API_KEY` (it uses `ANTHROPIC_API_KEY` when both are set), and `EXCHANGE_EMAIL`, `EXCHANGE_PASSWORD` and `EXCHANGE_SERVER`, in `.env`. A signed-in Telegram session for reading (run the `setup` command of `/telegram` once). `TELEGRAM_NOTIFY_BOT_TOKEN` and `SENTINEL_TELEGRAM_TARGET` (or `ODIN_CADENCE_TELEGRAM_TARGET`) in `.env` for alerts; without them nothing is delivered. Settings live in `sentinel_config.yaml` under the registry name `data-config`, copied from `scripts/sentinel_config.example.yaml`. The example file sets `calendar.auto_accept` and `calendar.auto_decline` to `false`, so Sentinel answers no invite by itself. Set them to `true` and it accepts the invites that fit your policy and declines internal ones that do not, proposing another time; invites from VIP and external senders are always passed to you. It runs only from HELM, never from a yard (see `YARDS.md`).
 
 **When not to use it.** To read or send Telegram messages yourself, use `/telegram`. For the morning overview, use `/dashboard`.
 
@@ -240,7 +240,7 @@ Assistant:  Sentinel is running (PID 48213), last check 09:45.
 
 Adds a short check under any answer built from several source files. It reports three things in a fixed `## Brain audit` footer: how recently each source was changed (anything over 90 days is marked `[STALE]`), where a named person or company appears across your records (email cache, OSINT dossiers, CRM, calendar cache), and where the sources contradict each other on numbers, status or relationships. It writes nothing and never stops the skill that called it; if a check fails, the footer says so.
 
-**How to call it.** `/brain-audit --sources <path1>,<path2> [--entity <name>] [--modalities <list>]`. Only the typed command or another skill starts it; plain words do not. `/meeting-prep` and `/odin consult` call it themselves at the end of their answers.
+**How to call it.** `/brain-audit --sources <path1>,<path2> [--entity <name>] [--modalities <list>]`. Only the typed command or another skill starts it; plain words do not. `/meeting-prep`, `/odin consult`, `/osint`, `/ceo-intel` and `/deep-research-advance` call it themselves at the end of their answers.
 
 **Example.**
 
@@ -308,7 +308,7 @@ Assistant:  ## Memory Dream - Consolidation Report
 
 The heaviest skill in HEADING OS: a full audit of your installation in an 8-section report. It takes stock of skills, rules, hooks, scripts, dependencies, records and security with up to 7 read-only agents, judges the architecture, checks every dependency pin against current versions, scores the setup against a 34-point best-practice list, compares it with other platforms, and ends with at most 25 prioritised recommendations, each with effort, impact and acceptance criteria. It changes no file in the workspace. It writes the report as Markdown plus HTML under the registry name `workspace-deep-audit` and adds an entry to an audit thread under `threads-business`.
 
-**How to call it.** `/workspace-deep-audit` for the full audit, which asks you to confirm first. `--mode=quick` skips the best-practice and competitor sections. `--mode=focus --focus=<area>` looks at one area: `skills`, `rules`, `deps`, `security`, `architecture` or `observability`. `--vs=<previous audit file>` adds before and after tables against an earlier run. Only the typed command starts it; plain words such as "run a full audit" do not.
+**How to call it.** `/workspace-deep-audit` for the full audit, which asks you to confirm first. `--mode=quick` skips the best-practice and competitor sections. `--mode=focus --focus=<area>` looks at one area: `skills`, `rules`, `deps`, `security`, `architecture` or `observability`. `--vs=<previous audit file>` adds before and after tables against an earlier run. Only the typed command starts it; plain words do not.
 
 **Example.**
 
@@ -321,6 +321,27 @@ Assistant:  Running workspace deep audit. Mode: focus. Focus: security.
             (2,140 words). HTML beside it. Top P0 items: none.
 ```
 
-**What it needs.** The core install. Dependency checks use Context7; the `context7` plugin ships switched off in `.claude/settings.json`, and when Context7 cannot be reached the report marks those pins as unvalidated and carries on. The competitor section needs a baseline file that a public clone does not have, so it is skipped and the report says so. Expect a full run to take 45 to 90 minutes and use a large amount of tokens; `--mode=quick` is about 20 minutes.
+**What it needs.** The core install. Dependency checks look up each pinned package in `requirements.txt` through `scripts/context7.py`; a package for which Context7 returns no version is marked UNVALIDATED and the audit carries on. The competitor section needs a baseline file that a public clone does not have, so it is skipped and the report says so. Expect a full run to take 45 to 90 minutes and use a large amount of tokens; `--mode=quick` is about 20 minutes.
 
 **When not to use it.** To review and fix one file, plan or change, use `/scrutinize`. For overdue manual tasks, use `/radar`. For the morning overview, use `/dashboard`. For the end-of-week review, use `/weekly-review`.
+
+## /protect-html
+
+Makes a password-protected copy of one HTML file you name, with StatiCrypt: the copy opens only after the password is typed in the browser. It runs `scripts/html-protect.py protect <file>` and writes `<name>-protected.html` beside the original. Before placing the copy, the command checks it: no text of the original is left in it, and the password decrypts it back exactly. The copy opens on a password screen with an "Access key" field and an "UNLOCK" button; a wrong key shows "Access denied. Check the key and try again." It only protects; sending or publishing the protected page is a separate step that waits for you every time.
+
+It encrypts HTML only. A PDF, a DOCX or any other file is refused, because StatiCrypt would copy it unencrypted. It also refuses a file that is not UTF-8, sits outside your data repository or does not exist, and it will not replace an existing protected copy unless you ask for that (`--force`). On any refusal or failure nothing is placed beside the original, and the message says why.
+
+**How to call it.** `/protect-html <html file>`. Or say it in your own words, for example: "protect this HTML", "password-protect this page", "encrypt this HTML file". With no file named, it asks for one and never guesses.
+
+**Example.**
+
+```text
+You:        /protect-html <draft folder>/acme-board-summary.html
+Assistant:  Protected copy written and checked: acme-board-summary-protected.html
+            (Linux and Windows paths printed). No text of the original is in it,
+            and the password opens it back exactly.
+```
+
+**What it needs.** StatiCrypt 3.5.4 installed in the engine folder, at `node_modules/.bin/staticrypt`; without it the command stops and says StatiCrypt is not installed. The password is `STATICRYPT_PASSWORD` in `.env`, at least 16 characters, which you set yourself. The skill never asks for the password in the chat, never puts it on a command line and never prints it. The browser decrypts the page with WebCrypto, so a page served from a web server needs HTTPS or localhost.
+
+**When not to use it.** For a PDF or DOCX, for sending or publishing the page, or for gpg or backup encryption: it does none of these.

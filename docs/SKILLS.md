@@ -1,6 +1,6 @@
 # Skills
 
-A skill is a ready-made procedure HEADING OS follows for one kind of job: preparing a meeting, drafting a reply, researching a company, writing a weekly review. HEADING OS Official ships 61 skills. Several of them take a mode word after the command, and the older one-purpose commands those modes replaced are removed (see "Some skills have modes" below). This page explains how to call them and lists every one, grouped by what it is for. Each group has its own page with the full description of each skill: what it does, how to call it, an example, what it needs, and when to use another skill instead.
+A skill is a ready-made procedure HEADING OS follows for one kind of job: preparing a meeting, drafting a reply, researching a company, writing a weekly review. HEADING OS Official ships 61 skills, and several of them take a mode word after the command (see "Some skills have modes" below). This page explains how to call them and lists every one, grouped by what it is for. Each group has its own page with the full description of each skill: what it does, how to call it, an example, what it needs, and when to use another skill instead.
 
 ## How to call a skill
 
@@ -10,14 +10,14 @@ There are two ways.
 
 ```text
 /meeting-prep Dana Whitfield, CFO of Northwind Logistics, contract renewal
-/devil 3 we should open a second office in Singapore this year
+/devil 3: we should open a second office in Singapore this year
 ```
 
 **Ask in your own words.** "Prepare me for my call with Dana at Northwind" reaches `/meeting-prep` without the command. No syntax to learn. HEADING OS matches your message against the phrases each skill lists, announces the skill it picked ("Using /meeting-prep for this"), and runs it. When two or three skills fit equally well, it shows a short numbered menu with one line about each skill and waits for you to choose, rather than guessing which one you meant. The matching table is `.claude/rules/skill-router.md` in the engine; it is generated from each skill's own file by `scripts/generate-skill-router.py`, so do not edit it by hand.
 
 **Some skills start only from the typed command.** Plain words never reach them. Many of them commit, push, clear the session, or run a long and costly job that you should decide to start yourself, on purpose, every single time; the others simply run when you type their name. That is deliberate. They are marked "typed only" in the tables below. At the time of writing they are `/backup`, `/brain-audit`, `/burst`, `/calibrate`, `/canopus`, `/clear-handover`, `/context7`, `/devil`, `/docparse`, `/dream`, `/google-contacts`, `/handover`, `/memory-hygiene`, `/osint-advanced`, `/pencil-export`, `/playwright`, `/prime`, `/radar`, `/scrutinize`, `/second-wind`, `/sentinel`, `/setup-browser-cookies`, `/setup-wizard`, `/sync`, `/teach` and `/workspace-deep-audit`.
 
-**Some skills have modes.** `/email-draft`, `/pitch`, `/image` and `/linkedin` each take a mode word after the command, such as `/email-draft reply`, `/pitch investor` or `/linkedin post`. `/osint` takes an output word the same way: `/osint versus` or `/osint snapshot`. Without the word, the skill picks from your request; the four with modes ask you when more than one fits. The older one-purpose commands are removed and no longer work when typed: use the mode instead. `/email-respond`, `/follow-up` and `/ceo-to-ceo` are now `/email-draft reply`, `/email-draft follow-up` and `/email-draft peer`. `/competitor-intel` and `/market-brief` are now `/osint versus` and `/osint snapshot`. `/investor-pitch`, `/investor-update` and `/keynote-deck` are now `/pitch investor`, `/pitch update` and `/pitch keynote`. `/image-prompt` and `/flux-image` are now `/image prompt` and `/image generate`. `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` are now `/linkedin post`, `/linkedin series` and `/linkedin archive`. `/event-debrief` is removed with no replacement command; `SKILLS-COMMUNICATION.md` shows what `/crm log` and `/email-draft follow-up` do after an event. A request in plain words still reaches the right mode.
+**Some skills have modes.** `/email-draft`, `/pitch`, `/image` and `/linkedin` each take a mode word after the command, such as `/email-draft reply`, `/pitch investor` or `/linkedin post`. `/osint` takes an output word the same way: `/osint versus` or `/osint snapshot`. Without the word, the skill picks from your request; the four with modes ask you when more than one fits. A request in plain words reaches the right mode too. After an event, log each person you met with `/crm log` and write to each of them with `/email-draft follow-up`; `SKILLS-COMMUNICATION.md` shows both.
 
 ## What skills need
 
@@ -54,7 +54,7 @@ Full descriptions: [SKILLS-COMMUNICATION.md](SKILLS-COMMUNICATION.md)
 | `/email-draft` | One email in your voice, in four modes: `new` (a new email from you to a named person), `reply` (a reply to an email you received), `follow-up` (a follow-up to one person after a meeting or event), `peer` (a letter to another company's CEO, written as one peer to another). |
 | `/telegram` | Reads and writes Telegram as your own account. Sends only on your order. |
 | `/mattermost` | Reads and writes Mattermost as your own account. Sends only on your order. |
-| `/crm` | Your personal CRM: one card per person, open commitments, an interaction log, and who is due a call. |
+| `/crm` | Your personal CRM: one card per person, open commitments, an interaction log, who is due a call, and cards back-filled from your Exchange mail. |
 | `/google-contacts` | Searches and edits your Google Contacts. Typed only. |
 
 ## Content, presentations and design
@@ -116,7 +116,7 @@ Full descriptions: [SKILLS-SYSTEM.md](SKILLS-SYSTEM.md)
 
 | Skill | What it does |
 |---|---|
-| `/setup-wizard` | Personalises a fresh installation with 18 questions. Typed only. |
+| `/setup-wizard` | Personalises a fresh installation with 16 questions. Typed only. |
 | `/calibrate` | Learns from the current session and proposes improvements. Typed only. |
 | `/backup` | Commits and pushes both repositories to their private GitHub remotes. `/backup pull` only pulls both from GitHub. Typed only. |
 | `/sync` | The short name of `/backup pull`: pulls both repositories from GitHub, and commits and pushes nothing. Typed only. |
@@ -131,7 +131,7 @@ Full descriptions: [SKILLS-SYSTEM.md](SKILLS-SYSTEM.md)
 | `/memory-hygiene` | Finds provable defects in the memory store and fixes none of them. Typed only. |
 | `/dream` | A careful tidy-up of the memory store, with your approval. Typed only. |
 | `/workspace-deep-audit` | A full audit of your installation in an eight-section report. Typed only. |
-| `/protect-html` | A password-protected copy of an HTML file. Described in `WHATS-NEW.md`, under 3.5.0, not on the group page. |
+| `/protect-html` | A password-protected copy of an HTML file, which opens only after the password is typed in the browser. |
 
 ## Skills from plugins
 

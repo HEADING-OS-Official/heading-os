@@ -1,19 +1,19 @@
 # CLIProxyAPI: one door to other AI models
 
-This guide shows you how to install CLIProxyAPI, set it up, sign in to each AI provider HEADING OS uses, connect it to the engine, and use it every day. CLIProxyAPI is part of every HEADING OS install. It serves the features that ask models other than Claude: second opinions, deep research checks and branch reviews.
+This guide shows you how to install CLIProxyAPI, set it up, sign in to each AI provider HEADING OS uses, connect it to the engine, and use it every day. CLIProxyAPI is part of every HEADING OS install. It serves the features that ask models other than Claude (second opinions, deep research checks and branch reviews), and the memory server's calls to Claude.
 
 A few words you will see below:
 
 - **Proxy** means a program that sits between two others and passes messages along. Here it sits between the engine and the AI providers.
 - **API** means the way one program asks another for something. "OpenAI-compatible API" means the proxy answers in the same format as OpenAI's own service, so one client works for every provider behind it.
 - **OAuth login** means you sign in through a web page in your browser, and the program keeps a token (a long-lived pass) instead of your password.
-- **The engine** is the HEADING OS code folder, `<parent>/.heading-os`. Its settings file is `<parent>/.heading-os/.env`. The default `<parent>` is `~/ai/claude-workspaces`. See `INSTALL.md`.
+- **The engine** is the HEADING OS code folder, `<target>/engine`. Its settings file is `<target>/engine/.env`. The installer's default `<target>` is `~/HeadingOS`. See `INSTALL.md`.
 - **Yard** means a separate git checkout of the engine for one task (see `YARDS.md`). The main engine folder is called the main clone.
 
 Run engine commands from the engine folder:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 ```
 
 ---
@@ -32,15 +32,18 @@ The address is written in the code (`PROXY_BASE_URL`). No setting changes it. So
 
 What uses the proxy:
 
-| Feature | What it does | Model it asks for |
+| Feature | What it does | Role it asks for |
 |---|---|---|
-| `/council` skill | Asks other models for a second opinion beside Claude's own. By default it asks Kimi only; `--gemini`, `--grok`, `--chatgpt` or `--all` add more voices. | Kimi: `k3.1-pro` (written in the skill itself). The others: the pins in `config/council-models.json`. |
-| `scripts/kimi-consult.py`, `scripts/chatgpt-consult.py`, `scripts/gemini-consult.py`, `scripts/grok-consult.py` | The four "voices" of the council. You can also run them yourself. | The pins in `config/council-models.json`, unless you pass `--model`. |
-| `/scrutinize` | Its judge voices. | The pins `kimi_reasoning` and `chatgpt_reasoning`. |
-| `/deep-research-advance` | Checks web research (fetched with Perplexity) by reasoning over it. | `k3`, or `kimi-for-coding` when the proxy does not offer `k3`. |
-| `scripts/review-branch.py` | Reviews a yard's branch before it is merged. | `gpt-6-astra` by default (configuration `astra-rules`); `--config k3-rules` uses `k3`. |
-| `scripts/hindsight-sync.py` | Part of the memory server sync (see `HINDSIGHT.md`). | `kimi-for-coding` |
-| `scripts/utils/llm_fallback.py` | A fallback when a Claude API call fails. | `kimi-for-coding`, then `gpt-6-astra` (from `config/llm_fallback.yaml`). |
+| `/council` skill | Asks other models for a second opinion beside Claude's own. By default it asks Kimi only; `--gemini`, `--grok`, `--chatgpt` or `--all` add more voices. | Kimi: `council-kimi-reasoning`, the deep model; when the proxy does not offer it, the skill skips the Kimi voice and says so. The others: `council-gemini`, `council-grok` and `council-chatgpt`. |
+| `scripts/kimi-consult.py`, `scripts/chatgpt-consult.py`, `scripts/gemini-consult.py`, `scripts/grok-consult.py` | The four "voices" of the council. You can also run them yourself. | Each script's own role (`council-kimi`, `council-chatgpt`, `council-gemini`, `council-grok`), unless you pass `--role` or `--model`. |
+| `/scrutinize` | Its judge voices. | `judge-kimi` and `judge-chatgpt`. |
+| `/deep-research-advance` | Checks web research (fetched with Perplexity) by reasoning over it. | `research-reasoner` at maximum reasoning effort, or `research-reasoner-degraded` when the proxy does not offer the first. |
+| `scripts/review-branch.py` | Reviews a yard's branch before it is merged. | `review-astra` by default (configuration `astra-rules`); `--config k3-rules` uses `review-k3`. |
+| `scripts/hindsight-sync.py` | Part of the memory server sync (see `HINDSIGHT.md`). | `sync-extractor` |
+| `scripts/engine-audit.py` | Audits the engine tree shard by shard with a model. | `audit-reasoner` |
+| `scripts/utils/llm_fallback.py` | A fallback when a Claude API call fails. | The `fallback-*` roles named in the chains of `config/llm_fallback.yaml`. |
+
+A role is a task name, not a model name. Section 5.1 explains the file that turns each role into a model.
 
 Every call through `call_model` also writes one line of token counts to a usage log in your data repository. `AGENTVIEW.md` shows how to read it.
 
@@ -53,17 +56,20 @@ Every call through `call_model` also writes one line of token counts to a usage 
 - Linux, WSL2 on Windows, or macOS.
 - `curl` and `tar` (both are present on almost every system).
 - An account with each provider you want to use:
-  - **ChatGPT** (OpenAI) for `gpt-6-astra`. The proxy signs in through OpenAI's Codex login.
-  - **Kimi** (Moonshot) for `kimi-for-coding`, `k3` and `k3.1-pro`. You need a Kimi plan that includes "Kimi for coding".
-  - **Gemini** (Google) for `gemini-3.8-flash-high`. The proxy signs in through Google Antigravity.
-  - **Grok** (xAI) for `grok-4.6`.
+  - **Claude** (Anthropic), your Claude subscription. The memory server reaches Claude through the proxy (see `HINDSIGHT.md`), so the installer asks for this sign-in.
+  - **ChatGPT** (OpenAI) for the Astra models. The proxy signs in through OpenAI's Codex login.
+  - **Kimi** (Moonshot). You need a Kimi plan that includes "Kimi for coding".
+  - **Gemini** (Google). The proxy signs in through Google Antigravity.
+  - **Grok** (xAI).
 - The HEADING OS engine installed (see `INSTALL.md`).
 
-You do not need all four providers. Each one you skip simply cannot answer. `/council` asks only Kimi unless you add other voices.
+You do not need all of ChatGPT, Kimi, Gemini and Grok. Each one you skip simply cannot answer. `/council` asks only Kimi unless you add other voices.
 
 ---
 
 ## 3. Install, step by step
+
+**The HEADING OS installer does sections 3 to 5 for you.** It downloads CLIProxyAPI 8.0.48, checks its checksum, and puts the program under `~/.local/share/heading-os/cliproxyapi/8.0.48/` and its settings in `~/.config/heading-os/cliproxyapi/config.yaml` (readable only by you, listening on `127.0.0.1:8317`). It writes the proxy key into the engine `.env` as `CLIPROXY_API_KEY`, installs the `cliproxyapi` service, and walks you through the sign-ins: Claude first (or later, with `--proxy-signin later`), then ChatGPT, Grok, Gemini and Kimi, each optional. Read on only when you set the proxy up by hand, or to understand what the installer did.
 
 The steps below put the program in the folder `~/cliproxyapi`. Use that folder. The engine's automatic updater (section 9) expects the program at exactly `~/cliproxyapi/cli-proxy-api`.
 
@@ -183,7 +189,7 @@ Each login is the same program with a login flag. It saves a token in `~/.cli-pr
 
 On WSL2 or a machine without a desktop, add `-no-browser`. The program then prints a web address instead of opening a browser; copy it into any browser, including the Windows one, and sign in there.
 
-**ChatGPT (for `gpt-6-astra`):**
+**ChatGPT (for the Astra models):**
 
 ```bash
 ~/cliproxyapi/cli-proxy-api -config ~/cliproxyapi/config.yaml -codex-login -no-browser
@@ -207,7 +213,7 @@ If the browser cannot return to your machine after you sign in, use the device-c
 ~/cliproxyapi/cli-proxy-api -config ~/cliproxyapi/config.yaml -antigravity-login -no-browser
 ```
 
-**Kimi.** Kimi works in a different way. The model names the engine uses (`kimi-for-coding`, `k3`, `k3.1-pro`) come from Kimi's coding service, which takes an API key rather than a browser login. On the setup this guide was checked against, Kimi is connected with such a key:
+**Kimi.** Kimi works in a different way. The Kimi models come from Kimi's coding service, which takes an API key rather than a browser login. The installer asks for that key, stores it in `.env` as `CLIPROXY_KIMI_API_KEY`, and writes the section below for you, with the model names listed under `proxy: kimi:` in your remote models file (section 5.1). To connect it by hand:
 
 1. In your Kimi account, open the settings of your "Kimi for coding" plan and copy its API key. We call it `<your-kimi-key>`.
 2. In `config.yaml`, find the line `# END API KEY EXAMPLES`. It closes a long block of commented examples. Directly below it, add this section. Indentation (the spaces at the start of each line) must be exactly as shown:
@@ -222,13 +228,11 @@ If the browser cannot return to your machine after you sign in, use the device-c
          keys:
            - api-key: "<your-kimi-key>"
          models:
-           - name: "kimi-for-coding"
-             alias: "kimi-for-coding"
-           - name: "k3"
-             alias: "k3"
-           - name: "k3.1-pro"
-             alias: "k3.1-pro"
+           - name: "<a Kimi model name>"
+             alias: "<the same name>"
    ```
+
+   Add one `name` and `alias` pair for each model your Kimi plan serves.
 
    Why `claude`? Kimi's coding service speaks the same language as Anthropic's API, so the proxy treats it like a Claude endpoint at another address. Why the `User-Agent` line? Kimi's coding service only answers programs that identify as a coding agent; on the checked setup the value starts with `KimiCLI/` followed by a version number.
 3. Stop the proxy (Ctrl+C in its window) and start it again (section 4.2), so it reads the new section.
@@ -236,9 +240,13 @@ If the browser cannot return to your machine after you sign in, use the device-c
 Two things about Kimi are not verified by this guide, and you should know them:
 
 - The block above follows the layout of `config.example.yaml` in CLIProxyAPI 8.0.44. The setup it was checked against uses the older layout of the same settings (a top-level `claude-api-key:` list), which this version still accepts.
-- The proxy also has two Kimi browser logins, `-kimi-login` (kimi.com) and `-kimi-ai-login` (Kimi.ai). Not documented yet: which model names they offer, and whether they include the three names the engine uses.
+- The proxy also has two Kimi browser logins, `-kimi-login` (kimi.com) and `-kimi-ai-login` (Kimi.ai). Not documented yet: which model names they offer.
 
-**Claude.** The proxy has `-claude-login`, but HEADING OS talks to Claude through Claude Code itself. You do not need it for anything in this guide.
+**Claude.** Sessions talk to Claude through Claude Code itself. The memory server's extraction reaches Claude through the proxy, so sign in with `-claude-login`:
+
+```bash
+~/cliproxyapi/cli-proxy-api -config ~/cliproxyapi/config.yaml -claude-login -no-browser
+```
 
 ### 4.4 Make it start by itself (Linux and WSL2)
 
@@ -280,7 +288,7 @@ On WSL2 this needs systemd. If `systemctl` says systemd is not running, add a `[
 
 ## 5. Connect it to HEADING OS
 
-1. Open `<parent>/.heading-os/.env` in a text editor.
+1. Open `<target>/engine/.env` in a text editor.
 2. Find the line `CLIPROXY_API_KEY=` and put your proxy key after the `=` sign:
 
    ```bash
@@ -293,48 +301,57 @@ On WSL2 this needs systemd. If `systemctl` says systemd is not running, add a `[
 
 Without `CLIPROXY_API_KEY`, every council voice stops at once with exit code 2 and this message: `CLIPROXY_API_KEY is missing from .env.`
 
-### 5.1 The model pins
+### 5.1 The remote models file: one role per task
 
-A "pin" is the exact model name a feature asks the proxy for. Every name must be one your proxy offers. Here is where each pin lives:
-
-| Pin | Default | Where it is |
-|---|---|---|
-| `gemini` | `gemini-3.8-flash-high` | `config/council-models.json` |
-| `grok` | `grok-4.6` | `config/council-models.json` |
-| `kimi` | `kimi-for-coding` | `config/council-models.json` |
-| `chatgpt` | `gpt-6-astra` | `config/council-models.json` |
-| `kimi_reasoning` | `k3.1-pro` | `config/council-models.json` (the `/scrutinize` judge) |
-| `chatgpt_reasoning` | `gpt-6-astra` | not in the file by default; the built-in value from `scripts/utils/council_models.py` is used |
-| `/council` Kimi voice | `k3.1-pro` | written in `.claude/skills/council/SKILL.md`; if the proxy does not offer it, the skill skips the Kimi voice and says so |
-| Branch review | `gpt-6-astra`, or `k3` | `scripts/utils/diff_review.py` |
-| Deep research reasoning | `k3`, else `kimi-for-coding` | `scripts/deep-research-advance.py` |
-| Memory sync | `kimi-for-coding` | `scripts/hindsight-sync.py` |
-| Claude fallback | `kimi-for-coding`, `gpt-6-astra` | `config/llm_fallback.yaml` |
-
-If `config/council-models.json` is missing or broken, each council pin falls back to its built-in value, so `/council` never breaks on a bad file.
-
-Change the council pins with the pin tool rather than by hand:
+No model name is written in the engine code. Every feature that calls a remote model asks for a **role**, and one file in your data repository says which model each role uses: the remote models file, registry name `remote-models`. The engine ships its empty template, `scripts/remote-models.example.yaml`, with the role names and no values. Print where your file goes, then copy the template there:
 
 ```bash
-.venv/bin/python scripts/council-models.py --show                    # print every pin
-.venv/bin/python scripts/council-models.py --get kimi                 # print one pin
-.venv/bin/python scripts/council-models.py --set grok=<model-name>    # change one pin
-.venv/bin/python scripts/council-models.py --set gemini=<a> chatgpt=<b>   # change two
-.venv/bin/python scripts/council-models.py --check                    # is each pin offered by the proxy?
+.venv/bin/python scripts/data-path.py path remote-models
+cp scripts/remote-models.example.yaml "$(.venv/bin/python scripts/data-path.py path remote-models)"
 ```
 
-`--check` asks the proxy for its list of models and reports each council pin as `ok`, `broken` (the proxy does not offer it) or `unknown` (the proxy did not answer). It only reads; it changes nothing. `--check --quiet` prints one line, empty when all is well. `--check --json` prints the result for other programs. An unknown pin name in `--set` or `--get` exits with code 2.
+Each role takes these fields, all optional:
+
+| Field | What it means |
+|---|---|
+| `id` | A fixed model name, exactly as your proxy lists it. It wins over `rule`. |
+| `rule` | Pick the model when the call is made: `newest-astra` takes the newest ChatGPT Astra model the proxy lists under owner `openai`; `claude-family` with `family` (`opus`, `sonnet`, `haiku` or `fable`) takes the newest Claude model of that family. |
+| `floor` | The model used only when the rule cannot be resolved, for example while the proxy's model list cannot be read. |
+| `route` | `proxy` (the default) or `anthropic`. The `review-sonnet`, `review-opus`, `review-judge` and `claude-*` roles are called through Anthropic. |
+| `private` | Absent means true: the caller may send private material, so the model must pass the trust check below. Only `council-grok` and `hindsight-extract-backend` may be `false`. |
+| `on_missing` | `skip` or `error`: what a caller does when the role names no usable model. Absent means `error`. |
+| `role`, `note` | A short label for `show`, and your own notes. No feature reads them. |
+
+The file also has two lists after `roles:`: `benchmarks`, model lists for two benchmark scripts, and `proxy: kimi:`, the Kimi model names the installer writes into the proxy's Kimi section (section 4.3).
+
+There are no built-in defaults. A role left empty makes its caller skip or stop, as its `on_missing` says. The file is read again when it changes, so an edit reaches the next call with no restart.
+
+**The trust check.** A role marked private may resolve only to a model of a trusted family: Claude, ChatGPT, Kimi, and one Gemini model, Gemini 4 Neon. The list lives in engine code (`TRUST_PATTERNS` in `scripts/utils/remote_models.py`); the file can choose inside it and never widen it. A refused model is never sent anything.
+
+Read and change the file with the models command rather than by hand:
+
+```bash
+.venv/bin/python scripts/models.py show                     # every local slot and every remote role
+.venv/bin/python scripts/models.py get council-kimi         # the model one role resolves to now
+.venv/bin/python scripts/models.py set council-grok=<model-name>          # change one role
+.venv/bin/python scripts/models.py set council-chatgpt.floor=<model-name> # change a floor
+.venv/bin/python scripts/models.py check                    # is each model offered and current?
+```
+
+`show` prints each role with where its model came from (`id`, `rule` or `floor`), whether it passes the trust check, and its `private` and `on_missing`; an empty or refused role is marked. `set` applies all its pairs or none, and refuses a model the trust check refuses for a private role. `check` only reads: it reports each checked model as `ok`, `stale` (an Astra role whose model is behind the newest Astra on the proxy), `broken` (the proxy does not offer it) or `unknown` (the proxy did not answer). `check --quiet` prints one line, empty when all is well; `check --json` prints the result for other programs. The exit codes of `get` and `set`: `0` success; `1` the role names no model and its `on_missing` is `skip`; `2` an unknown role or a malformed pair; `3` the trust check refused the model, or the role names no model and its `on_missing` is `error`, or the file cannot be read.
+
+The daily timer `council-models-check`, installed by `bash scripts/install-council-models-timer.sh`, runs the same check at 07:50 and sends you one line on Telegram only when a role is broken or stale. It never changes the file; adopting a new model is your `models.py set`.
 
 ### 5.2 See which models your proxy offers
 
 This prints every model name your proxy offers. It sends your key through standard input, so the key never appears in the list of running programs:
 
 ```bash
-KEY="$(sed -n 's/^CLIPROXY_API_KEY=//p' <parent>/.heading-os/.env | head -n 1)"
+KEY="$(sed -n 's/^CLIPROXY_API_KEY=//p' <target>/engine/.env | head -n 1)"
 printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -s -K - http://127.0.0.1:8317/v1/models | python3 -c "import json,sys; [print(m['id']) for m in json.load(sys.stdin)['data']]"
 ```
 
-Every pin from section 5.1 that you want to use must appear in this list.
+Every model your roles name (section 5.1) must appear in this list.
 
 ---
 
@@ -356,7 +373,7 @@ Examples:
 ```bash
 .venv/bin/python scripts/kimi-consult.py --mode independent --question "What are three risks of storing settings in environment variables?"
 .venv/bin/python scripts/chatgpt-consult.py --mode critique --draft "$(cat my-plan.md)" --context "A plan for a small internal tool."
-.venv/bin/python scripts/kimi-consult.py --mode independent --question "..." --model k3.1-pro --reasoning-effort high --max-tokens 12000
+.venv/bin/python scripts/kimi-consult.py --mode independent --question "..." --role council-kimi-reasoning --reasoning-effort high --max-tokens 12000
 ```
 
 Useful options, from each script's `--help`:
@@ -364,14 +381,17 @@ Useful options, from each script's `--help`:
 | Option | What it does |
 |---|---|
 | `--context "..."` | Extra background for either mode. |
-| `--model <name>` | Use another model than the pin, for this one call. |
+| `--role <role>` | Ask for another role of the remote models file, for this one call. |
+| `--model <name>` | Use this model name for this one call; it wins over `--role`. A private role still puts it through the trust check. |
 | `--temperature <n>` | How varied the answer is. Default 0.7 for independent, 0.4 for critique. |
 | `--max-tokens <n>` | The longest answer allowed. Default 8192. |
 | `--length-hint "..."` | The length request added to the prompt. Default `Aim for 200-400 words.` Pass `""` for "list every problem" tasks. |
 | `--timeout <seconds>` | The wait limit for one request. Raise it, for example to `480`, for a big critique. |
-| `--reasoning-effort` | Kimi: `low`, `high`, `max`. ChatGPT: `low`, `medium`, `high`, `xhigh`, `max`. Leave it out for `kimi-for-coding`. Gemini and Grok do not have it. |
+| `--reasoning-effort` | Kimi: `low`, `high`, `max`. ChatGPT: `low`, `medium`, `high`, `xhigh`, `max`. Leave it out for the fast Kimi role `council-kimi`. Gemini and Grok do not have it. |
 
 Tip: put a long draft in a file and pass it with `"$(cat file)"`. Typing a long text with backticks inside double quotes on the command line makes the shell run the backtick parts.
+
+The ChatGPT script calls Astra models only: it refuses any other model name with exit code 3, `--model` included.
 
 **Exit codes** of the four voice scripts: `0` the answer is printed; `2` a wrong argument or a missing key; `3` the call failed (network, rate limit, an unknown model, or a refused key).
 
@@ -385,13 +405,14 @@ Do these in order. Each one checks one layer.
 
 1. **The program runs.** On Linux and WSL2: `systemctl --user status cliproxyapi.service` must say `active (running)`. Otherwise check that the foreground window from section 4.2 is still open.
 2. **The key works.** Run the two lines from section 5.2. You must get a list of model names. If you get nothing, run the same with `-w '%{http_code}\n' -o /dev/null` added after `curl -s`: `200` is good, `401` means the key is wrong.
-3. **The pins are offered:**
+3. **The roles resolve and their models are offered:**
 
    ```bash
-   .venv/bin/python scripts/council-models.py --check
+   .venv/bin/python scripts/models.py show
+   .venv/bin/python scripts/models.py check
    ```
 
-   Every voice you plan to use must say `ok`. The last line reads `All council pins are current.` when all four are offered.
+   `show` must list a model, marked trusted, for every role you plan to use. In `check`, each of them must say `ok`; the last line reads `All checked models are current.` when nothing needs attention.
 4. **One real answer:**
 
    ```bash
@@ -408,11 +429,12 @@ Do these in order. Each one checks one layer.
 
 | What you see | Why, and what to do |
 |---|---|
-| `CLIPROXY_API_KEY is missing from .env` | Add the key to `<parent>/.heading-os/.env` (section 5). |
+| `CLIPROXY_API_KEY is missing from .env` | Add the key to `<target>/engine/.env` (section 5). |
 | `Proxy auth failed for <model>`, or HTTP `401` | The key in `.env` is not in `access.api-keys` in `config.yaml`, or has a typo or extra spaces. Copy it again. |
-| Exit code 3 and the error names an unknown or invalid model | A pin names a model your proxy does not offer. Compare section 5.2's list with `scripts/council-models.py --show`, then fix the pin with `--set`, or sign in to the missing provider. |
+| Exit code 3 and the error names an unknown or invalid model | A role names a model your proxy does not offer. Compare section 5.2's list with `scripts/models.py show`, then fix the role with `scripts/models.py set`, or sign in to the missing provider. |
+| A role is `(empty)` or `REFUSED` in `models.py show` | Fill it in the remote models file (section 5.1). A refused model failed the trust check; pick one from a trusted family. |
 | `Connection refused` | The proxy is not running, or it listens on another port. Start it (section 4.2 or 4.4) and check `server.port` is `8317`. |
-| `--check` says `unknown` for every pin | The proxy did not answer at all. Same fix as `Connection refused`. |
+| `models.py check` says `unknown` for every model | The proxy did not answer at all. Same fix as `Connection refused`. |
 | The proxy is reachable from other computers | `server.host` is empty. Set it to `"127.0.0.1"` and restart. |
 | A login opens no browser, or the browser cannot reach back | Add `-no-browser` and open the printed address yourself. For ChatGPT, use `-codex-device-login`. If a login needs a different local port for its return trip, `-oauth-callback-port <port>` sets it. |
 | Kimi answers with a refusal about the client | The `User-Agent` header in the Kimi section is missing or wrong (section 4.3). |
@@ -444,9 +466,9 @@ The engine has an update manager. Its list of programs, `config/update-registry.
 3. backs up the running program, swaps in the new one, and restarts `cliproxyapi.service`;
 4. checks health once a second for up to 30 seconds, and puts the old program back when the check fails.
 
-It works only with the layout of this guide: the program at `~/cliproxyapi/cli-proxy-api`, the service named `cliproxyapi.service`, and a health check program at `~/.local/bin/cliproxy`. The engine does **not** ship that health check. You write it. Without it, the updater refuses to swap anything.
+It works only with the layout of this guide's manual setup: the program at `~/cliproxyapi/cli-proxy-api`, the service named `cliproxyapi.service`, and a health check program at `~/.local/bin/cliproxy`. The engine does **not** ship that health check. You write it. Without it, the updater refuses to swap anything.
 
-**Write the health check.** The updater runs `~/.local/bin/cliproxy health` and expects the text `HTTP 200` in its output and exit code 0. This small script asks the proxy for its model list with your key and prints the result. Replace `<parent>` with your real parent folder.
+**Write the health check.** The updater runs `~/.local/bin/cliproxy health` and expects the text `HTTP 200` in its output and exit code 0. This small script asks the proxy for its model list with your key and prints the result. Replace `<target>` with your real install folder.
 
 ```bash
 mkdir -p ~/.local/bin
@@ -455,7 +477,7 @@ cat > ~/.local/bin/cliproxy <<'EOF'
 # Health check for the HEADING OS CLIProxyAPI updater: prints "HTTP <code>",
 # exits 0 only on 200. The key is passed on standard input, never as an argument.
 set -euo pipefail
-KEY="$(sed -n 's/^CLIPROXY_API_KEY=//p' <parent>/.heading-os/.env | head -n 1)"
+KEY="$(sed -n 's/^CLIPROXY_API_KEY=//p' <target>/engine/.env | head -n 1)"
 code="$(printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -s -o /dev/null -w '%{http_code}' -K - http://127.0.0.1:8317/v1/models || true)"
 echo "HTTP $code"
 [ "$code" = "200" ]
@@ -475,7 +497,7 @@ It installs a systemd user timer that runs every day at 07:00 in your `HEADING_O
 
 The updater's exit codes: `0` already current, or the new version is healthy; `1` the swap or the health check failed and it rolled back; `2` it could not find, download or stage a release, and nothing was changed; `3` the checksum was missing or wrong, and nothing was changed.
 
-On macOS, on ARM Linux, or with a Homebrew install, the automatic updater does not apply. Update by hand.
+On macOS, on ARM Linux, or with a Homebrew install, the automatic updater does not apply. Update by hand. The updater looks for the program at `~/cliproxyapi/cli-proxy-api`, so it also does not find a proxy the installer placed under `~/.local/share/heading-os/cliproxyapi/`.
 
 ### Remove it
 
@@ -490,7 +512,7 @@ On macOS, on ARM Linux, or with a Homebrew install, the automatic updater does n
 2. Delete the program folder: `rm -r ~/cliproxyapi`. This deletes `config.yaml` with your keys.
 3. Delete the login tokens: `rm -r ~/.cli-proxy-api`. Also sign out of the proxy's sessions on each provider's website if you want them fully revoked.
 4. If you made the health check, delete it: `rm ~/.local/bin/cliproxy`.
-5. In `<parent>/.heading-os/.env`, clear `CLIPROXY_API_KEY=`.
+5. In `<target>/engine/.env`, clear `CLIPROXY_API_KEY=`.
 
 After that, `/council` and the consult scripts stop with exit code 2, and the rest of HEADING OS keeps working.
 

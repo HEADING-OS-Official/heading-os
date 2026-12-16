@@ -27,7 +27,7 @@ Assistant:  World Intelligence Brief, threat level ELEVATED. Five sections, thre
 
 ## /osint
 
-The base investigation skill, with three outputs. `dossier`, the default, is the deep brief this section describes. `versus` compares a named competitor with your own company and product. `snapshot` is a fast brief on a market, sector or region. Without an output word, the skill picks from your request: a vendor compared with your product, a competitive landscape or a competitor's results is `versus`; a market, sector, region or market-size question is `snapshot`, unless you ask for deep research; everything else is `dossier`. The older commands `/competitor-intel` and `/market-brief` are removed and no longer work when typed: use `/osint versus` and `/osint snapshot`.
+The base investigation skill, with three outputs. `dossier`, the default, is the deep brief this section describes. `versus` compares a named competitor with your own company and product. `snapshot` is a fast brief on a market, sector or region. Without an output word, the skill picks from your request: a vendor compared with your product, a competitive landscape or a competitor's results is `versus`; a market, sector, region or market-size question is `snapshot`, unless you ask for deep research; everything else is `dossier`.
 
 A dossier researches one target, a company, a person, a market or a technology, through several parallel search streams and writes an executive brief. Each finding carries a confidence tag (HIGH, MEDIUM, LOW or UNVERIFIED), an evidence grade (Confirmed, Deduced or Hypothesized) and its source. The brief also lists intelligence gaps, business relevance and recommended next skills.
 
@@ -46,7 +46,7 @@ Assistant:  Person mode. Resolved: Dana Whitfield, COO at Northwind Logistics.
             and report.html under osint-dossiers.
 ```
 
-**What it needs.** `search-domains`, `strategy`, `pipeline`, `people`, `business-info` and your CRM contacts. For the name resolution step, `TAVILY_API_KEY` (with `BRAVE_API_KEY` as fallback) and `ANTHROPIC_API_KEY`; without them it falls back to the literal target name and notes the gap. `FIRECRAWL_API_KEY` and the `research` extra for fetching pages. It asks you to confirm your VPN exit before reaching public sources.
+**What it needs.** `search-domains`, `strategy`, `pipeline`, `people`, `business-info` and your CRM contacts. For the name resolution step, `TAVILY_API_KEY` (with `BRAVE_API_KEY` as fallback) and `ANTHROPIC_API_KEY`; without them it falls back to the literal target name and notes the gap. `PERPLEXITY_API_KEY` for the Perplexity searches that several streams run. `FIRECRAWL_API_KEY` and the `research` extra for fetching pages. It asks you to confirm your VPN exit before reaching public sources.
 
 **When not to use it.** To find what you already know about a subject, use `/recall`. For world events, use `/ceo-intel`. For sanctions, breach and registry checks, follow up with `/osint-advanced`.
 
@@ -188,7 +188,7 @@ Assistant:  Login OK. Notebook "Port Automation" created. Add sources next:
 
 Scans YouTube for recent videos on any topic and tells you what creators are talking about. Any topic works. It ranks videos by engagement, groups them into three to five hot topics, then takes the top video, reads its transcript, and gives key takeaways, a summary, notable quotes and a watch recommendation. It scores how relevant the topic is to your company and, at MEDIUM or above, adds one to three action items. You get `yt-pulse-brief.md`, `.html` and `.pdf` in a dated folder under the registry name `yt-pulse-briefs`.
 
-YouTube often blocks data-centre and some VPN addresses. So the skill first checks your public IP address and asks you to confirm your VPN and to close the browser it reads YouTube cookies from. It waits for your answer. If the transcript is blocked anyway, it falls back to web summaries of the video and says so in the brief.
+YouTube often blocks data-centre and some VPN addresses. So before its first network call the skill asks you to confirm your VPN exit, and waits for your answer; it may check your public IP address first and name the exit it sees. If the transcript is blocked anyway, it falls back to web summaries of the video and says so in the brief.
 
 **How to call it.** `/yt-pulse <query>`. The skill file also defines a timeframe (`24h`, `72h`, `7d` or `30d`, default `72h`) and a depth (`quick` for search and topics only, or `full`, the default). Or say it in your own words, for example: "scan YouTube for warehouse robotics", "what's trending on YouTube about drone delivery".
 

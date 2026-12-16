@@ -88,7 +88,7 @@ Assistant:  Acked backup. It stays silent until the time limit passes or it gets
 
 ## /weekly-review
 
-Writes your weekly review: what happened to last week's top three priorities and course corrections, the outside conditions ("sea state"), whether you are on heading, pipeline movement (advanced, stalled for more than 14 days, new, won or lost, and a stage-weighted value), the state of your team, content cadence against targets of three LinkedIn posts and one newsletter a week, this week's top three priorities, and which context records are more than 14 days old. Unclear deal status is stated as unclear. It keeps the review to two or three pages. The review is saved as `YYYY-MM-DD-weekly-review.md` under the registry name `weekly-reviews`, dated by the week you name.
+Writes your weekly review: what happened to last week's top three priorities and course corrections, the outside conditions ("sea state"), whether you are on heading, pipeline movement (advanced, stalled for more than 14 days, new, won or lost, and a stage-weighted value), the state of your team, content cadence against targets of three LinkedIn posts and one newsletter a week, this week's top three priorities, and which context records are more than 14 days old. If you build in yards, it also counts how many review rounds this week's yard branches needed before they passed, and names any kind of defect that came back across branches as a candidate rule. Unclear deal status is stated as unclear. It keeps the review to two or three pages. The review is saved as `YYYY-MM-DD-weekly-review.md` under the registry name `weekly-reviews`, dated by the week you name.
 
 Two optional steps follow. Each runs only when its part exists. If you keep an Odin brain, it may ask whether to run `/odin reflect`, and runs it only on your yes. If Hindsight is connected, it asks Hindsight for standing rules that came up that week and saves them beside the review as `YYYY-MM-DD-rule-proposals.md`, marked as a proposal; nothing becomes a rule until you approve it.
 
@@ -109,7 +109,7 @@ Assistant:  Continuity: 2 of 3 priorities done; the Northwind Logistics proposal
 
 ## After an event
 
-There is no skill for an event debrief any more: the `/event-debrief` command is removed, and no skill writes the ten-section debrief it produced. After a conference, a summit or an important visit, log each person you met with `/crm log`. For an event it adds each new commitment from your notes to that contact, runs once per contact, offers a card through `/crm add` for a hot or warm contact who has none, and then offers to capture the takeaways with `/odin log` or `/zk distill`. To write to the people you met, run `/email-draft follow-up` once for each person. Both are described in `SKILLS-COMMUNICATION.md`.
+After a conference, a summit or an important visit, log each person you met with `/crm log`. For an event it adds each new commitment from your notes to that contact, runs once per contact, offers a card through `/crm add` for a hot or warm contact who has none, and then offers to capture the takeaways with `/odin log` or `/zk distill`. To write to the people you met, run `/email-draft follow-up` once for each person. Both are described in `SKILLS-COMMUNICATION.md`.
 
 ## /thread
 
@@ -136,7 +136,7 @@ Assistant:  Logged to business/acme-corp-renewal. 2 follow-ups open.
 
 Manages your knowledge base, a Zettelkasten of small notes, one idea each, linked to each other. It lives under the registry name `knowledge-base` and works with the Zettlr editor if you use it. Each note is a file named `{YYYYMMDDHHMMSS}-{slug}.md`, starts at status `seed` and grows to `growing` and `evergreen`. Every new or changed note is checked for hidden characters.
 
-The subcommands are `add [type]`, `enrich [note]`, `find [query]`, `connect [note]`, `distill [source]`, `garden`, `stats` and `brief [topic]`. With no subcommand it runs `stats`. Note types for `add` are `fleeting` (the default), `signal`, `decision`, `meeting`, `research`, `strategy` and `technology`; `people` is redirected to `/crm add`. `connect` and `distill` show their proposals and wait for your approval before writing. `garden` and `stats` run `scripts/knowledge-health.py`; `find` and `brief` write nothing.
+The subcommands are `add [type]`, `enrich [note]`, `find [query]`, `connect [note]`, `distill [source]`, `garden`, `stats` and `brief [topic]`. With no subcommand it runs `stats`. Note types for `add` are `fleeting` (the default), `signal`, `decision`, `meeting`, `research`, `strategy` and `technology`; `people` is redirected to `/crm add`. `connect` and `distill` show their proposals and wait for your approval before writing. `garden` and `stats` run `scripts/knowledge-health.py`; `garden` archives a note and never deletes one. `find` and `brief` write nothing.
 
 **How to call it.** `/zk [add|enrich|find|connect|distill|garden|stats|brief] [target]`. Or say it in your own words, for example: "add a note", "distill this", "garden the knowledge base".
 

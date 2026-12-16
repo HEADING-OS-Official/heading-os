@@ -7,12 +7,12 @@ A few words you will see below:
 - **Local model** means an AI model that runs on your own machine or your own server, on a local model server such as Lemonade Server or Ollama. Nothing you send it leaves your network.
 - **Model server** means the program that loads local models and answers requests for them. Each model it offers has a name, for example `bge-m3`.
 - **Slot** means one numbered entry in the file, from 1 to 13. Each feature that uses a local model reads one slot.
-- **The engine** is the HEADING OS code folder, `<parent>/.heading-os`. **The data repository** is your private folder beside it, `<parent>/.heading-os-data`. See `INSTALL.md`.
+- **The engine** is the HEADING OS code folder, `<target>/engine`. **The data repository** is your private folder beside it, `<target>/data`. The installer's default `<target>` is `~/HeadingOS`. See `INSTALL.md`.
 
 Run engine commands from the engine folder:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 ```
 
 ---
@@ -33,7 +33,7 @@ The file is YAML. It has one map, `slots`, with thirteen entries numbered 1 to 1
 |---|---|---|
 | `id` | yes, for the slot to be used | The model name exactly as your model server lists it. |
 | `role` | no | A short label, printed by the check command. No feature reads it. |
-| `thinking` | no | `true` or `false`. Sets thinking on or off for every chat request built for that slot. Leave it out and each feature sends what it always sent. |
+| `thinking` | no | `true` or `false`. Sets thinking on or off for every chat request built for that slot. Leave it out and each feature sends what it always sent. A chat request to an OpenAI-compatible local model server, such as Lemonade Server, that does not switch thinking off also asks the model for a low reasoning effort; that level is fixed in the engine and is not a field of this file. |
 | `note` | no | Your own history: which model this replaced, when a trial ends. No feature reads it. |
 
 All thirteen slots stay in the file even when empty, with `id: ""`, so you can always see which ones are free.
@@ -51,13 +51,13 @@ The file explains itself: a block of comments at the top repeats the rules in th
 | 5 | Text to speech | No feature reads it yet. It records the speech model you use. |
 | 6 to 13 | free | Nothing reads them. Fill one when a new feature needs its own model, or use one to note a model you keep for later. |
 
-Slots 6 and 7 served chronicle and the meeting analysis until those moved to slot 1 on 2026-12-06, so that one model does all of the text work. If the meeting jobs run on a different machine, that machine needs the slot 1 model too, or you set the two `.env` overrides above to a model it has.
+One model, slot 1, does all of the text work. If the meeting jobs run on a different machine, that machine needs the slot 1 model too, or you set the two `.env` overrides above to a model it has.
 
 Three cautions:
 
 - **Slot 2 needs a rebuild after a change.** The memory index stores what the embedding model produced. After you change slot 2, run `.venv/bin/python scripts/memory-index.py build --force` right away. Until you do, a query is embedded with the new model and compared against vectors made by the old one, and the results are wrong without any error.
 - **Slot 4 is for Lemonade names only.** The faster-whisper engine uses its own names, such as `large-v3` and `medium`, and those are not set in this file.
-- **Slot 1 sends thinking off.** The commitments scan has always asked the model not to think. The file says so with `thinking: false`, so you can see it and change it. The setting applies to every feature on slot 1, chronicle and the meeting analysis included.
+- **Slot 1 and thinking.** The commitments scan asks the model not to think when the slot sets no `thinking`. Write `thinking: false` to make that visible for every feature on slot 1, chronicle and the meeting analysis included, or `thinking: true` to switch it on. With thinking on, or with no switch sent, each request also asks for a low reasoning effort.
 
 ## 4. How it is used when a feature runs
 
@@ -69,13 +69,17 @@ The reader never raises, but a feature that needs a model stops without it. When
 
 ## 5. How to create it
 
+On a fresh install the installer creates the file for you and asks for three names: the main LLM (slot 1), the embedding model (slot 2) and the speech to text model (slot 4). Give them on the command line instead with `--llm-model`, `--embed-model` and `--stt-model`, or answer `later` and fill the slot in the file afterwards. See `INSTALL.md`.
+
+To create the file by hand:
+
 1. Print where the file goes:
 
    ```bash
    .venv/bin/python scripts/data-path.py path local-models
    ```
 
-   On a standard install it prints `<parent>/.heading-os-data/system/config/local-models.yaml`.
+   On a standard install it prints `<target>/data/system/config/local-models.yaml`.
 
 2. Copy the template there:
 
@@ -116,7 +120,7 @@ There is nothing to restart and nothing to switch on. Once the file is in place,
 .venv/bin/python scripts/utils/local_models.py show
 ```
 
-It prints all thirteen slots with their `id` and `role`, and `[thinking off]` or `[thinking on]` beside a slot that sets it. To check a file before you put it in place, add `--file <path>`.
+It prints all thirteen slots with their `id` and `role`, and `[thinking off]` or `[thinking on]` beside a slot that sets it. To check a file before you put it in place, add `--file <path>`. `.venv/bin/python scripts/models.py show` prints the same slots followed by the remote model roles, so one command shows every model the workspace uses.
 
 The names must be ones your model server lists. The reader cannot know what your server offers, so a misspelt name shows up as an error from the server when the feature runs, not in `show`.
 
@@ -127,4 +131,4 @@ To try another model later: edit one `id`, save, and run `show`. For slot 2, reb
 ## What this guide does not cover yet
 
 - Installing a model server or downloading models. See `INSTALL.md` for the install, and your model server's own documentation for its model list.
-- Remote models such as ChatGPT, Kimi, Gemini and Grok. They go through CLIProxyAPI and their names are pinned elsewhere; see `CLIPROXY.md`.
+- Remote models such as ChatGPT, Kimi, Gemini and Grok. Each task asks for a named role in a second file, the remote models file (registry name `remote-models`, template `scripts/remote-models.example.yaml`), and the calls go through CLIProxyAPI; see `CLIPROXY.md`.

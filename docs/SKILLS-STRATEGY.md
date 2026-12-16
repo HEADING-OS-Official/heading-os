@@ -74,7 +74,7 @@ Assistant:  Kimi's view, ChatGPT's view, Claude's view, where we agree and disag
             reject, or skip?
 ```
 
-**What it needs.** CLIProxyAPI running, with `CLIPROXY_API_KEY` set in `.env`; every outside voice goes through it, and without the key each voice stops. See `CLIPROXY.md`. If the proxy does not offer `k3.1-pro`, the Kimi voice is skipped, and on the default roster the run stops rather than present Claude alone as a council. These models are outside cloud services, so do not send private data.
+**What it needs.** CLIProxyAPI running, with `CLIPROXY_API_KEY` set in `.env`; every outside voice goes through it, and without the key each voice stops. See `CLIPROXY.md`. If the proxy does not offer the deep Kimi model the council is set to use, the Kimi voice is skipped rather than answered by a faster model, and on the default roster the run stops rather than present Claude alone as a council. These models are outside cloud services, so do not send private data.
 
 **When not to use it.** For Claude reasoning a decision through on its own, use `/deep-think`. For advice from your own knowledge brain, use `/odin`.
 
@@ -120,7 +120,7 @@ Assistant:  On 2026-09-14 you agreed a 48-hour window for the northern routes (t
 
 Deck and update content built from your own company records, in three modes: `investor` writes a pitch deck for a fundraise with new investors, `update` writes a progress update for people already invested, and `keynote` writes a speaking deck for an event. The result is text for you to review. Nothing is rendered or sent, and no figure is invented.
 
-**How to call it.** `/pitch <investor|update|keynote>`, followed by the investor type, the period, or the event and topic. Without a mode word, the skill picks the mode from your request: raising money or meeting new investors is `investor`; a progress report to people already invested is `update`; a talk at an event, or to a government or VIP audience, is `keynote`. If more than one mode still fits, it asks you one question that names the modes, and waits. The older commands `/investor-pitch`, `/investor-update` and `/keynote-deck` are removed and no longer work when typed: use `/pitch investor`, `/pitch update` and `/pitch keynote`.
+**How to call it.** `/pitch <investor|update|keynote>`, followed by the investor type, the period, or the event and topic. Without a mode word, the skill picks the mode from your request: raising money or meeting new investors is `investor`; a progress report to people already invested is `update`; a talk at an event, or to a government or VIP audience, is `keynote`. If more than one mode still fits, it asks you one question that names the modes, and waits.
 
 ### /pitch investor
 

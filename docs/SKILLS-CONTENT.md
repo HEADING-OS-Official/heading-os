@@ -6,7 +6,7 @@ These six skills turn your thinking into things other people see: LinkedIn posts
 
 LinkedIn content, in three modes: `post` drafts one post, `series` plans several connected posts, and `archive` files a piece you have already published. Nothing is ever published from here; publishing is your own action.
 
-**How to call it.** `/linkedin <post|series|archive>`, followed by the topic, the theme or the slug. Without a mode word, the skill picks the mode from your request: one post is `post`; several posts, a week, a plan or a post count is `series`; a piece already published or live is `archive`. If more than one mode still fits, it asks you one question that names the modes, and waits. The older commands `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` are removed and no longer work when typed: use the mode words.
+**How to call it.** `/linkedin <post|series|archive>`, followed by the topic, the theme or the slug. Without a mode word, the skill picks the mode from your request: one post is `post`; several posts, a week, a plan or a post count is `series`; a piece already published or live is `archive`. If more than one mode still fits, it asks you one question that names the modes, and waits.
 
 ### /linkedin post
 
@@ -76,7 +76,7 @@ Assistant:  Done. 2 files moved to posts/depot-night-shifts/.
 
 Images to go with your content, in two modes: `prompt` writes a text prompt for an AI image tool, and `generate` produces a real image file. The two chain: prompt first, then generate.
 
-**How to call it.** `/image <prompt|generate>`, followed by the content to picture or the image prompt. Without a mode word, the skill picks the mode from your request: a text prompt, or a visual idea for written content, is `prompt`; an actual picture or image file is `generate`. If both modes still fit, it asks you one question that names them, and waits. The older commands `/image-prompt` and `/flux-image` are removed and no longer work when typed: use `/image prompt` and `/image generate`.
+**How to call it.** `/image <prompt|generate>`, followed by the content to picture or the image prompt. Without a mode word, the skill picks the mode from your request: a text prompt, or a visual idea for written content, is `prompt`; an actual picture or image file is `generate`. If both modes still fit, it asks you one question that names them, and waits.
 
 ### /image prompt
 
@@ -162,7 +162,7 @@ Assistant:  Source: <presentations>/marp-source/2026-11-04-acme-support-handover
 
 ## /pptx-generator
 
-Creates and edits PowerPoint files in your brand, using a cookbook of 16 reusable slide layouts. It has three modes: a 16:9 presentation, a square LinkedIn carousel exported to PDF, and managing the layouts themselves. Before generating, it shows you a slide plan table, then builds the deck in batches of at most five slides, checks each batch, and combines them into one file. Part files are deleted. Decks are saved under the registry name `deck-outputs`, in a folder per brand. The files open in PowerPoint, Google Slides and Keynote.
+Creates and edits PowerPoint files in your brand, using a cookbook of 16 reusable slide layouts. It has three modes: a 16:9 presentation, a square LinkedIn carousel exported to PDF, and managing the layouts themselves. Before generating, it shows you a slide plan table, then builds the deck in batches (five slides each, unless the brand's settings give another number), checks each batch, and combines them into one file. Part files are deleted. Decks are saved under the registry name `deck-outputs`, in a folder per brand. The files open in PowerPoint, Google Slides and Keynote.
 
 **How to call it.** `/pptx-generator <brand> <topic>`. Or say it in your own words, for example: "create slides for acme on our 2027 roadmap", "make a LinkedIn carousel about five packing mistakes", "edit this pptx", "add a layout to the cookbook".
 

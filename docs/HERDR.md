@@ -2,7 +2,7 @@
 
 This guide takes you from a machine with no Herdr on it to a working setup where HEADING OS opens a fresh, safe copy of itself for every task. It covers installing Herdr, setting it up, connecting it to HEADING OS, using it every day, checking that it works, fixing common problems, and updating or removing it.
 
-Herdr is part of every HEADING OS install. It lets you work on several tasks at the same time, each in its own copy. The way of working that Herdr supports is explained in `YARDS.md`. Read this guide first, then that one.
+Herdr is part of every HEADING OS install. It lets you work on several tasks at the same time, each in its own copy. The HEADING OS installer sets it up for you: it downloads Herdr 0.9.5 to `~/.local/bin/herdr` and checks its checksum, turns on Herdr's pop-up notices in `~/.config/herdr/config.toml`, links the yard plugin from your engine folder, and installs Herdr's Claude Code integration. The install, setup and connect sections below are for doing those steps by hand, or for checking what the installer did. The way of working that Herdr supports is explained in `YARDS.md`. Read this guide first, then that one.
 
 ## What Herdr is, and why HEADING OS uses it
 
@@ -19,19 +19,22 @@ A few words used in this guide:
 
 HEADING OS has one main copy of the engine, called **HELM**, and short-lived task copies, called **yards**. A yard is a git worktree. Herdr is what creates each yard, opens it in its own workspace, and starts Claude Code inside it. HEADING OS ships a Herdr plugin that prepares every new yard and proves that the safety checks work in it before Claude starts.
 
-HEADING OS uses Herdr in three places:
+HEADING OS uses Herdr in these places:
 
 | Part of HEADING OS | What it does with Herdr |
 |---|---|
 | The yard plugin, in `scripts/herdr/heading-os-yard/` | Prepares each new yard when Herdr creates it. |
+| `scripts/yard.py` | Creates or removes a yard. Under the Herdr window it runs `herdr worktree create` or `herdr worktree remove`; under herdr-core (`hc`, Herdr without its window) it does what the plugin would do. |
 | `scripts/herdr-brief.py` | Sends a task description (a "brief") from HELM into a yard's Claude session. |
+| `scripts/herdr-relay.py` | Types a short word such as `commit` into a pane only when that pane is idle and its input line is empty, so it never joins text you are typing. |
+| `scripts/herdr-wait.py` | Waits for a pane to reach a status, and stops when the pane is gone, unlike `herdr agent wait`. |
 | `scripts/utils/herdr_agent.py` | Reads Herdr's list of running assistants, labels panes, and lets `/second-wind` clear or compact a long session in its own pane. |
 
 ## What you need first
 
 Before you start, have these ready:
 
-1. HEADING OS installed and working, as described in `INSTALL.md`. You need the engine folder (`.heading-os`) and your data folder (`.heading-os-data`) side by side under one parent folder. This guide calls that parent folder `<parent>`. The installer's default is `~/ai/claude-workspaces`.
+1. HEADING OS installed and working, as described in `INSTALL.md`. You need the engine folder and your data folder side by side under one folder. This guide calls that folder `<target>`, so the engine is `<target>/engine` and the data repository `<target>/data`. The installer's default `<target>` is `~/HeadingOS`.
 2. A Linux machine, Windows 11 with WSL2 (Ubuntu), or a Mac. Herdr's install script accepts Linux and macOS on `x86_64` or `arm64`/`aarch64` processors. On Windows, run everything in this guide inside Ubuntu (WSL2), never in PowerShell.
 3. These tools on your `PATH` (the list of folders your terminal searches for programs):
    - `curl` and `awk`. The Herdr install script stops if either is missing.
@@ -105,7 +108,7 @@ Herdr's install page, https://herdr.dev/docs/install/, also lists `mise use -g h
 1. Go to your engine folder:
 
    ```bash
-   cd <parent>/.heading-os
+   cd <target>/engine
    ```
 
 2. Start Herdr:
@@ -166,10 +169,10 @@ The default is already outside, so you can leave it. If you prefer your yards ne
 
 ```toml
 [worktrees]
-directory = "~/ai/claude-workspaces/.yard"
+directory = "~/HeadingOS/.yard"
 ```
 
-Use your own `<parent>` folder in place of `~/ai/claude-workspaces`.
+Use your own `<target>` folder in place of `~/HeadingOS`. Under herdr-core, `scripts/yard.py` puts yards in `.yard` beside the engine folder, so this setting keeps both versions of Herdr alike.
 
 ### 5. Turn on pop-up notices
 
@@ -206,7 +209,7 @@ delivery = "herdr"
 Link the plugin from your main engine copy (HELM). Use the full path, not a relative one:
 
 ```bash
-herdr plugin link <parent>/.heading-os/scripts/herdr/heading-os-yard
+herdr plugin link <target>/engine/scripts/herdr/heading-os-yard
 ```
 
 `link` registers the folder where it is. Nothing is copied. Herdr then runs the plugin's scripts straight from your engine folder, so an update of the engine updates the scripts too.
@@ -240,7 +243,7 @@ The plugin reacts to these Herdr events:
 
 ```bash
 herdr plugin unlink heading-os.yard
-herdr plugin link <parent>/.heading-os/scripts/herdr/heading-os-yard
+herdr plugin link <target>/engine/scripts/herdr/heading-os-yard
 herdr plugin list --plugin heading-os.yard --json
 ```
 
@@ -249,7 +252,7 @@ herdr plugin list --plugin heading-os.yard --json
 Yards may write files into your data repository, but they must never run `git commit` there. That repository has one shared git index, so a commit from one task would sweep up other tasks' unfinished files. A small git hook refuses such commits. Install it once, from HELM:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 .venv/bin/python scripts/install-data-overlay-guard.py
 ```
 
@@ -301,7 +304,7 @@ You do not have to do any of this by hand. It is listed so that you know what "r
 The plugin writes its progress into `.claude/.yard-bootstrap-status` inside the yard. Each step updates the step number. A ready yard reads `"status":"ok"` and `"step":11`.
 
 1. Finds HELM, the main copy, by asking git.
-2. Copies HELM's `.env` into the yard. It removes `WORKSPACE_ROOT` and `HEADING_OS_DATA` from the copy, then writes `HEADING_OS_DATA` pointing at your data repository. That is the value of `HEADING_OS_DATA` in the Herdr server's environment if set, otherwise `.heading-os-data` next to HELM.
+2. Copies HELM's `.env` into the yard. It removes `WORKSPACE_ROOT` and `HEADING_OS_DATA` from the copy, then writes `HEADING_OS_DATA` pointing at your data repository. That is the value of `HEADING_OS_DATA` in the Herdr server's environment if set, otherwise the data repository next to HELM (`data` beside an engine folder named `engine`, or `.heading-os-data`).
 3. Turns off pushing from the yard. The yard's push address becomes `DISABLED://use-helm-to-publish`, so nothing can be published from a yard.
 4. Installs the Python packages: `uv sync --all-extras --group dev`.
 5. Runs `scripts/setup-platform.sh` in the yard, which registers HEADING OS's safety hooks for Claude Code there. Then it installs the data repository write guard and proves it refuses a test write.
@@ -323,11 +326,11 @@ The full working method (brief, commit, review, merge) is in `YARDS.md`. Here ar
 From HELM, in the engine folder:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 herdr worktree create --branch fix-typo-in-readme
 ```
 
-Choose a short branch name that says what the task is. Herdr then:
+`.venv/bin/python scripts/yard.py create fix-typo-in-readme` does the same and also works under herdr-core, where it names the branch `w<N>-<your name>`. Choose a short branch name that says what the task is. Herdr then:
 
 - creates the branch from your current `HEAD` if it does not exist yet, or checks it out if it does;
 - creates the checkout under your `[worktrees]` folder;
@@ -383,10 +386,10 @@ Each entry has a `workspace_id`, a `label`, and, for a yard, a `worktree.checkou
 Always use the HEADING OS script, from HELM:
 
 ```bash
-.venv/bin/python scripts/herdr-brief.py w12:p1 "$(cat brief.md)" --no-issue "small fix, no tracker issue"
+.venv/bin/python scripts/herdr-brief.py w12:p1 "$(cat brief.md)" --no-issue "small fix, no tracker issue" --no-goldfish "one-line fix"
 ```
 
-Never send a brief with `herdr agent prompt` by hand. `YARDS.md` explains why, and what the script checks.
+The script refuses a brief without exactly one `Tests:` line and one `Files:` line, and a brief that no `/goldfish ready` review covers unless you add `--no-goldfish "<why>"`. Never send a brief with `herdr agent prompt` by hand. `YARDS.md` explains why, and what the script checks.
 
 ### Look at a yard without switching to it
 
@@ -422,6 +425,8 @@ Only after its branch is merged into `main` in HELM (see `YARDS.md`). From HELM:
 4. Delete the branch: `git branch -d fix-typo-in-readme`. Git refuses this while a worktree still uses the branch, and also when the branch is not merged.
 
 `--workspace` takes the workspace id. It never takes a branch name or a folder path.
+
+`.venv/bin/python scripts/yard.py remove <branch>` does step 2 for you, under the Herdr window and under herdr-core alike, and refuses a branch that is not merged into `main`.
 
 ## Check that it works
 
@@ -462,7 +467,7 @@ Run these from HELM after setup. Each line says what you should see.
 | Step | Usual cause | Fix |
 |---|---|---|
 | 1 | The folder is not a git checkout. | Create the yard with `herdr worktree create`. |
-| 2 | No data repository at the expected place. | Keep `.heading-os-data` next to `.heading-os`, or start the Herdr server with `HEADING_OS_DATA` set. |
+| 2 | No data repository at the expected place. | Keep `data` next to `engine`, or start the Herdr server with `HEADING_OS_DATA` set. |
 | 4 | `uv is not on PATH` for the Herdr server, or `uv sync` failed. | Make sure `uv` is on PATH in the shell you start Herdr from. Restart the server from that shell (see the next problem). |
 | 5 | `setup-platform.sh` failed, or the data write guard did not refuse its test write. | Run `bash scripts/setup-platform.sh` in the yard and read its message. |
 | 6 | The safety hooks are not registered. | Run `bash scripts/setup-platform.sh --check` in the yard. |

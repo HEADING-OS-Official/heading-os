@@ -1,13 +1,13 @@
 # Working with HEADING OS
 
-This guide explains how to use HEADING OS from day to day, after `INSTALL.md` is done. It covers the first day, an ordinary day, how a request becomes work, where your files go, memory and the task tracker, drafts and sending, handoffs between sessions, and backups.
+This guide explains how to use HEADING OS from day to day, after `INSTALL.md` is done. It covers the first day, an ordinary day, how a request becomes work, where your files go, memory and the task tracker, drafts and sending, handoffs between sessions, parallel work, the models HEADING OS asks for outside opinions, the weekly code walk, and backups.
 
 Each section is short and points to the guide that holds the detail. Read this one first.
 
 ## A few words used in this guide
 
-- **Engine**: the `.heading-os` folder. It holds the code: skills, rules, hooks and scripts. It never holds your data.
-- **Data repository**: the `.heading-os-data` folder next to it. Everything you create lives there: briefs, drafts, notes, contacts, reviews.
+- **Engine**: the `engine` folder, `<target>/engine`. It holds the code: skills, rules, hooks and scripts. It never holds your data.
+- **Data repository**: the `data` folder next to it, `<target>/data`. Everything you create lives there: briefs, drafts, notes, contacts, reviews.
 - **Session**: one running Claude Code conversation, started with `claude` in the engine folder.
 - **Skill**: a ready-made procedure that starts with a slash command, such as `/meeting-prep`. You can also ask in plain words and HEADING OS picks the skill. `SKILLS.md` lists every skill.
 - **Rule**: an instruction Claude follows in every session, such as "never send without approval". `RULES-AND-PROTECTIONS.md` lists them.
@@ -21,11 +21,11 @@ You have run the installer and filled in `.env`. Now introduce yourself.
 1. Go to the engine and start Claude Code:
 
    ```bash
-   cd <parent>/.heading-os
+   cd <target>/engine
    claude
    ```
 
-   `<parent>` is the folder that holds `.heading-os` and `.heading-os-data`. The installer's default is `~/ai/claude-workspaces`.
+   `<target>` is the folder that holds `engine` and `data`. The installer's default is `~/HeadingOS`.
 2. Run `/setup-wizard`. It asks about you, your business and how you write, one question at a time, and saves the answers as documents in your data repository. Type `skip` for a question you want to leave for later.
 3. Open `.claude/rules/terminology.md` in the engine. It ships empty. Fill in your company name, your product names and any words your company uses in place of generic ones. Until you do, Claude writes in plain neutral English.
 4. Run `/prime`. It loads your context and reports anything that needs attention. On a fresh data repository it looks sparse. That is expected.
@@ -138,13 +138,15 @@ How approval works:
 2. Tell Claude to send, in an order, not a question: `send it`, `ok send`, `yes, send this`.
 3. Claude runs the send command.
 
-A hook checks step 3. Before any command that sends an email or a Telegram or Mattermost message runs, the release gate reads your most recent typed message. It lets the send through only when that message asks for it as an order. It refuses when:
+Step 3 is checked twice. Before any command that sends an email or a Telegram or Mattermost message runs, the release gate reads your most recent typed message. Then the two mail-sending scripts, `scripts/send-email.py` and `scripts/gmail-send.py`, read it again at the moment they send, however the command was written. Each lets the send through only when that message asks for it as an order. Each refuses when:
 
 - your message was a question, such as `can you send it?`;
 - your message also says not to send, anywhere in it;
 - the request came from another session or a brief, not from you.
 
-When it refuses, you see a message that starts `RELEASE GATE:` and nothing is sent. Type the order yourself and Claude runs the command again.
+When the release gate refuses, you see a message that starts `RELEASE GATE:` and nothing is sent. Type the order yourself and Claude runs the command again.
+
+Pushes work the same way. Git runs the pre-push hook for every push, and when the push comes from a Claude session, the hook lets it through only when your latest message asks for it. A push you type in your own terminal is not affected.
 
 The only messages HEADING OS sends without asking are notifications to you, on your own configured channel.
 
@@ -182,13 +184,45 @@ When the context reaches 35% full, and once more at 40%, HEADING OS shows a menu
 You can run several Claude sessions at once, each on its own task.
 
 - **HELM** is your main session in the engine folder. Everything live happens there: background services, sending, pushing, merging.
-- **A yard** is a separate copy of the engine on its own git branch, made by Herdr, where a second Claude works without touching what is running. When it finishes, you review its branch in HELM and merge it.
+- **A yard** is a separate copy of the engine on its own git branch, made by Herdr, where a second Claude works without touching what is running. A yard writes only inside its own folder and inside your data repository. When it finishes, its branch is reviewed in HELM and merged.
+
+The review is a lock, not advice. A branch merges only when its latest commit has a clean review round, a clean security verdict and a clean run of Claude Code's `/code-review` at a level set by how risky the change is. At most three review rounds run, and only important findings send work back to the yard; small remarks are written down on the issue instead.
 
 You do not need yards for ordinary use. You need them when you want a second assistant changing something while you keep working. The full method, step by step: `YARDS.md`. Herdr itself: `HERDR.md`.
 
 ## Second opinions
 
 `/council <question>` asks other AI models for an independent view and shows their answers beside Claude's own. `/devil` argues against a plan you are about to adopt. `/deep-think` writes a decision paper. The outside models need CLIProxyAPI (`CLIPROXY.md`), and they are third-party services: never send them anything private.
+
+**Which model answers.** No model name is written in the engine's code. Each job that needs an outside model (a council voice, the branch reviewer, a research step) is a role, and one file in your data repository, registry name `remote-models`, says which model plays each role. A role can follow a rule instead of a fixed name, so it always uses the newest model of its family. To see and change them:
+
+```bash
+.venv/bin/python scripts/models.py show
+.venv/bin/python scripts/models.py set <role>=<model id>
+```
+
+The empty template is `scripts/remote-models.example.yaml` in the engine. A role left empty makes the job that needs it skip or stop, as the role says.
+
+## The weekly code walk
+
+Code that passed review months ago can still go wrong as the world around it changes. The weekly code walk keeps every part of the engine read again, a little at a time.
+
+It is a timer you install yourself, in HELM, once:
+
+```bash
+scripts/install-audit-rotation-timer.sh
+```
+
+Every Monday at 06:00, in your `HEADING_OS_TZ` timezone (UTC when unset), it picks the next ten engine files: first those never audited, then those that changed since their last audit, oldest audit first. It files them as one issue at `backlog` on your Lific board, marked `Source: MAINTENANCE`. It never files a second issue while the last one is still open, so nothing piles up while you are away. If the machine was off on Monday morning, it runs at the next start.
+
+It audits nothing, calls no model, sends nothing and changes nothing. You decide when the slice is read. After a file is read, record the result so the walk moves on:
+
+```bash
+.venv/bin/python scripts/audit-rotation.py --record <file> --verdict clean
+.venv/bin/python scripts/audit-rotation.py --status
+```
+
+The verdict is `clean`, `fixed`, `not-applicable` or `open`. A verdict belongs to the file's content: when the file changes, it enters the queue again by itself. `--status` shows how much of the engine carries a verdict for its current content. `--file-issue 10 --dry-run` shows what the next run would file, and `scripts/install-audit-rotation-timer.sh --uninstall` removes the timer. It needs Lific 3.0.0 or newer.
 
 ## Backups
 

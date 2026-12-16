@@ -1,6 +1,6 @@
 # Hindsight: the memory server
 
-This guide takes you from nothing to daily use of Hindsight with HEADING OS. It assumes you have never seen Hindsight before. Hindsight is part of every HEADING OS install. Every part that uses it stays silent until section 5.1 is done.
+This guide takes you from nothing to daily use of Hindsight with HEADING OS. It assumes you have never seen Hindsight before. Hindsight is part of every HEADING OS install, and the installer sets it up for you (section 3). Every part that uses it stays silent until the key file of section 5.1 exists.
 
 Every command, flag, file name, port and default here was checked against the Hindsight CLI 1.1.0 (its own `--help`), Hindsight's upstream documentation for version 1.1, the README of the coding-agents plugin 0.8.2, or the HEADING OS engine source. Where something could not be checked, the guide says so.
 
@@ -42,7 +42,7 @@ A few words you will meet:
 
 ## 2. What you need first
 
-- **HEADING OS installed**, following [INSTALL.md](INSTALL.md). This guide calls the parent folder `<parent>`. The engine is `<parent>/.heading-os` and your data repository is `<parent>/.heading-os-data`.
+- **HEADING OS installed**, following [INSTALL.md](INSTALL.md). This guide calls the install folder `<target>` (the installer's default is `~/HeadingOS`). The engine is `<target>/engine` and your data repository is `<target>/data`.
 - **Claude Code** working (`claude --version` prints a version).
 - **Docker**, to run the server the simple way (`docker --version` prints a version). On Windows, use Docker inside WSL2 or Docker Desktop with WSL2. Without Docker you can use Python instead (section 3.3).
 - **Node.js with `npx`** for the Claude Code plugin (`npx --version` prints a version). If you followed INSTALL.md, you already have it.
@@ -52,6 +52,10 @@ A few words you will meet:
 The server can run on the same computer as HEADING OS, or on another one you reach over SSH (section 3.4).
 
 ## 3. Install and run the server
+
+**The HEADING OS installer does sections 3 to 5 for you.** It installs Hindsight 1.1.0 on your own computer by the pip route of section 3.3, with no Docker: the server `hindsight-api` in its own environment under `~/.local/share/heading-os/hindsight/`, answering on `127.0.0.1:8888` only, and the `hindsight` command line in `~/.local/bin`, checked against its published checksum. It makes a random key and writes it everywhere this guide asks for it (the server's settings in `~/.config/heading-os/hindsight/server.env`, the key file of 5.1, the bridge headers of 5.3, the command line's `~/.hindsight/config` and the plugin's `apiToken`). It starts the server as the background service `hindsight-server`, installs the web console on `http://127.0.0.1:9999` with a login key of its own, creates the bank `main`, registers the MCP server `hindsight-main`, installs the coding-agents plugin, and turns on the sync and snapshot timers. For fact extraction the server uses the newest Claude Sonnet model, reached through your local CLIProxyAPI with your own Claude subscription (see `CLIPROXY.md`). The first start downloads its embedding models and creates the database, which can take several minutes.
+
+Read on to set Hindsight up by hand, to run the server elsewhere, or to understand what the installer did.
 
 ### 3.1 Choose an API key for the server
 
@@ -183,7 +187,7 @@ If your server runs with authentication off, the engine still needs the file at 
 
 The defaults fit a server at `http://127.0.0.1:8888` with a bank `main`. If yours differs, set these.
 
-**For the sync, the snapshot and `hindsight-remember.py`**, in the engine's `.env` file (`<parent>/.heading-os/.env`, never committed):
+**For the sync, the snapshot and `hindsight-remember.py`**, in the engine's `.env` file (`<target>/engine/.env`, never committed):
 
 | Name | Default |
 |---|---|
@@ -223,14 +227,14 @@ Use the engine's bridge. It is a small local program that Claude Code starts. It
 2. Test the link. This only reads: it connects, lists the tools and closes:
 
    ```bash
-   cd <parent>/.heading-os
+   cd <target>/engine
    .venv/bin/python scripts/hindsight-mcp-bridge.py probe
    ```
 
 3. Register the bridge with Claude Code. Use full paths, because Claude Code starts it from anywhere:
 
    ```bash
-   claude mcp add --scope user --transport stdio hindsight-main -- <parent>/.heading-os/.venv/bin/python <parent>/.heading-os/scripts/hindsight-mcp-bridge.py serve
+   claude mcp add --scope user --transport stdio hindsight-main -- <target>/engine/.venv/bin/python <target>/engine/scripts/hindsight-mcp-bridge.py serve
    ```
 
 4. Restart Claude Code and check: `claude mcp get hindsight-main` says `Status: ✔ Connected`.
@@ -263,10 +267,10 @@ Hindsight's coding-agents plugin saves each Claude Code session into the bank wh
      "apiToken": "<your-key>",
      "serverMode": "self-hosted",
      "optInOnly": true,
-     "optInPaths": ["<parent>/.heading-os", "<parent>/.heading-os-data"],
+     "optInPaths": ["<target>/engine", "<target>/data"],
      "mapPathToBank": {
-       "<parent>/.heading-os": "main",
-       "<parent>/.heading-os-data": "main"
+       "<target>/engine": "main",
+       "<target>/data": "main"
      },
      "manageBankConfig": false,
      "gitIngest": "none"
@@ -294,7 +298,7 @@ The sync remembers what it sent in a ledger file, `ledger.jsonl`, one JSON line 
 Run these in the engine folder:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 ```
 
 1. See what would be sent and what is skipped. Nothing is sent:
@@ -345,7 +349,7 @@ It installs systemd user timers: the sync at minutes 07, 22, 37 and 52 of every 
 Some things exist only in Hindsight: the plugin's session documents, memories saved without a file, and what Hindsight builds by itself (observations, mental models, directives, knowledge pages). The snapshot copies them to disk, so you have them even when the server is down or lost. It does not copy the documents of your files, because the files are the copy.
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 .venv/bin/python scripts/hindsight-snapshot.py take
 .venv/bin/python scripts/hindsight-snapshot.py status
 ```
@@ -395,7 +399,7 @@ When an answer settles something a later session will need, Claude offers, at th
 For a memory that should have no file, the engine has a direct command:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 .venv/bin/python scripts/hindsight-remember.py --id renewal-month "The domain renews every March. Renew it in February."
 ```
 
@@ -404,7 +408,7 @@ It stores the document `memory:renewal-month`, waits for the server, reads it ba
 ### 7.4 When the server is down
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 .venv/bin/python scripts/hindsight-snapshot.py lookup "pricing for the pilot"
 .venv/bin/python scripts/hindsight-snapshot.py query "pricing for the pilot"
 ```
@@ -422,7 +426,7 @@ Run these in order. Each one checks a different link.
 1. The server answers: `hindsight health` and `hindsight version`.
 2. The bank exists: `hindsight bank list` shows `main`.
 3. The key is in place: `ls -l ~/.config/hindsight/secrets/hindsight-api-key` starts with `-rw-------`.
-4. The bridge reaches the server: `.venv/bin/python scripts/hindsight-mcp-bridge.py probe` (in `<parent>/.heading-os`).
+4. The bridge reaches the server: `.venv/bin/python scripts/hindsight-mcp-bridge.py probe` (in `<target>/engine`).
 5. Claude Code sees both MCP servers: `claude mcp list` shows `hindsight-main` and the plugin's server as connected. In a session, `/mcp` lists their tools.
 6. The sync knows its state: `.venv/bin/python scripts/hindsight-sync.py status`.
 7. Sessions arrive: after a few sessions, `.venv/bin/python scripts/hindsight-sync.py capture-check` exits 0. It exits 1 and names the session when one is missing.
@@ -441,7 +445,7 @@ Each engine script also has a `self-test` that runs against an invented bank on 
 | `claude mcp get hindsight-main` says failed | The bridge cannot start or cannot reach the server. | Run `scripts/hindsight-mcp-bridge.py probe` and read its message. Check the paths in the `claude mcp add` line are absolute. |
 | A session does not appear in the bank | The plugin is not set up for that folder, or it writes to another bank. | Check `optInPaths` and `mapPathToBank` in `~/.hindsight/coding-agent.json` (section 5.4). `capture-check` names the missing sessions. |
 | The plugin made banks like `coding-agent::...` | `mapPathToBank` is missing. | Add it (section 5.4). Those extra banks are not used by HEADING OS. |
-| The first message of each session waits a long time | The plugin runs a reflect on the first message and Claude waits for it. | Run the plugin's prompt hook in the background through the engine's wrapper: in `~/.claude/settings.json`, in the `UserPromptSubmit` entry whose command ends in `claude-hook.js`, put `python3 <parent>/.heading-os/.claude/hooks/hindsight-hint-async.py -- ` in front of the command and add `"async": true` to that entry. Or set `"autoInject": "none"` in `~/.hindsight/coding-agent.json`. |
+| The first message of each session waits a long time | The plugin runs a reflect on the first message and Claude waits for it. | Run the plugin's prompt hook in the background through the engine's wrapper: in `~/.claude/settings.json`, in the `UserPromptSubmit` entry whose command ends in `claude-hook.js`, put `python3 <target>/engine/.claude/hooks/hindsight-hint-async.py -- ` in front of the command and add `"async": true` to that entry. Or set `"autoInject": "none"` in `~/.hindsight/coding-agent.json`. |
 | `push --wave core` sends nothing | There is no `wave-core.txt`, so every file is in `rest`. | Use `--wave all`. |
 | The sync sends the same files on every run | The ledger is not being written. | Append the push output to the ledger (section 5.5, step 4). |
 | The server's queue grows and grows | You sent more than it can read with the AI model. | Wait, and send with `--max-pending 80`. Watch the queue with `hindsight operation list main`. |
@@ -476,6 +480,6 @@ HEADING OS keeps working without Hindsight. Your files are untouched.
 ## 11. What this guide does not cover yet
 
 - **Scheduling on macOS.** The engine's timer installers use systemd, which macOS does not have. On a Mac, run the sync (5.5) and the snapshot (5.6) by hand. The engine has no macOS scheduler for them.
-- **The Docker and Python routes were not run for this guide.** Their commands are upstream's own, from its 1.1 installation page; HEADING OS itself runs a server on a separate machine.
+- **The Docker route was not run for this guide.** Its command is upstream's own, from its 1.1 installation page. The installer uses the pip route of section 3.3.
 - **The plugin's settings** are taken from its README (version 0.8.2) and from a working HEADING OS install, not from every combination.
 - **Engine tools for a remote server's health and backups** (`scripts/hindsight-health.py`, `scripts/backup-pull.py`, `scripts/hindsight-snapshot-offsite.py`) exist, but each is tied to one way of hosting the server and is not described here. Their settings are listed, empty, in `.env.example`.

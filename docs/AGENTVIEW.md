@@ -8,18 +8,20 @@ AgentView is the name this guide gives to three small tools. Each one shows you 
 | Proxy usage dashboard | How many tokens every call to another AI model used (ChatGPT, Kimi, Gemini, Grok), by day, by model and by the script that made the call. | Ships inside the engine: `scripts/proxy-usage.py`. |
 | AgentsView | A searchable archive of all your past coding-agent sessions, with token and cost reports. | A separate free program from another author (https://www.agentsview.io, MIT license). |
 
+The HEADING OS installer sets up all three for you: it installs and enables `agent-watch` and points it at its price table, downloads AgentsView 0.46.1 (checked against its checksum) and runs it in the background on `127.0.0.1:8080` with its telemetry off, and turns on the timer that keeps the proxy usage page fresh. The install steps below are for doing it by hand, or for checking what the installer did.
+
 A few words you will see below:
 
 - **Claude Code** is the program you talk to Claude in. HEADING OS runs inside it.
 - **Subagent** means a helper agent that Claude starts to do one part of a job while you wait.
 - **Token** means a small piece of text. AI models count their work in tokens, and providers price it in tokens.
-- **The engine** is the HEADING OS code folder, `<parent>/.heading-os`. **The data repository** is your private folder beside it, `<parent>/.heading-os-data`. The default `<parent>` is `~/ai/claude-workspaces`. See `INSTALL.md`.
+- **The engine** is the HEADING OS code folder, `<target>/engine`. **The data repository** is your private folder beside it, `<target>/data`. The installer's default `<target>` is `~/HeadingOS`. See `INSTALL.md`.
 - **CLIProxyAPI** is the small local program that carries every call to a non-Claude model. It has its own guide, `CLIPROXY.md`.
 
 Run every command in this guide from the engine folder unless a step says otherwise:
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 ```
 
 ---
@@ -35,14 +37,14 @@ Claude often hands work to subagents. Without help you cannot see them: you only
 
 It also gives subagents a small tool named `report_step`. A subagent can call it with `done` (steps finished), `total` (steps planned) and `note` (a few words about the current step). The panel then fills that agent's progress bar.
 
-What it does **not** do. It reads only what Claude Code hands to it. It makes no network call and no model call. It reads and writes no file and starts no process. So it cannot leak anything and it cannot slow a session down.
+What it does **not** do. It reads only what Claude Code hands to it, and one file: its price table. It makes no network call and no model call. It writes no file and starts no process. So it cannot leak anything and it cannot slow a session down.
 
-About the cost figure. It is an estimate in US dollars, computed from a price table inside the plugin (`hooks/register.tsx`). That table was copied from the Anthropic pricing page. A model that is not in the table is shown as "no price", never as zero. A total with a `+` at the end, such as `≈$0.42+`, means some requests had no price. It counts only from the moment the plugin loaded in this session. If you use Claude through a subscription, you do not pay this amount. It only tells you how heavy the work was.
+About the cost figure. It is an estimate in US dollars, computed from a price table that lives in your data repository, not in the plugin: the JSON file `system/config/agent-watch-models.json` (registry name `agent-watch-models`), with the price per million tokens and the context window of each model. The plugin reads it once, when a session starts. Without that file, or with a broken one, the panel shows tokens without a cost or a percentage and one line says why. A model that is not in the table is shown as "no price", never as zero. A total with a `+` at the end, such as `≈$0.42+`, means some requests had no price. It counts only from the moment the plugin loaded in this session. If you use Claude through a subscription, you do not pay this amount. It only tells you how heavy the work was.
 
 ### What you need first
 
 - Claude Code installed and working. Check with `claude --version`. This guide was checked with Claude Code 2.1.310.
-- The HEADING OS engine cloned to `<parent>/.heading-os` (see `INSTALL.md`).
+- The HEADING OS engine installed in `<target>/engine` (see `INSTALL.md`).
 
 Not documented yet: the oldest Claude Code version that can load this plugin. The plugin uses Claude Code's newer "mod" interface (a code module named in `hooks/hooks.json`). If an older Claude Code refuses it, update Claude Code first.
 
@@ -61,7 +63,7 @@ The engine contains a small local plugin catalogue (Claude Code calls it a "mark
 2. Register the catalogue. Give the full path, because Claude Code remembers it:
 
    ```bash
-   claude plugin marketplace add <parent>/.heading-os/scripts/claude-mods
+   claude plugin marketplace add <target>/engine/scripts/claude-mods
    ```
 
 3. Install the plugin:
@@ -76,11 +78,11 @@ The engine contains a small local plugin catalogue (Claude Code calls it a "mark
 
 ### First-time setup
 
-There is nothing to configure. The plugin has no settings, no keys and no files.
+The plugin has one setting, `models_table`: the full path of the price table. The installer writes it into `~/.claude/settings.json`. Print the path to use with `.venv/bin/python scripts/data-path.py path agent-watch-models`. The plugin has no keys.
 
 ### How it connects to HEADING OS
 
-Claude Code reads the plugin straight from your engine folder. `claude plugin list` shows the line `Read from: <parent>/.heading-os/scripts/claude-mods/agent-watch`. So when you update the engine with `git pull`, the plugin is updated too. Restart Claude Code to load the new version.
+Claude Code reads the plugin straight from your engine folder. `claude plugin list` shows the line `Read from: <target>/engine/scripts/claude-mods/agent-watch`. So when you update the engine (see "Update" in `INSTALL.md`), the plugin is updated too. Restart Claude Code to load the new version.
 
 The engine has no setting for it in `.env`. The plugin and the engine do not talk to each other.
 
@@ -101,6 +103,7 @@ The engine has no setting for it in `.env`. The plugin and the engine do not tal
 
 | What you see | Why, and what to do |
 |---|---|
+| The panel shows tokens but no cost, and a line about the table | The price table is missing or broken, or `models_table` is not set. Check the path printed by `scripts/data-path.py path agent-watch-models`. |
 | `/agent-watch` is an unknown command | The session started before the install. Restart Claude Code. If it still fails, run `claude plugin list` and check the plugin is enabled. If it is disabled, run `claude plugin enable agent-watch@heading-os-mods`. |
 | `claude plugin install` says the plugin is not found | The catalogue is not registered. Run step 2 again, then check with `claude plugin marketplace list`. You must see `heading-os-mods`. |
 | The plugin disappeared after you moved the engine folder | Claude Code still points at the old path. Remove the catalogue (see "Removing" below) and add it again with the new path. |
@@ -109,7 +112,7 @@ The engine has no setting for it in `.env`. The plugin and the engine do not tal
 
 ### Updating and removing
 
-- **Update.** Update the engine (`git pull` in `<parent>/.heading-os`), then run `claude plugin marketplace update heading-os-mods` so Claude Code re-reads the catalogue. Restart Claude Code.
+- **Update.** Update the engine (see "Update" in `INSTALL.md`), then run `claude plugin marketplace update heading-os-mods` so Claude Code re-reads the catalogue. Restart Claude Code.
 - **Turn it off for a while.** `claude plugin disable agent-watch@heading-os-mods`. Turn it on again with `claude plugin enable agent-watch@heading-os-mods`.
 - **Remove it.** Run `claude plugin uninstall agent-watch@heading-os-mods`. To forget the catalogue too, run `claude plugin marketplace remove heading-os-mods`. Neither command touches the files in your engine folder.
 
@@ -151,7 +154,7 @@ Nothing to install. The script and the ledger code ship with the engine.
 
 ### First-time setup
 
-1. **Set your time zone.** The report groups calls by day in your local time. Open `<parent>/.heading-os/.env` and set `HEADING_OS_TZ` to your IANA time zone name, for example:
+1. **Set your time zone.** The report groups calls by day in your local time. Open `<target>/engine/.env` and set `HEADING_OS_TZ` to your IANA time zone name, for example:
 
    ```bash
    HEADING_OS_TZ=Europe/Berlin
@@ -159,7 +162,7 @@ Nothing to install. The script and the ledger code ship with the engine.
 
    Without it the days follow UTC. You can also pass `--timezone <zone>` to any report.
 
-2. **Optional: teach it your prices.** The proxy calls models by its own names, such as `kimi-for-coding` or `k3`. Those names match no row in the price list, so every call is "unpriced" until you map them. The engine ships no mapping on purpose. You write it once, in your data repository, at `system/config/proxy-usage-price-aliases.yaml`. Print its full path with:
+2. **Optional: teach it your prices.** The proxy calls models by its own names, the ones in your remote models file (see `CLIPROXY.md`). Those names often match no row in the price list, so every call is "unpriced" until you map them. The engine ships no mapping on purpose. You write it once, in your data repository, at `system/config/proxy-usage-price-aliases.yaml`. Print its full path with:
 
    ```bash
    .venv/bin/python scripts/data-path.py path proxy-usage-price-aliases
@@ -236,7 +239,7 @@ To open it:
 
 The engine ships a timer that rebuilds the page every 5 minutes, but only when the ledger changed. When nothing changed, the run reads one small piece of the page and stops.
 
-1. Make sure you are in the **main** engine folder, `<parent>/.heading-os`. The installer refuses to run from a git worktree (a "yard", see `YARDS.md`), because the timer would point at a folder that is deleted later.
+1. Make sure you are in the **main** engine folder, `<target>/engine`. The installer refuses to run from a git worktree (a "yard", see `YARDS.md`), because the timer would point at a folder that is deleted later.
 2. Make sure systemd runs. On WSL2, open `/etc/wsl.conf` and add:
 
    ```ini
@@ -273,19 +276,19 @@ The engine ships a timer that rebuilds the page every 5 minutes, but only when t
 | What you see | Why, and what to do |
 |---|---|
 | The report is empty | No call went through `call_model` yet, or CLIProxyAPI is not set up. Make one call (see above). |
-| `[proxy-usage] WARNING: usage row not recorded` after a model call | The ledger could not be written, often because the data repository is missing or not found. The model answer is still fine. Check that `<parent>/.heading-os-data` exists, then run `.venv/bin/python scripts/data-path.py path proxy-usage-ledger`. |
+| `[proxy-usage] WARNING: usage row not recorded` after a model call | The ledger could not be written, often because the data repository is missing or not found. The model answer is still fine. Check that `<target>/data` exists, then run `.venv/bin/python scripts/data-path.py path proxy-usage-ledger`. |
 | `$ API LIST` is `$0.00` and the note says most calls are unpriced | You have no price mapping yet. See "First-time setup", step 2. |
 | A yellow note says the price list was NOT refreshed | The download failed (no internet, or GitHub refused). The report uses the last good copy. Try again later or pass `--refresh-prices`. |
 | `unknown timezone: '...'` | The name in `HEADING_OS_TZ` or `--timezone` is not a valid IANA name. Use a name like `Europe/Berlin`. |
 | The days look shifted by some hours | `HEADING_OS_TZ` is not set, so days follow UTC. Set it (see "First-time setup"). |
 | The installer prints `systemctl not found` and exits | systemd is off. On WSL2, turn it on (see step 2 above). |
-| The installer refuses and talks about a worktree or the main clone | You ran it from a yard. Run it from `<parent>/.heading-os`. |
+| The installer refuses and talks about a worktree or the main clone | You ran it from a yard. Run it from `<target>/engine`. |
 | The installer says `this systemd rejects the calendar expression` | Your systemd does not accept a time zone in a timer. Follow the hint it prints: remove the time zone at the end of the `OnCalendar=` line in `~/.config/systemd/user/proxy-usage-dashboard.timer`, set your machine's time zone instead, and run the installer again. |
 | The page does not change | The timer is not running, or nothing new was logged. Check with `journalctl --user -u proxy-usage-dashboard.service -n 20`. |
 
 ### Updating and removing
 
-- **Update.** The script is part of the engine. `git pull` in the engine updates it. The timer needs no reinstall, because it runs the script from the engine folder.
+- **Update.** The script is part of the engine. Updating the engine updates it. The timer needs no reinstall, because it runs the script from the engine folder.
 - **Remove the timer.** `bash scripts/install-proxy-usage-timer.sh --uninstall`. It stops the timer and deletes its two files. The ledger and the page stay where they are.
 - **Stop logging.** There is no switch. The ledger is part of `call_model`. If you do not want the records, do not use the proxy.
 
@@ -297,7 +300,7 @@ The engine ships a timer that rebuilds the page every 5 minutes, but only when t
 
 AgentsView "brings your AI coding sessions into one searchable archive" (source: https://www.agentsview.io). It reads the transcript files that Claude Code and many other coding agents leave on your disk. It copies them into a local SQLite database (one file, no server database). Then it gives you a web page to browse and search them, and terminal reports of tokens and cost. Its source code is at https://github.com/kenn-io/agentsview.
 
-HEADING OS does not call AgentsView and does not need it. It is recommended because it answers a question the engine does not: "what did my Claude sessions cost and do over the last month?" The proxy usage dashboard above was built to read like AgentsView's daily report on purpose. So the two cover different calls in the same layout:
+HEADING OS does not call AgentsView and does not need it; the installer sets it up because it answers a question the engine does not: "what did my Claude sessions cost and do over the last month?" The proxy usage dashboard above was built to read like AgentsView's daily report on purpose. So the two cover different calls in the same layout:
 
 - AgentsView: your coding-agent sessions (Claude Code and others).
 - Proxy usage dashboard: the calls the engine sends to other models.
@@ -329,7 +332,7 @@ Other ways to install (Windows, desktop app, pip, Docker) are listed in the upst
 
 ### How it connects to HEADING OS
 
-It does not. Nothing in the engine reads from or writes to AgentsView, and no `.env` setting refers to it. The only link is the shared layout of the daily report.
+Only through the installer, which installs it and runs it as the background service `agentsview`. Nothing else in the engine reads from or writes to AgentsView, and no `.env` setting refers to it. The only link is the shared layout of the daily report.
 
 ### Daily use, with examples
 

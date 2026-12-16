@@ -2,7 +2,7 @@
 
 This guide takes you from nothing to daily use of Lific with HEADING OS. It assumes you have never seen Lific before. Lific is part of every HEADING OS install. If it is not running, every part that uses it stays silent.
 
-Every command, flag, file name and default in this guide was checked against Lific 2.11.1 (its own `--help`), its upstream README, or the HEADING OS engine source. Where something could not be checked, the guide says so.
+Every command, flag, file name and default in this guide was checked against Lific 2.11.1 (its own `--help`), its upstream README, or the HEADING OS engine source. The HEADING OS installer installs Lific 3.0.4; the Lific commands below were not checked again on 3.0. Where something could not be checked, the guide says so.
 
 ## Contents
 
@@ -39,7 +39,7 @@ A simple test decides what goes into Lific. Ask: would finishing this work mean 
 
 ## 2. What you need first
 
-- **HEADING OS installed**, following [INSTALL.md](INSTALL.md). This guide calls the parent folder `<parent>`. The engine is `<parent>/.heading-os` and your data repository is `<parent>/.heading-os-data`.
+- **HEADING OS installed**, following [INSTALL.md](INSTALL.md). This guide calls the install folder `<target>` (the installer's default is `~/HeadingOS`). The engine is `<target>/engine` and your data repository is `<target>/data`.
 - **Claude Code** working in a terminal (`claude --version` prints a version).
 - **A terminal on Linux, WSL2 or macOS.** On Windows, everything in this guide runs inside WSL2.
 - **`curl`** to download the program (Linux and WSL2), or **Homebrew** on macOS (`brew --version` prints a version).
@@ -48,6 +48,8 @@ A simple test decides what goes into Lific. Ask: would finishing this work mean 
 You do not need Rust, Docker or any database server.
 
 ## 3. Install Lific
+
+**The HEADING OS installer does sections 3 to 5 for you.** It downloads Lific 3.0.4 to `~/.local/bin/lific` and checks it against its pinned checksum. It runs `lific init --no-service` with the server reachable only from this computer, keeps the database in your data repository, and runs Lific as the background service `lific`. It turns off Lific 3.0's daily return of untouched `active` issues to `todo`, because here `todo` means you approved an issue and it waits to be handed out, and it closes self-service sign-up. It creates the project `HOS`, a bot user `claude` as `maintainer` with one API key in `~/.config/lific/agent-token`, a launcher `~/.local/bin/lific-mcp`, and registers that launcher with Claude Code over stdio. Read on to set Lific up by hand, or to understand what the installer did.
 
 Pick one of the three ways. The release binary is the fastest on Linux and WSL2. Homebrew is the simplest on macOS.
 
@@ -281,7 +283,7 @@ It must say `Status: ✔ Connected`.
 
 ### 5.5 Settings the engine reads
 
-The local setup above needs none of these. Put them in the engine's `.env` file (`<parent>/.heading-os/.env`) only when you need them. `.env` is never committed.
+The local setup above needs none of these. Put them in the engine's `.env` file (`<target>/engine/.env`) only when you need them. `.env` is never committed.
 
 | Name | What it does | When you need it |
 |---|---|---|
@@ -333,7 +335,7 @@ These live in the engine, in `.claude/rules/lific.md`, and load in every session
 
 ### 6.4 The `[dossier]` journal
 
-The journal is a short trail of comments, added in HEADING OS in October 2026, on each issue a session works on. It answers "what happened to this task, and where are the files?" without opening every file.
+The journal is a short trail of comments on each issue a session works on. It answers "what happened to this task, and where are the files?" without opening every file.
 
 A record is one comment, posted as the bot. It has a head line, up to 3 summary lines of at most 160 characters each, and the path of a file in your data repository, never the full text:
 
@@ -360,7 +362,7 @@ To turn the journal on:
 2. Count what waits in the outbox:
 
    ```bash
-   cd <parent>/.heading-os
+   cd <target>/engine
    .venv/bin/python scripts/dossier-journal.py count
    ```
 
@@ -454,7 +456,7 @@ lific issue update <KEY>-12 --status done
 The exact sentence is held in one place in the engine. Print it with:
 
 ```bash
-grep -n '^DONE_REQUEST_MARKER' <parent>/.heading-os/scripts/lific-board.py
+grep -n '^DONE_REQUEST_MARKER' <target>/engine/scripts/lific-board.py
 ```
 
 ### 7.7 Search
@@ -476,7 +478,7 @@ Lific writes its own backup archive every hour and keeps 24 (the `[backup]` sect
 To make your HEADING OS backup carry the tracker, run this in the engine's main folder (not in a yard; it refuses there):
 
 ```bash
-cd <parent>/.heading-os
+cd <target>/engine
 .venv/bin/python scripts/lific-backup.py
 ```
 
@@ -515,7 +517,7 @@ Run these in order. Each one tells you something different.
 7. The engine reads the board:
 
    ```bash
-   cd <parent>/.heading-os
+   cd <target>/engine
    .venv/bin/python scripts/lific-board.py
    ```
 
@@ -537,7 +539,7 @@ Run these in order. Each one tells you something different.
 | Claude says a parameter is unknown | Since 2.10, every Lific MCP tool refuses parameters it does not know. | Restart the Claude Code session so it reloads the tool list. |
 | A blocked issue never becomes workable | Its blocker is `cancelled`, and a cancelled blocker still blocks. | Close the blocker as `done`, or unlink the two issues from your main session. |
 | An issue you reopened closes itself again | Someone ran `lific git-hook --range ...`. | Feed only the one merge commit's message (section 7.6). |
-| `lific-backup.py` says `refused` | It ran in a yard or without a data repository. | Run it in `<parent>/.heading-os`. |
+| `lific-backup.py` says `refused` | It ran in a yard or without a data repository. | Run it in `<target>/engine`. |
 | `lific-backup.py` says the config is not at a path | Your `lific.toml` is somewhere else. | Set `HEADING_OS_LIFIC_CONFIG` in `.env`, or pass `--config`. |
 | `/prime` shows journal records stuck or refused | Lific refused them, usually because the bot is missing from a project or `LIFIC_BOT_USER` is unset. | Fix the membership or the variable; the next `/prime` sends them. |
 | A session started before an upgrade misbehaves | Each session runs its own `lific mcp`, and an old one keeps the old program. | Restart that session. |
@@ -562,9 +564,9 @@ Going back to an older version needs both the old program and the backup you too
 1. Back up first if you might want your issues later: `lific dump --out ~/lific-backups/`.
 2. Disconnect Claude Code: `claude mcp remove lific -s user`.
 3. Stop and remove the background service: `lific service uninstall`.
-4. Delete the launcher and the key file: `rm ~/.local/bin/lific-mcp-agent ~/.config/lific/agent-token`.
+4. Delete the launcher and the key file: `rm ~/.local/bin/lific-mcp-agent ~/.config/lific/agent-token`. The installer's launcher is `~/.local/bin/lific-mcp`.
 5. Remove the program: `rm ~/.local/bin/lific` (or `brew uninstall lific`, or `cargo uninstall lific`).
-6. Only if you are sure: delete `~/.config/lific/` and `~/.local/share/lific/`. This deletes every issue.
+6. Only if you are sure: delete `~/.config/lific/` and `~/.local/share/lific/`. This deletes every issue. On an install made by the HEADING OS installer, the database sits in your data repository instead; the `path` in the `[database]` section of `lific.toml` names it.
 7. Remove `LIFIC_BOT_USER` from `.env` if you set it.
 
 HEADING OS keeps working. The Lific panel in `/prime` disappears.
