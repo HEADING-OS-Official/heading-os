@@ -309,7 +309,17 @@ if pytest is not None:
         # torn down, `caplog` has put back the levels it set, and the logging
         # plugin has detached its teardown-phase handlers. What is left is what
         # the NEXT test will inherit.
-        result = yield
+        try:
+            result = yield
+        except BaseException as exc:
+            # A fixture teardown raised: still put the tree back, and say on
+            # that error what this test left changed.
+            before = item.stash.get(_SNAPSHOT_KEY, None)
+            changes = settle(before) if before is not None else []
+            if changes:
+                exc.add_note(f"{item.nodeid} also left the logging tree changed "
+                             f"(restored): " + "; ".join(changes))
+            raise
         before = item.stash.get(_SNAPSHOT_KEY, None)
         if before is None:
             return result

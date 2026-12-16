@@ -96,8 +96,9 @@ def _relative_under(normalized, root):
 def _data_root():
     """The private overlay root, or None when it cannot be resolved.
 
-    Resolved lazily: only an absolute path that is NOT under the session tree
-    can need it, so the ordinary write pays nothing for this import.
+    Resolved lazily: only a path that names no ingest directory under the
+    session tree can need it, so a write the first answer settles pays nothing
+    for this import.
     """
     try:
         from scripts.utils.workspace import get_data_root
@@ -149,7 +150,11 @@ def is_ingest_path(file_path, project_dir):
         # outside the tree into one inside it.
         collapsed = normalize_path(normalized)
         rel_path = _relative_under(collapsed, project_dir)
-        if rel_path is None:
+        # HOS-571: a path under the session tree that names no ingest directory
+        # there is still asked of the data root. A session started inside the
+        # data repository, or in a folder above it, has the whole repository
+        # under its tree, so the first answer alone never matched.
+        if rel_path is None or not any(rel_path.startswith(d) for d in INGEST_PATHS):
             data_root = _data_root()
             if data_root is None:
                 # An UNRESOLVABLE root used to fall straight through to the
@@ -189,7 +194,7 @@ def is_ingest_path(file_path, project_dir):
                 return widened
             rel_path = _relative_under(collapsed, data_root)
         if rel_path is None:
-            # Genuinely outside both repositories. Not ours to scan.
+            # Outside the data repository, and no ingest directory of the session tree. Not ours to scan.
             return False
     else:
         # A relative file_path names the same file as its absolute form. It is
@@ -199,6 +204,12 @@ def is_ingest_path(file_path, project_dir):
         rel_path = _relative_under(resolved.replace("\\", "/"), project_dir)
         if rel_path is None:
             return False
+        if not any(rel_path.startswith(d) for d in INGEST_PATHS):
+            # HOS-571: the same second question as the absolute branch. With no
+            # data root to ask, nothing changes here; `_data_root` says why.
+            under_data = _relative_under(resolved.replace("\\", "/"), _data_root())
+            if under_data is not None:
+                rel_path = under_data
 
     return any(rel_path.startswith(ingest_dir) for ingest_dir in INGEST_PATHS)
 

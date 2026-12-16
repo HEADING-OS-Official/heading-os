@@ -30,17 +30,6 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Interpreter and unit timezone, each resolved by its one owner.
-source "$(dirname "$0")/lib/resolve-python.sh"
-source "$(dirname "$0")/lib/render-units.sh"
-PYTHON="$(resolve_python "$WORKSPACE")"
-if [[ -z "$PYTHON" ]]; then
-    echo "no $WORKSPACE/.venv/bin/python: run uv sync in $WORKSPACE" >&2
-    exit 4
-fi
-TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
-
-TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
 DEST_DIR="$HOME/.config/systemd/user"
 UNITS=(proxy-usage-dashboard.service proxy-usage-dashboard.timer)
 
@@ -54,13 +43,26 @@ fi
 
 # Uninstall path: disable + remove the units, then reload.
 if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now proxy-usage-dashboard.timer 2>/dev/null || true
-    systemctl --user stop proxy-usage-dashboard.service 2>/dev/null || true
-    rm -f "$DEST_DIR/proxy-usage-dashboard.service" "$DEST_DIR/proxy-usage-dashboard.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" proxy-usage-dashboard.timer -- proxy-usage-dashboard.service
     echo "  [ok] proxy-usage-dashboard.timer uninstalled."
     exit 0
 fi
+
+# Interpreter and unit timezone, each resolved by its one owner.
+source "$(dirname "$0")/lib/resolve-python.sh"
+source "$(dirname "$0")/lib/render-units.sh"
+PYTHON="$(resolve_python "$WORKSPACE")"
+if [[ -z "$PYTHON" ]]; then
+    echo "no $WORKSPACE/.venv/bin/python: run uv sync in $WORKSPACE" >&2
+    exit 4
+fi
+TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
+
+TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
 
 for unit in ${UNITS[@]+"${UNITS[@]}"}; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -76,15 +78,9 @@ for unit in ${UNITS[@]+"${UNITS[@]}"}; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the RENDERED calendar expression before enabling, so a systemd that
-# rejects a timezone suffix fails here with an explanation.
-RENDERED_CAL="$(grep -m1 '^OnCalendar=' "$DEST_DIR/proxy-usage-dashboard.timer" | sed 's|^OnCalendar=||')"
-if ! systemd-analyze calendar "$RENDERED_CAL" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression: $RENDERED_CAL" >&2
-    echo "       Drop the trailing timezone from $DEST_DIR/proxy-usage-dashboard.timer and set" >&2
-    echo "       the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/proxy-usage-dashboard.timer" "$TZ_VALUE" proxy-usage-dashboard.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now proxy-usage-dashboard.timer

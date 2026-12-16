@@ -75,7 +75,8 @@ generate: []
 
 # WHICH PROGRAM answers at the generation address, which variable holds its key,
 # and WHICH MODEL to ask for. All three optional; empty means ollama,
-# unauthenticated, `gemma3:4b`. Facts about ONE computer, with no tracked
+# unauthenticated, and the model of local slot 1 (local-models.yaml; no
+# model is named here, HOS-609). Facts about ONE computer, with no tracked
 # counterpart.
 #
 # `generate_provider` also picks the request dialect: ollama `prompt` at

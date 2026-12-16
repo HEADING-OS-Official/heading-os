@@ -1,15 +1,6 @@
 ---
 name: deep-think
-description: >
-  Decision-analysis document for complex choices, multi-variable decisions and strategy
-  under uncertainty. States the real problem, lists assumptions marked tested or untested,
-  compares the options against cited evidence, and ends with a recommendation and what
-  would change it.
-
-  Use when the user says "think through this", "break this down", "reason through",
-  "what are we missing", "analyze this carefully", "help me think about", "deep think",
-  or asks for a structured analysis of a decision before acting. Do NOT use for a simple
-  question (just answer it) or for a second opinion from other models (use /council).
+description: "Decision-analysis document for a complex choice or strategy under uncertainty: the real problem, tested and untested assumptions, options against evidence, a recommendation and what would change it. Use when the user says \"think through this\", \"break this down\", \"reason through\", \"what are we missing\", \"analyze this carefully\", \"help me think about\" or \"deep think\". Do NOT use for a simple question or for a second opinion from other models (use /council)."
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -46,49 +37,20 @@ The document records the analysis, not a transcript of thoughts. Do the reasonin
 ## Variables
 
 - `problem` (required): the question, decision, or problem to analyse
-- `depth` (optional): `quick` (two options, no research section), `standard` (default), `deep` (three or more options, full research, a pre-mortem)
+- `depth` (optional): `quick` (two options, no Evidence section, cite inline), `standard` (default), `deep` (three or more options, full research, a pre-mortem on the recommended option)
 - `context` (optional): additional context, constraints, or files to reference
 
 ---
 
 ## When to use
 
-Use it when the user asks for it by name or by one of its trigger phrases. It fits these situations:
-
-1. **Multi-variable decisions.** Three or more competing factors with no obvious weighting. Example: "Should we enter [a new market] through PartnerCo or direct? There's a tender deadline, partner margin question, and a competitive threat."
-2. **Strategy under uncertainty.** The answer depends on unknowns or contested assumptions. Example: "How should we price the [target-market] deal given competitive pressure from a state-aligned vendor?"
-3. **Contradictory signals.** Pipeline shows strong momentum, but CRM health shows RED contacts on key relationships.
-4. **High-stakes choices.** Investor positioning, partnership terms, competitive response, market entry timing.
-5. **Unclear skill chaining.** A request could go several ways, and the order of skills matters.
-
-When you notice one of these in a request that did not ask for this skill, suggest `/deep-think` in one line. Do not run it unasked.
-
-**Do NOT use for:** simple follow-up emails, translations, straightforward CRM updates, content that involves no strategic decision.
-
----
-
-## Depth levels
-
-| Level | Options | Sections | When to use |
-|-------|---------|----------|-------------|
-| **Quick** | 2 | Skip Evidence as its own section; cite inline | Time-sensitive decisions with few options and moderate stakes. |
-| **Standard** | 2-3 | All sections | Default. Most strategic decisions, deal positioning, partnership structuring. |
-| **Deep** | 3+ | All sections, plus a pre-mortem on the recommended option | Investor positioning, market entry, competitive response, anything where a wrong call costs more than the analysis. |
+Run it when the user asks for it by name or by a trigger phrase. When a request holds a complex decision and did not ask for this skill, suggest `/deep-think` in one line. Do not run it unasked.
 
 ---
 
 ## Sections of the document
 
-Write these sections in this order.
-
-| Section | Content | Required? |
-|---------|---------|-----------|
-| **Problem** | The decision actually being made. Separate the real question from the presented one, and say what is NOT the question. | Always |
-| **Assumptions** | Explicit and implicit assumptions. Mark each TESTED (with its source) or UNTESTED. | Always |
-| **Options** | Each option as Option A/B/C, with its upside, downside, and cost. | Always |
-| **Evidence** | What workspace context files, DataStore, CRM, or known facts say about each option. Cite the source for each fact. | Standard, Deep |
-| **Recommendation** | The option chosen and why it beats the others. Resolve the tensions between options here. | Always |
-| **What would change the call** | The specific facts or events that would flip the recommendation, and which untested assumption each one tests. | Always |
+Write the sections of the output format below, in that order. Every section is required, except that `quick` has no Evidence section.
 
 **Corrected assumptions.** When evidence overturns an assumption, update it in the Assumptions list. Mark it `REVISED` with one line on what changed. Do not hide the change.
 
@@ -145,23 +107,6 @@ Pick methods that match the problem. Pre-mortem Analysis and Inversion Analysis 
 
 ---
 
-## Integration with other skills
-
-Deep-think is an **analysis layer** that feeds downstream skills. Use it BEFORE generating deliverables when decision quality matters.
-
-**Deep-think feeds these skills:**
-- `/create-plan`: settle architectural decisions before writing the plan
-- `/meeting-prep`: map counterpart motivations and information asymmetry before talking points
-- `/proposal`: establish why THIS buyer cares before filling the template
-- `/pitch investor`: find the assumptions investors will attack before building the narrative
-
-**Chaining pattern:**
-1. Run deep-think to produce the analysis.
-2. Reference the Course recommendation when executing the downstream skill.
-3. If the downstream skill surfaces new information, mark the affected assumptions `REVISED`. Do not start over.
-
----
-
 ## Session persistence
 
 **When to save:** Standard and Deep analyses that produce strategic decisions: deal positioning, market entry, investor structuring, partnership terms.
@@ -186,13 +131,8 @@ Deep-think is an **analysis layer** that feeds downstream skills. Use it BEFORE 
 
 ## Rules
 
-1. **Never skip the Assumptions section.** Assumptions that stay hidden shape everything downstream. This is the most important section.
-2. **Never fabricate certainty.** If confidence is LOW, say so. If an assumption is UNTESTED, mark it.
-3. **Write conclusions, not a transcript.** Each section states a result and its support. Do not narrate the path you took to reach it.
-4. **Maritime vocabulary for framing, not for every section.** Heading, Sea State, Course and Course Correction go in the bookends. The sections use plain analytical language.
-5. **Cite workspace sources.** When a fact comes from context files, DataStore, or CRM, include the file path.
-6. **Show corrections.** A `REVISED` assumption shows that the evidence changed the analysis. Never hide it.
-7. **The Course must be actionable.** Not "consider options" or "evaluate further". Give a specific recommended action with a specific next step.
+1. **Maritime vocabulary for framing, not for every section.** Heading, Sea State, Course and Course Correction go in the bookends. The sections use plain analytical language.
+2. **The Course must be actionable.** Not "consider options" or "evaluate further". Give a specific recommended action with a specific next step.
 
 ## Knowledge base
 

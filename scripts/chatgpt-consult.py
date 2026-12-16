@@ -12,8 +12,7 @@ this module is a thin delegate that owns only the ChatGPT-specific prompt/CLI su
 There is no vendor client here and no vendor host: every call goes through the
 proxy, which is what fronts the subscription.
 
-Update DEFAULT_MODEL when OpenAI ships a new flagship variant (via
-config/council-models.json, see scripts/council-models.py --set chatgpt=<new>).
+The model is the role council-chatgpt of the remote models file (registry name `remote-models`), whose rule is the newest gpt-*-astra on the proxy, resolved when the call is made, never at import; the role's floor is used only when the proxy list cannot answer (HOS-609). `--role` names another role. --help makes no proxy probe; every id, an explicit --model included, is checked by remote_models.assert_trusted_astra against the proxy's owner list before it is sent, and a refused id exits 3.
 
 The prompt is council-shaped: it carries the company context block and, by default,
 asks for 200-400 words. For an ENUMERATING task ("list every defect in this
@@ -24,7 +23,7 @@ budget instead.
 Usage:
   python scripts/chatgpt-consult.py --mode independent --question "..." [--context "..."]
   python scripts/chatgpt-consult.py --mode critique    --draft "..."    [--context "..."]
-  python scripts/chatgpt-consult.py --mode independent --question "..." --model gpt-6-astra
+  python scripts/chatgpt-consult.py --mode independent --question "..." --role judge-chatgpt
   python scripts/chatgpt-consult.py --mode independent --question "list every defect" \
       --context "$(cat target.py)" --length-hint "" --max-tokens 32768 --timeout 900
 
@@ -44,7 +43,8 @@ from typing import Optional
 # Workspace imports
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.utils.colors import RED, RESET  # noqa: E402
-from scripts.utils.council_models import get_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
+from scripts.utils.remote_models import ModelUnavailable, assert_trusted_astra  # noqa: E402
 from scripts.utils.council_prompts import (  # noqa: E402
     DEFAULT_LENGTH_HINT,
     build_independent_prompt,
@@ -56,16 +56,23 @@ from scripts.utils.proxy_transport import call_model  # noqa: E402
 # Configuration
 # ============================================================
 
-# Resolved from config/council-models.json (single source of truth). Bump the
-# pin with: python scripts/council-models.py --set chatgpt=<new>. Falls back to
-# the baseline in scripts/utils/council_models.py if the config is missing.
-DEFAULT_MODEL = get_model("chatgpt")
+# The model is the role council-chatgpt, whose rule is the newest gpt-*-astra
+# on the proxy, resolved through scripts/utils/remote_models.model when the call
+# is made, never at import (the operator's instruction of 2026-12-12 to always use the
+# newest Astra; HOS-604 review round 1, N6): importing this module and --help
+# make no proxy probe and print no warning. Every id, an explicit --model
+# included, passes remote_models.assert_trusted_astra before it is sent (review
+# round 3, P1), which reads the cached proxy list. The role's floor is used only
+# when the proxy list is unreadable or lists no Astra; set it with
+# .venv/bin/python scripts/models.py set council-chatgpt.floor=<new>.
+DEFAULT_ROLE = "council-chatgpt"
 DEFAULT_TEMPERATURE = 0.7              # Independent mode: room to reason creatively
 DEFAULT_CRITIQUE_TEMPERATURE = 0.4     # Critique mode: more deterministic, less paraphrasing
 DEFAULT_MAX_TOKENS = 8192
 
-# The levels the proxy accepts for this voice, MEASURED 2026-09-11 against the
-# live proxy rather than read from a vendor page: an unknown level comes back as
+# The levels the proxy accepts for this voice, MEASURED 2026-09-11 on
+# gpt-6-astra against the live proxy rather than read from a vendor page; not
+# measured on later Astras: an unknown level comes back as
 # `400 ... level "nonsense_xyz" not supported, valid levels: low, medium, high,
 # xhigh, max`, and all five of those answered. So the field is READ for this
 # model, not silently dropped, and this list is the set it will not 400 on.
@@ -80,18 +87,28 @@ REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 def consult_chatgpt(
     prompt: str,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: Optional[str] = None,
     timeout: Optional[float] = None,
+    *,
+    role: str = DEFAULT_ROLE,
 ) -> str:
     """Send the council prompt to ChatGPT through the proxy; return the answer text.
 
     `timeout` overrides the proxy socket timeout (seconds). Leave None to inherit
     proxy_transport.DEFAULT_TIMEOUT. A high `reasoning_effort` on a large draft
     can exceed the default, so long critiques should pass a higher value.
+    `model` None (or "") resolves `role` now: the newest Astra on the proxy, else its floor.
+    Raises UntrustedModel, before anything is sent, for an id the trust rule
+    refuses (HOS-604 review round 3, P1); llm_fallback counts that as a failed step.
     """
+    # One trust root (review round 2, 2:1): consult_model checks the id on the
+    # proxy it is sent through, any role but this wrapper's own as private;
+    # the ChatGPT voice then calls the Astra family alone.
+    model = remote_models.consult_model(model, role, default_role=DEFAULT_ROLE)
+    assert_trusted_astra(model)
     kwargs = {"temperature": temperature, "max_tokens": max_tokens,
               "reasoning_effort": reasoning_effort}
     if timeout is not None:
@@ -141,8 +158,13 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--model",
-        default=DEFAULT_MODEL,
-        help=f"ChatGPT model. Default: {DEFAULT_MODEL}",
+        default=None,
+        help="ChatGPT model id; overrides --role. Default: the role's model.",
+    )
+    p.add_argument(
+        "--role",
+        default=DEFAULT_ROLE,
+        help=f"the remote models role to call. Default: {DEFAULT_ROLE} (the newest Astra on the proxy).",
     )
     p.add_argument(
         "--temperature",
@@ -205,10 +227,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         prompt = build_critique_prompt(args.draft, args.context,
                                        length_hint=args.length_hint)
 
+    # The id is resolved and checked in one place, before anything is sent: a
+    # refused id exits 3 with its reason (HOS-604 review round 3, P1), and so
+    # does a role that names no model (HOS-609 final round, CR2).
+    try:
+        model = remote_models.consult_model(args.model, args.role, default_role=DEFAULT_ROLE)
+        assert_trusted_astra(model)
+    except ModelUnavailable as e:
+        print(f"{RED}Error:{RESET} {e}", file=sys.stderr)
+        return 3
+
     try:
         response = consult_chatgpt(
             prompt,
-            model=args.model,
+            model=model,
+            role=args.role,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
             reasoning_effort=args.reasoning_effort,

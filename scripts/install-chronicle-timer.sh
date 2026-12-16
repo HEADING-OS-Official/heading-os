@@ -70,7 +70,7 @@ if ! "$PYTHON" -c "import sys; sys.path.insert(0, '$WORKSPACE'); import scripts.
     exit 7
 fi
 
-# ollama (gemma3:4b) is the summarizer, and since 2026-08-23 it is a PIN: a
+# ollama (the model of local slot 1) is the summarizer, and since 2026-08-23 it is a PIN: a
 # nightly fire with no reachable host now FAILS rather than summarizing on a
 # slower local copy, because there is no local copy any more. Warn, do not
 # block -- the host can be down at install time and up at 03:00.
@@ -95,16 +95,9 @@ for unit in chronicle.service chronicle.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the RENDERED calendar expression before enabling, so a too-old systemd
-# that rejects a timezone suffix fails here with an explanation rather than
-# opaquely at enable time.
-RENDERED_CAL="$(grep -m1 '^OnCalendar=' "$DEST_DIR/chronicle.timer" | sed 's|^OnCalendar=||')"
-if ! systemd-analyze calendar "$RENDERED_CAL" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression: $RENDERED_CAL" >&2
-    echo "       Drop the trailing timezone from $DEST_DIR/chronicle.timer and set" >&2
-    echo "       the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/chronicle.timer" "$TZ_VALUE" chronicle.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now chronicle.timer

@@ -32,11 +32,23 @@ No-op when `get_data_root() == get_workspace_root()` (only when HEADING_OS_DATA
 names the checkout itself): the relative path already resolves correctly, so
 nothing is rewritten and the hook exits silently.
 
+REFUSED, with `permissionDecision: deny`, for Write, Edit, MultiEdit and
+NotebookEdit on a data-relative path when there is no data root to send it to:
+the roots cannot be resolved (a `HEADING_OS_DATA` naming a folder that is not
+there raises), or there is no data repository at all and `get_data_root()`
+answers the `examples` sentinel inside the engine tree (HOS-544). Until then
+the first case let the write go ahead against the engine checkout and the
+second rewrote it into the engine's own `examples` folder. A Read, Grep or Glob
+in either state is handled as before.
+
 Only RELATIVE paths whose first path segment is a data dir are rewritten;
 absolute paths and engine paths (`scripts/`, `.claude/`, `reference/`,
 `config/`, `docs/`, `tests/`, ...) are left untouched. This is what makes the
 `/prime` script-path slip impossible: `scripts/prime-health-parallel.py` is not
 a data path, so it is never redirected and resolves to the engine copy.
+Since HOS-571 a Write, Edit, MultiEdit or NotebookEdit given by FULL path into
+a data-named folder of this checkout is refused, unless HEADING_OS_DATA names
+the checkout itself.
 
 Mechanism: PreToolUse `hookSpecificOutput.updatedInput` (Claude Code hooks spec,
 code.claude.com/docs/en/hooks.md). The emitted `updatedInput` carries the FULL
@@ -169,6 +181,7 @@ def _store_heads() -> frozenset[str]:
 # `_dispatch.py` (`scripts/utils/pathnorm.py`): classifying a raw `..` path once
 # sent `outputs/../scripts/foo.py` to `<data-root>/scripts/foo.py` (2026-08-23),  # leak-guard: ok (history: the 2026-08-23 escape)
 # and a private copy in one hook let the other stay broken (MEASURED 2026-08-29).
+from scripts.utils.pathnorm import normalize_path as _normalize_path  # noqa: E402
 from scripts.utils.pathnorm import normalize_rel as _normalize_rel  # noqa: E402
 
 
@@ -265,7 +278,18 @@ def main() -> int:
     if tool_name not in _PATH_FIELDS:
         return 0
 
-    updated = _redirected_input(tool_name, tool_input)
+    try:
+        updated = _redirected_input(tool_name, tool_input)
+    except _NoDataRoot as refusal:
+        # A data write with nowhere to go is DENIED (HOS-544). Exit 0 with the
+        # documented deny field, the shape `yard-marker-wall.py` uses.
+        print(f"[data-path-redirect] {refusal}", file=sys.stderr)
+        json.dump({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": str(refusal),
+        }}, sys.stdout)
+        return 0
     # The advisory never costs the redirect: its failure is logged and the call
     # proceeds exactly as the redirect left it.
     try:
@@ -379,8 +403,20 @@ def _rule_advisory(tool_name: str, tool_input: dict, payload: dict) -> str | Non
     state_dir = state_root(_ENGINE_ROOT)
     sid = re.sub(r"[^A-Za-z0-9_-]", "_", session_id(payload))[:80]
     state_file = state_dir / f"rule-advisory-{sid}.json"
-    announced = set(json.loads(state_file.read_text(encoding="utf-8"))) \
-        if state_file.is_file() else set()
+    announced: set = set()
+    if state_file.is_file():
+        try:
+            stored = json.loads(state_file.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            stored = None
+            print(f"[data-path-redirect] {state_file.name} unreadable ({exc}); "
+                  f"read as nothing announced", file=sys.stderr)
+        if isinstance(stored, list):
+            announced = {r for r in stored if isinstance(r, str)}
+        elif stored is not None:
+            print(f"[data-path-redirect] {state_file.name} holds a "
+                  f"{type(stored).__name__}, not a list; read as nothing announced",
+                  file=sys.stderr)
     due = [rule for rule, entries in scopes.items()
            if rule not in announced and _rule_matches(path, entries, data_root)]
     if not due:
@@ -397,8 +433,62 @@ def _rule_advisory(tool_name: str, tool_input: dict, payload: dict) -> str | Non
             f"Said once per session per rule.")
 
 
+# The tools that create or change a file. For these a data-relative path with no
+# data root to send it to is refused; a read or a search finds nothing there and
+# is left as it was.
+_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+class _NoDataRoot(Exception):
+    """A data write this hook refuses: no data root to send it to, or a full path into this checkout. Its text is the deny reason."""
+
+
+def _engine_data_write(tool_name: str, tool_input: dict) -> str:
+    """The path a write tool was given IN FULL that names a data folder of THIS checkout, or ''.
+
+    HOS-571. A relative data path is redirected; a full one was left as typed,
+    so it landed in the engine checkout, where the data names are ignored by
+    git or refused only at commit. Lexical, like the redirect: the collapsed
+    path must sit under this hook's own checkout and its first segment there
+    must be a name `_is_data_dir` answers for.
+    """
+    if tool_name not in _WRITE_TOOLS:
+        return ""
+    prefix = f"{_ENGINE_ROOT.as_posix()}/"
+    for field in _PATH_FIELDS[tool_name]:
+        raw = _path_value(tool_input, field)
+        if not raw.replace("\\", "/").startswith("/"):
+            continue
+        collapsed = _normalize_path(raw)
+        if collapsed.startswith(prefix) and _is_data_dir(collapsed[len(prefix):].split("/", 1)[0]):
+            return raw
+    return ""
+
+
 def _redirected_input(tool_name: str, tool_input: dict) -> dict | None:
-    """The tool input with data-relative paths moved onto the data root, or None."""
+    """The tool input with data-relative paths moved onto the data root, or None.
+
+    Raises `_NoDataRoot` for a write tool when the roots cannot be resolved or
+    when there is no data repository; `main` answers that with a deny.
+    """
+    stray = _engine_data_write(tool_name, tool_input)
+    if stray:
+        # The one honest case: HEADING_OS_DATA names this checkout, so its
+        # data folders ARE the data root. Anything else, an unresolvable
+        # root included, is a data file about to land in the public tree.
+        try:
+            from scripts.utils.workspace import get_data_root
+            in_tree = get_data_root().resolve() == _ENGINE_ROOT
+        except Exception as e:  # noqa: BLE001 - logged; the write is then refused
+            print(f"[data-path-redirect] root resolution failed: {e}", file=sys.stderr)
+            in_tree = False
+        if not in_tree:
+            raise _NoDataRoot(
+                f"DATA WRITE REFUSED: {stray} is a full path into a data-named folder "
+                f"of the engine checkout, which is the public repository, so nothing "
+                f"was written. A data file belongs in the data repository: give its "
+                f"path relative to the checkout, which this hook sends to the data "
+                f"root, or its full path under the data root.")
     # Cheap path-prefix gate BEFORE importing workspace utils.
     if not _candidate_paths(tool_name, tool_input):
         return None
@@ -407,13 +497,30 @@ def _redirected_input(tool_name: str, tool_input: dict) -> dict | None:
     # the checkout itself (data_root == workspace_root). The workspace root
     # reached sys.path at import time, for pathnorm.
     try:
+        from scripts.utils.paths import data_root_is_demo
         from scripts.utils.workspace import get_data_root, get_workspace_root
         data_root = get_data_root().resolve()
         ws_root = get_workspace_root().resolve()
+        no_root = "there is no data repository for this checkout" if data_root_is_demo() else ""
     except Exception as e:
-        # Cannot resolve roots -> do not rewrite (leave the call as-is). Logged.
         print(f"[data-path-redirect] root resolution failed: {e}", file=sys.stderr)
-        return None
+        if tool_name not in _WRITE_TOOLS:
+            # A read or a search: do not rewrite (leave the call as-is). Logged.
+            return None
+        no_root = f"the data root could not be resolved ({type(e).__name__}: {e})"
+    if no_root and tool_name in _WRITE_TOOLS:
+        # HOS-544: left as typed, the path resolves against THIS checkout, the
+        # public repository; rewritten onto the `examples` sentinel it lands in
+        # the same tree. Neither is a place for a data file, so the call is
+        # refused and the reason says why.
+        named = ", ".join(v for v in (_path_value(tool_input, f) for f in _PATH_FIELDS[tool_name])
+                          if _is_data_rel(v))
+        raise _NoDataRoot(
+            f"DATA WRITE REFUSED: {named} is a data path, and {no_root}. Left as typed "
+            f"it would be written inside the engine checkout, which is the public "
+            f"repository, so nothing was written. Restore the data root (the "
+            f"HEADING_OS_DATA variable, or the data repository beside the main clone), "
+            f"then repeat the call.")
     if data_root == ws_root:
         return None  # data in-tree; relative path already correct
 

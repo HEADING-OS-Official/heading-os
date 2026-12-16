@@ -467,7 +467,7 @@ def test_the_dashboard_states_no_figure_when_the_data_repository_has_none(tmp_pa
     spec.loader.exec_module(mod)
     metrics, readings = tmp_path / "current-data.md", tmp_path / "readings.json"
     monkeypatch.setattr(mod, "metrics_file", lambda: metrics)
-    monkeypatch.setattr(mod, "metric_readings_file", lambda: readings, raising=False)
+    monkeypatch.setattr(mod, "metric_readings_file", lambda: readings)
 
     absent = mod.collect_metrics()
     assert set(absent) >= {"headcount", "hiring_target", "modules_live", "dpi_tam_2030",
@@ -613,3 +613,122 @@ def test_checkpoint_state_from_a_clone_subdirectory_stays_out_of_the_engine_tree
 
     foreign = tmp_path_factory.mktemp("foreign-project")
     assert cp.state_root(foreign) == foreign / ".claude" / "state"
+
+
+def test_a_foreign_workspace_root_does_not_choose_the_tree_these_tests_inspect(
+        tmp_path_factory):
+    """HOS-545, failure A: the tree this file certifies is the checkout it sits in.
+
+    `get_workspace_root()` obeys a `WORKSPACE_ROOT` variable before it walks up
+    from its own file. MEASURED 2026-12-08, before the root conftest blanked
+    the variable: with it naming a scratch copy of the tracked files that held
+    one planted file, `test_engine_tree_has_no_data_artifacts` of THIS checkout
+    failed and named the file planted in the other tree. Read the other way,
+    a clean checkout named by a stray variable certified this one unseen.
+
+    The honest half comes first: the detector does flag the planted file when
+    it is handed the other tree, so the child's green below cannot mean "the
+    plant is invisible". Then the real entry point, a child pytest over that
+    one test with the variable in its inherited environment, must pass and must
+    not name the plant.
+
+    The other tree is a copy of this checkout's tracked files, because a
+    session whose root is an empty folder dies while loading its plugins and
+    proves nothing. It comes from `tmp_path_factory`, not `tmp_path`, which the
+    conftest makes the data root. `GIT_` and `PYTEST_` variables are kept out of
+    every child, so the `git init` below cannot act on any other repository.
+
+    NOT CLAIMED. Nothing about a test that sets the variable itself, which
+    still wins, or about a script run outside pytest.
+    """
+    import os
+    import shutil
+    import subprocess
+
+    here = Path(__file__).resolve().parent.parent
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("PYTEST_", "GIT_"))}
+    other = tmp_path_factory.mktemp("zzqx-other-checkout")
+    listing = subprocess.run(["git", "ls-files", "-z"], cwd=here, env=env,
+                             capture_output=True, check=True).stdout.decode().split("\0")
+    assert len(listing) > 500, (
+        f"git listed {len(listing)} tracked files, too few for a usable copy")
+    for rel in filter(None, listing):
+        if (here / rel).is_file():
+            (other / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(here / rel, other / rel)
+    subprocess.run(["git", "init", "-q", "."], cwd=other, env=env, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=other, env=env, check=True,
+                   capture_output=True, timeout=120)
+    planted = "docs/zzqx-notes/zzqx-planted.md"
+    (other / planted).parent.mkdir(parents=True)
+    (other / planted).write_text("invented\n", encoding="utf-8")
+
+    assert scan_engine_repo(other) == [planted], (
+        "the detector did not flag the file planted in the other tree, so the "
+        "child run below would prove nothing")
+    assert get_workspace_root() == here, (
+        f"this session resolves its root to {get_workspace_root()}, not to the "
+        f"checkout this file sits in ({here})")
+
+    child = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q",
+         f"{Path(__file__).resolve()}::test_engine_tree_has_no_data_artifacts"],
+        cwd=here, env=dict(env, WORKSPACE_ROOT=str(other)), capture_output=True,
+        text=True, timeout=600, check=False)
+    said = child.stdout + child.stderr
+    assert child.returncode == 0 and planted not in said, (
+        "with WORKSPACE_ROOT naming another checkout, the engine-tree test "
+        "inspected that checkout instead of this one. The child run "
+        f"(exit {child.returncode}):\n{said[-3000:]}")
+
+
+def test_a_basetemp_spelled_with_a_tilde_is_judged_where_pytest_will_put_it(
+        pytestconfig, tmp_path, monkeypatch):
+    """HOS-545, failure B: a scratch tree inside this checkout is refused, tilde or not.
+
+    The conftest refuses a session whose `--basetemp` resolves inside the
+    checkout, because a test that runs `git init` or `git commit` in its own
+    scratch then acts on this repository (it happened on 2026-09-08). Until
+    HOS-545 it expanded a leading `~` to the home directory, and pytest does
+    not: MEASURED 2026-12-08 with pytest 9.2.0, `--basetemp=~` put `tmp_path`
+    in a directory named `~` under the current directory, and the guard, asked
+    about that same value from the checkout root, did not refuse.
+
+    The guard function itself is called, on the conftest module pytest loaded
+    for this session, with the option set as the flag would set it. A real
+    child run with that flag from the checkout root is deliberately NOT made:
+    against the code before the fix it would create the very directory the
+    guard exists to prevent. Nothing here creates anything.
+
+    The honest half comes first: an absolute path outside the checkout and no
+    flag at all both pass.
+    """
+    import types
+
+    here = Path(__file__).resolve().parent.parent
+    conftest_file = str(Path(__file__).resolve().with_name("conftest.py"))
+    loaded = [plugin for plugin in pytestconfig.pluginmanager.get_plugins()
+              if getattr(plugin, "__file__", None) == conftest_file]
+    assert len(loaded) == 1, (
+        f"{len(loaded)} loaded plugins come from {conftest_file}; exactly one "
+        f"is expected, and without it the guard below was never reached")
+    refuse = loaded[0]._refuse_a_basetemp_inside_the_checkout
+
+    def session(basetemp):
+        return types.SimpleNamespace(option=types.SimpleNamespace(basetemp=basetemp))
+
+    monkeypatch.chdir(here)
+    refuse(session(str(tmp_path / "zzqx-bt")))
+    refuse(session(None))
+
+    passed = []
+    for spelled in (".tmp/zzqx-bt", "~", "~/zzqx-bt"):
+        try:
+            refuse(session(spelled))
+        except pytest.UsageError:
+            continue
+        passed.append(spelled)
+    assert not passed, (
+        f"from the checkout root, pytest would put its scratch inside this "
+        f"checkout for --basetemp={passed}, and the guard let the run start")

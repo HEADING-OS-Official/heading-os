@@ -298,6 +298,15 @@ def _snapshot_block(proc: subprocess.Popen | None, why: str, started: float) -> 
             + "\n".join(rows) + "\n</memory_pointers>")
 
 
+def _fallback(snapshot: subprocess.Popen | None, why: str, started: float, session: str,
+              error: str) -> None:
+    """Answer from the snapshot when recall gave nothing usable, record it, and exit."""
+    block = _snapshot_block(snapshot, why, started)
+    _record("snapshot" if _pointers(block) else "none", started, None, error)
+    _mark_turn(session, _pointers(block))
+    _emit(block)
+
+
 def main() -> None:
     started = time.monotonic()
     try:
@@ -343,32 +352,43 @@ def main() -> None:
             _mark_turn(session, 1)
         _emit(block)
     snapshot = _start_snapshot(prompt)
+    try:
+        key = key_file.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as exc:   # not an outage: the server was never asked
+        _log("the key file could not be read", exc)
+        _fallback(snapshot, f"KeyFileError: {type(exc).__name__}", started, session, "KeyFileError")
     body = {"query": prompt[:800], "budget": os.environ.get("HINDSIGHT_INJECT_BUDGET", "low"),
             "max_tokens": int(os.environ.get("HINDSIGHT_INJECT_MAX_TOKENS", "1200"))}
     req = urllib.request.Request(  # noqa: S310 - scheme checked above
         f"{url}/v1/default/banks/{bank}/memories/recall", method="POST", data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json",
-                 "Authorization": f"Bearer {key_file.read_text(encoding='utf-8').strip()}"})
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
     asked = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=float(os.environ.get("HINDSIGHT_INJECT_TIMEOUT", "10"))) as r:  # noqa: S310
             _clear_outage()   # a 2xx answer: the server is up, whatever the body holds
-            results = json.load(r).get("results") or []
+            answer = json.load(r)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         _log("recall failed or timed out", exc)
         outage = _outage_reason(exc)
         if outage is not None:
             _write_outage(outage)
-        block = _snapshot_block(snapshot, f"{type(exc).__name__}: {exc}", started)
-        _record("snapshot" if _pointers(block) else "none", started, None, type(exc).__name__)
-        _mark_turn(session, _pointers(block))
-        _emit(block)
+        _fallback(snapshot, f"{type(exc).__name__}: {exc}", started, session, type(exc).__name__)
     hindsight_s = time.monotonic() - asked
+    results = answer.get("results") if isinstance(answer, dict) else None
+    if not isinstance(answer, dict) or not isinstance(results if results is not None else [], list):
+        # A server that answered, in the wrong shape: a failed recall, not an outage.
+        _log(f"recall answered in the wrong shape ({type(answer).__name__}, results "
+             f"{type(results).__name__})")
+        _fallback(snapshot, "BadShape: the answer was not an object with a results list",
+                  started, session, "BadShape")
+    results = results or []
     _stop(snapshot)
 
     rows = []
     sources = dict.fromkeys(("file", "session", "note", "obs_untagged", "obs_tagged", "other"), 0)
     for res in results[: int(os.environ.get("HINDSIGHT_INJECT_TOP", "6"))]:
+        if not isinstance(res, dict):
+            continue   # one malformed row costs that row, not the rest
         text = " ".join(str(res.get("text") or "").split())
         if not text:
             continue

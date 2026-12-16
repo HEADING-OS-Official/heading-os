@@ -20,7 +20,8 @@ the two cannot ask different questions.
 
 WHO RUNS IT, AND WHEN. A yard, before it reports done, and it states the exit
 code in its closing comment. HELM, on the MERGED tree before every merge commit:
-`git merge --no-commit <branch>`, this command, then the commit. Two branches
+`git merge --no-ff --no-commit <sha>` (the sha `herdr-relay.py --check-merge
+<branch>` approved, never the branch name), this command, then the commit. Two branches
 that each pass alone can refuse together, which is why the merged tree is the
 one that counts.
 

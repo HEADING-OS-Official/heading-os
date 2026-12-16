@@ -73,6 +73,10 @@ def load(*, force: bool = False) -> dict:
         # resolving `gated`; the gate failed closed by crashing, but the
         # promised answer is `gated`.
         data = {}
+    if not isinstance(data, dict):
+        # Valid JSON that is not an object: the same empty ledger, so `tier_for`
+        # answers `gated` as promised above instead of crashing on `.get`.
+        data = {}
     _CACHE = data
     return data
 

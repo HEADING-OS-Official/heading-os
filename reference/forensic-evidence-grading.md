@@ -3,7 +3,7 @@
 A three-grade evidentiary classification plus an append-only case file, so intelligence work states how strongly each claim is supported and never quietly discards a hypothesis it later abandoned.
 
 Last Updated: 2026-06-04
-Consumed by: `/osint`, `/competitor-intel`, `/meeting-prep`
+Consumed by: `/osint`, `/meeting-prep`
 
 ## Why this exists
 

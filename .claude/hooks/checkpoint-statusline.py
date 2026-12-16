@@ -268,7 +268,7 @@ def handoff_segment(fresh: dict | None, now: float) -> str:
     if not isinstance(mtime, (int, float)):
         return f"{C_YELLOW}⚠ handoff stale: none written{C_RESET}"
     minutes = max(0, int((now - mtime) // 60))
-    events = int(fresh.get("events") or 0)
+    events = _count(fresh, "events")
     return f"{C_YELLOW}⚠ handoff stale: {_age_text(minutes)} old · {events} events since{C_RESET}"
 
 
@@ -865,9 +865,11 @@ def main() -> int:
 
     # Read, decide and write inside one hold of the lock every writer shares.
     render = None
+    recorded = False   # True only once the locked block, its state write included, completed
     try:
         with CP.locked_state(state_path) as state:
             render = apply_render(state, payload, cw, used, now_iso)
+        recorded = True
     except Exception as exc:
         # State write failure should not break the status line
         print(f"checkpoint-statusline: state write failed: {exc}", file=sys.stderr)
@@ -875,7 +877,8 @@ def main() -> int:
         # Nothing recorded; decide for the screen from a throwaway read, and
         # start no refresh, since its start could not be recorded.
         render = apply_render(CP.read_json(state_path), payload, cw, used, now_iso)
-    elif render["refresh"]:
+    elif recorded and render["refresh"]:
+        # A write that failed on leaving the block left `render` set: no refresh then.
         workspace = payload.get("workspace") or {}
         cwd = Path(workspace.get("current_dir") or payload.get("cwd") or str(project))
         # The refresher runs from this hook's own checkout, never the session's

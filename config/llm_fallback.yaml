@@ -8,26 +8,27 @@
 # named vendors using the existing council wrappers imported as libraries (NOT
 # subprocess). The wrappers all route through CLIProxyAPI (see the
 # proxy-transport migration plan) rather than calling each vendor's API
-# directly. `llm_fallback` deliberately pins the kimi step to the
-# `kimi-for-coding` proxy model (fast, quota-light, the same pin as
-# config/council-models.json) and passes `reasoning_effort` for no vendor at
-# all: a failover step wants an answer at the lowest latency the vendor offers.
+# directly. Every step names a ROLE of the remote models file (registry name
+# `remote-models`, HOS-609), never a model: the kimi step's role fallback-kimi
+# is the fast, quota-light model, and `llm_fallback` passes `reasoning_effort`
+# for no vendor at all: a failover step wants an answer at the lowest latency
+# the vendor offers.
 #
 # ONLY TRUSTED VENDORS, since 2026-10-12. The callers are sentinel and
 # email-intelligence, whose prompts carry email bodies and calendar subjects,
 # which are ceo-only. The operator's named remote trust list admits Moonshot
 # Kimi and OpenAI ChatGPT Astra here (his answer of 2026-10-12: "yes, Kimi and
-# Astra"). Gemini 4 Neon joined the trust list on 2026-11-28 and is admitted by
-# the code guard for model gemini-4-neon-xhigh only, but is in no chain; Grok
-# and other Gemini models are not on it, and a chain naming them is refused at
-# call time and logged, never sent.
+# Astra"). Gemini 4 Neon joined the trust list on 2026-11-28 (role
+# fallback-gemini), but is in no chain; Grok and other Gemini models are not on
+# it, and a chain naming them is refused at call time and logged, never sent.
+# Which ids pass is remote_models.assert_trusted (M009.1), the one trust check.
 #
 # Permanent errors (401/403 auth fail, 400 bad request) are NOT retried -
 # fallback would just waste budget on a request the next vendor would also
 # reject.
 #
-# Tier resolution: caller passes the full Anthropic model string (e.g.
-# "claude-haiku-4-5-20251001"). Module derives tier by substring match against
+# Tier resolution: caller passes the full Anthropic model string. Module
+# derives tier by substring match against
 # `claude_models.FAMILIES`, so every family the resolver knows needs a tier here:
 #   "haiku"  -> haiku
 #   "sonnet" -> sonnet
@@ -37,10 +38,11 @@
 # The fable tier (2026-09-27) copies the opus chain because both are
 # heavy-reasoning tiers. A proposal, not a measurement.
 #
-# Vendor strings are case-sensitive identifiers expected by llm_fallback:
-#   kimi-for-coding -> consult_kimi()
-#   gpt-6-astra     -> consult_chatgpt()
-#   gemini-4-neon-xhigh -> consult_gemini() (guard admits this model only; in no chain)
+# Vendor strings are case-sensitive identifiers expected by llm_fallback, each
+# with its role:
+#   kimi, role fallback-kimi -> consult_kimi()
+#   chatgpt, role fallback-chatgpt -> consult_chatgpt() on the newest Astra
+#   gemini, role fallback-gemini -> consult_gemini() (in no chain)
 #
 # Kimi leads every chain and ChatGPT follows it. Not a benchmark ranking:
 # ChatGPT joined haiku on 2026-10-12 because the trust boundary outranks the
@@ -50,27 +52,27 @@ tiers:
   haiku:
     chain:
       - vendor: kimi
-        model: kimi-for-coding
+        role: fallback-kimi
       - vendor: chatgpt
-        model: gpt-6-astra
+        role: fallback-chatgpt
   sonnet:
     chain:
       - vendor: kimi
-        model: kimi-for-coding
+        role: fallback-kimi
       - vendor: chatgpt
-        model: gpt-6-astra
+        role: fallback-chatgpt
   opus:
     chain:
       - vendor: kimi
-        model: kimi-for-coding
+        role: fallback-kimi
       - vendor: chatgpt
-        model: gpt-6-astra
+        role: fallback-chatgpt
   fable:
     chain:
       - vendor: kimi
-        model: kimi-for-coding
+        role: fallback-kimi
       - vendor: chatgpt
-        model: gpt-6-astra
+        role: fallback-chatgpt
 
 # Errors that trigger fallback (retriable). Other errors re-raise immediately.
 # Class names match the anthropic Python SDK exception hierarchy.

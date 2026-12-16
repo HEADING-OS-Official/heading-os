@@ -1,15 +1,6 @@
 # Odin Temporal-Validity Convention (R11)
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Consumed by: `/odin` (compile mode), `scripts/odin_brain_lint.py`, `scripts/odin-brain-health.py` (`--compile`).
 

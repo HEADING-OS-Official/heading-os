@@ -51,10 +51,16 @@ def retire_memory(name: str, *, stores=None) -> tuple[list, list]:
     for store in (stores if stores is not None else all_memory_stores()):
         f = Path(store) / name
         try:
+            # Inside the handler: a symlink loop makes `resolve()` raise
+            # RuntimeError on Python 3.11, and that must land in `failed` too.
+            if not f.resolve().is_relative_to(Path(store).resolve()):
+                print(f"[memory_stores] refused to retire {f}: outside the store", file=sys.stderr)
+                failed.append((str(f), "outside the store"))
+                continue
             if f.exists():
                 f.unlink()
                 removed.append(str(f))
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             print(f"[memory_stores] could not retire {f}: {exc}", file=sys.stderr)
             failed.append((str(f), str(exc)))
     return removed, failed

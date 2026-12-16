@@ -8,7 +8,6 @@ metadata:
   version: "1.4"
 argument-hint: "[add|log|radar|find|update|next|backfill] [contact] [details]"
 allowed-tools: "Read, Write, Edit, Glob, Bash(.venv/bin/python:*)"
-model: sonnet
 x-heading-capability:
   what: >
     The personal CRM - add contacts, log interactions, update records, find
@@ -28,6 +27,8 @@ x-heading-routing:
     - crm radar
     - crm find
     - crm update
+    - crm next
+    - crm backfill
     - check CRM
     - contact health
   exclusions:
@@ -35,16 +36,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Personal CRM
 
@@ -102,5 +94,5 @@ Resolve each name against the registry, then load:
 - When creating contacts, match the voice and format of existing contact files in `crm-contacts`
 - If a logged interaction changes the relationship dynamic, note it in the profile section
 - Keep interaction summaries concise — 1-3 sentences max
-- Use hyphens (-), never em-dashes
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 - When adding or editing any contact, always ask where they live (for timezone). Use IANA timezone names (e.g., `America/New_York`, `America/Winnipeg`, `Asia/Jerusalem`). If the user does not explicitly define a different operating timezone, omit `operating_timezone` from the YAML - it defaults to `timezone`.

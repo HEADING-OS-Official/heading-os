@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""memory.py - one console-first entry point over the five memory operations.
+"""memory.py - one console-first entry point over the four memory operations.
 
 A thin facade: each subcommand shells out to the existing memory script with zero
 behavior change and returns its exit code. It adds discovery, not logic. See the
@@ -10,8 +10,10 @@ Subcommands:
     status                      read-only overview (index stats + knowledge + count)
     recall "<text>" [args]      semantic query over the memory index
     retire <name> [<name> ...]  all-store retire (the delete that sticks)
-    reconcile [--quiet]         sync the native harness store with canonical (CLI mode)
     hygiene [args]              run the objective-defect detector
+
+The `reconcile` subcommand was withdrawn under HOS-570: its two-way copy
+brought back a record removed from one store.
 
 Usage:
     python scripts/memory.py status
@@ -19,7 +21,6 @@ Usage:
     python scripts/memory.py retire feedback_foo.md
 """
 import argparse
-import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +34,6 @@ from scripts.utils.workspace import get_workspace_root  # noqa: E402
 
 ROOT = get_workspace_root()
 PY = str(venv_python())  # the pinned interpreter, never sys.executable (M046.2)
-RECONCILE_HOOK = ".claude/hooks/memory-reconcile.py"
 
 
 def _run(rel_script: str, *args: str) -> int:
@@ -77,30 +77,6 @@ def cmd_retire(args: argparse.Namespace) -> int:
     return _run("scripts/retire-memory.py", *args.names)
 
 
-def cmd_reconcile(args: argparse.Namespace) -> int:
-    """Sync the native harness store with canonical auto-memory in CLI mode.
-
-    The hook is retired from SessionStart (2026-12-03, HOS-472); this command is manual only.
-
-    Reuses the hook's own native-dir resolver so a bare (hook-stdin) call, which
-    no-ops on empty stdin, is never used.
-    """
-    hook = ROOT / RECONCILE_HOOK
-    if not hook.exists():
-        print(f"memory: reconcile hook not found: {RECONCILE_HOOK}", file=sys.stderr)
-        return 3
-    spec = importlib.util.spec_from_file_location("memory_reconcile_hook", hook)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    native = mod._native_from_hook({"cwd": str(ROOT)})
-    if native is None:
-        print("memory: could not resolve the native harness memory dir", file=sys.stderr)
-        return 3
-    canonical = data_path('auto-memory')
-    extra = ["--quiet"] if args.quiet else []
-    return _run(RECONCILE_HOOK, "--native", str(native), "--canonical", str(canonical), *extra)
-
-
 def cmd_hygiene(args: argparse.Namespace) -> int:
     return _run("scripts/memory-hygiene.py", *args.extras)
 
@@ -108,7 +84,7 @@ def cmd_hygiene(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="memory.py",
-        description="One console-first entry point over the five memory operations.",
+        description="One console-first entry point over the four memory operations.",
     )
     # An unrecognised flag is REFUSED unless the subcommand opts in below. This
     # facade runs on `parse_known_args`, which silently pockets anything it does
@@ -130,10 +106,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("retire", help="all-store retire by name")
     sp.add_argument("names", nargs="+", help="memory file name(s), e.g. feedback_foo.md")
     sp.set_defaults(func=cmd_retire)
-
-    sp = sub.add_parser("reconcile", help="sync native harness store with canonical")
-    sp.add_argument("--quiet", action="store_true")
-    sp.set_defaults(func=cmd_reconcile)
 
     sub.add_parser("hygiene", help="run the objective-defect detector (passthrough --json / --no-report)").set_defaults(func=cmd_hygiene, passthrough=True)
 

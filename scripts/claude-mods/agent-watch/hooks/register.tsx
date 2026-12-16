@@ -1,6 +1,7 @@
 // agent-watch: a band above the prompt and a panel listing this session's
-// subagents, with an estimated cost. Reads only what the engine hands its hooks:
-// no network, no model calls, no files, no processes.
+// subagents, with an estimated cost. Reads what the engine hands its hooks and
+// one file, the per-model price and window table named by the option
+// `models_table`: no network, no model calls, no processes.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -22,67 +23,92 @@ const isFinishedOpen = atom({ plugin: 'agent-watch', key: 'isFinishedOpen' } as 
 // Prices and context windows
 // ============================================================
 
-// USD per million tokens: base input, 5-minute cache write, cache read, output.
-// Source: https://platform.claude.com/docs/en/about-claude/pricing, read
-// 2026-10-10 (Anthropic first-party API, global routing). Not applied, because a
-// hook cannot see them: fast mode, US-only inference (1.1x), batch, and 1-hour
-// cache writes (2x input; the usage a hook gets does not split writes by TTL,
-// so every write is priced at the 5-minute rate).
+// The table is data, not code (HOS-609: no model name is written in the engine).
+// It lives in the data repository under the registry name `agent-watch-models`,
+// a JSON object {prices: {id: {rates: [input, write, read, output],
+// over100k?: [...]}}, windows: {id: tokens}}, in USD per million tokens and in
+// tokens, with its sources and dates beside the values. The installer
+// (scripts/utils/install_agentview.py) writes its absolute path into the option
+// `models_table`; the module reads it once per load, at session start. Unset,
+// unreadable or malformed, the tables stay empty: tokens are shown without a
+// cost or a percentage, and one status line says why.
 type Rates = { input: number; write: number; read: number; output: number }
 type Price = { rates: Rates; over100k?: Rates }
 
-const r = (input: number, write: number, read: number, output: number): Rates => ({ input, write, read, output })
+let PRICES: Record<string, Price> = {}
+let WINDOWS: Record<string, number> = {}
+let KEYS: string[] = []
 
-const PRICES: Record<string, Price> = {
-  'claude-fable-5-1': { rates: r(10, 12.5, 0.25, 50) },
-  'claude-mythos-5-1': { rates: r(10, 12.5, 0.25, 50) },
-  'claude-fable-5': { rates: r(10, 12.5, 1, 50) },
-  'claude-mythos-5': { rates: r(10, 12.5, 1, 50) },
-  'claude-opus-5-5': { rates: r(4, 5, 0.2, 20) },
-  'claude-opus-5': { rates: r(5, 6.25, 0.5, 25) },
-  'claude-opus-4-8': { rates: r(5, 6.25, 0.5, 25) },
-  'claude-opus-4-7': { rates: r(5, 6.25, 0.5, 25) },
-  'claude-opus-4-6': { rates: r(5, 6.25, 0.5, 25) },
-  'claude-opus-4-5': { rates: r(5, 6.25, 0.5, 25) },
-  'claude-opus-4-1': { rates: r(15, 18.75, 1.5, 75) },
-  'claude-opus-4': { rates: r(15, 18.75, 1.5, 75) },
-  'claude-sonnet-5-5': { rates: r(2, 2.5, 0.1, 10) },
-  'claude-sonnet-5': { rates: r(2, 2.5, 0.2, 10) },
-  'claude-sonnet-4-6': { rates: r(3, 3.75, 0.3, 15) },
-  'claude-sonnet-4-5': { rates: r(3, 3.75, 0.3, 15) },
-  'claude-sonnet-4': { rates: r(3, 3.75, 0.3, 15) },
-  // Priced per request by prompt length: a prompt over 100,000 tokens, cache
-  // reads and writes included, pays the second set.
-  'claude-haiku-5-5': { rates: r(0.1, 0.125, 0.01, 0.5), over100k: r(0.5, 0.625, 0.05, 2.5) },
-  'claude-haiku-4-5': { rates: r(1, 1.25, 0.1, 5) },
-  'claude-3-5-haiku': { rates: r(0.8, 1, 0.08, 4) },
+const ratesOf = (value: unknown): Rates | null => {
+  if (!Array.isArray(value) || value.length !== 4 || !value.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0)) {
+    return null
+  }
+  const [input, write, read, output] = value as number[]
+  return { input: input ?? 0, write: write ?? 0, read: read ?? 0, output: output ?? 0 }
 }
 
-// Tokens. Source: the official models overview, read 2026-10-10, for the
-// current four; the claude-api skill's model table (cached 2026-09-25) for the
-// older ones. A model in neither shows its tokens without a percentage.
-const WINDOWS: Record<string, number> = {
-  'claude-fable-5-1': 1_000_000,
-  'claude-mythos-5-1': 1_000_000,
-  'claude-fable-5': 1_000_000,
-  'claude-opus-5-5': 1_000_000,
-  'claude-opus-5': 1_000_000,
-  'claude-opus-4-8': 1_000_000,
-  'claude-opus-4-7': 1_000_000,
-  'claude-opus-4-6': 1_000_000,
-  'claude-sonnet-5-5': 1_000_000,
-  'claude-sonnet-5': 1_000_000,
-  'claude-sonnet-4-6': 1_000_000,
-  'claude-haiku-5-5': 1_000_000,
-  'claude-haiku-4-5': 200_000,
+// The tables of one data file's text, or the reason it is refused. An entry
+// that does not have the shape above refuses the whole file, so a half-read
+// table never prices some models and silently drops others.
+const parseTable = (text: string): { prices: Record<string, Price>; windows: Record<string, number> } | string => {
+  let data: unknown
+  try {
+    data = JSON.parse(text)
+  } catch {
+    return 'not JSON'
+  }
+  if (typeof data !== 'object' || data === null) return 'not a JSON object'
+  const rawPrices = (data as Record<string, unknown>).prices
+  const rawWindows = (data as Record<string, unknown>).windows
+  if (typeof rawPrices !== 'object' || rawPrices === null || typeof rawWindows !== 'object' || rawWindows === null) {
+    return 'no prices and windows objects'
+  }
+  const prices: Record<string, Price> = {}
+  for (const [id, entry] of Object.entries(rawPrices as Record<string, unknown>)) {
+    const rates = ratesOf((entry as { rates?: unknown } | null)?.rates)
+    if (!rates) return `price of ${id} is not four numbers`
+    const over = (entry as { over100k?: unknown }).over100k
+    if (over === undefined) {
+      prices[id.toLowerCase()] = { rates }
+      continue
+    }
+    const over100k = ratesOf(over)
+    if (!over100k) return `over100k of ${id} is not four numbers`
+    prices[id.toLowerCase()] = { rates, over100k }
+  }
+  const windows: Record<string, number> = {}
+  for (const [id, tokens] of Object.entries(rawWindows as Record<string, unknown>)) {
+    if (typeof tokens !== 'number' || !Number.isInteger(tokens) || tokens <= 0) return `window of ${id} is not a positive integer`
+    windows[id.toLowerCase()] = tokens
+  }
+  return { prices, windows }
 }
 
-const KEYS = Object.keys(PRICES).concat(Object.keys(WINDOWS)).filter((k, i, all) => all.indexOf(k) === i)
-  .sort((a, b) => b.length - a.length)
+const setTable = (prices: Record<string, Price>, windows: Record<string, number>): void => {
+  PRICES = prices
+  WINDOWS = windows
+  KEYS = Object.keys(PRICES).concat(Object.keys(WINDOWS)).filter((k, i, all) => all.indexOf(k) === i)
+    .sort((a, b) => b.length - a.length)
+}
+
+// Fills the tables from the file the option names; the reason when it cannot.
+const loadTable = async ($: EngineInterface, path: string): Promise<string | null> => {
+  if (!path) return 'option models_table is not set'
+  let text: string
+  try {
+    text = await $.fs.read(path)
+  } catch (err) {
+    return `${path} unreadable (${err instanceof Error ? err.message : String(err)})`
+  }
+  const parsed = parseTable(text)
+  if (typeof parsed === 'string') return `${path}: ${parsed}`
+  setTable(parsed.prices, parsed.windows)
+  return null
+}
 
 // The table key a reported model id names, or null. Accepts a date suffix and a
 // provider's wrapping (`anthropic.`, `@...`, `-v1:0`, `[1m]`), and refuses a
-// longer version: `claude-opus-5-5` never matches `claude-opus-5`.
+// longer version: a key ending in `-5` never matches an id ending in `-5-5`.
 const keyOf = (model: string): string | null => {
   const m = model.toLowerCase()
   for (const k of KEYS) {
@@ -226,9 +252,15 @@ const togglePane = async ($: EngineInterface): Promise<boolean> => {
   return true
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  const tablePath = typeof options.models_table === 'string' ? options.models_table.trim() : ''
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    const why = await loadTable($, tablePath)
+    if (why) {
+      setTable({}, {})
+      $.ui.toast(`agent-watch: no model prices (${why}); tokens are shown without cost`)
+    }
     await $.command.register({
       name: 'agent-watch',
       description: 'Show or hide the panel of subagents: model, progress, elapsed time and estimated cost',

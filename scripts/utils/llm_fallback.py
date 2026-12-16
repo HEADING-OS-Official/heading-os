@@ -30,6 +30,7 @@ from typing import Any
 import yaml
 
 from scripts.utils import claude_models
+from scripts.utils import remote_models
 from scripts.utils.sensitive import sensitivity_is_declared
 from scripts.utils.workspace import get_workspace_root
 
@@ -377,9 +378,14 @@ def call_anthropic_with_fallback(
     for step in chain:
         vendor = step.get("vendor")
         model_id = step.get("model")
+        role = step.get("role")
         try:
+            # Resolved here, inside the try, so a resolution error moves the
+            # chain on like any step failure, and `attempts` and the result
+            # record the id actually called rather than None.
+            model_id = _resolve_step_model(vendor, model_id, role)
             text = _invoke_vendor(vendor, model_id, flattened_prompt, max_tokens,
-                                  1.0 if temperature is None else temperature)
+                                  1.0 if temperature is None else temperature, role)
             attempts.append({"vendor": vendor, "model": model_id, "ok": True})
             logging.warning(
                 "llm_fallback: anthropic->%s for tier=%s skill=%s reason=%s",
@@ -463,7 +469,7 @@ def _load_consult_fn(script_relpath: str, fn_name: str) -> Any:
 # Every wrapper here takes the same keyword signature and routes through
 # `scripts/utils/proxy_transport.call_model`, so the table is complete on its own
 # and a new entry needs no code below it. A vendor trusted for some of its
-# models only also needs a TRUSTED_VENDOR_MODELS entry.
+# models only also needs a VENDOR_FAMILIES entry.
 VENDOR_WRAPPERS = {
     "kimi": ("scripts/kimi-consult.py", "consult_kimi"),
     "chatgpt": ("scripts/chatgpt-consult.py", "consult_chatgpt"),
@@ -471,35 +477,54 @@ VENDOR_WRAPPERS = {
 }
 
 # The vendors a fallback prompt may reach, and the only ones. The prompts are
-# ceo-only (email bodies, calendar subjects), and the operator's named remote
-# trust list (M009.1) admits Moonshot Kimi, OpenAI ChatGPT Astra and Google
-# Gemini here; Gemini is further limited by TRUSTED_VENDOR_MODELS to
-# gemini-4-neon-xhigh. Grok and every other Gemini model are refused. Until
-# 2026-10-12 the haiku chain was Gemini then Grok and nothing in code refused
-# them; the yaml was the only thing deciding where a prompt went. These sets
-# are checked before every vendor call, separately from VENDOR_WRAPPERS, so
-# re-adding a wrapper or a yaml step is not enough to send anything: the
-# refusal is logged and the chain moves on.
+# ceo-only (email bodies, calendar subjects). Grok is refused. Until 2026-10-12
+# the haiku chain was Gemini then Grok and nothing in code refused them; the
+# yaml was the only thing deciding where a prompt went. This set is checked
+# before every vendor call, separately from VENDOR_WRAPPERS, so re-adding a
+# wrapper or a yaml step is not enough to send anything: the refusal is logged
+# and the chain moves on.
 TRUSTED_FALLBACK_VENDORS = frozenset({"kimi", "chatgpt", "gemini"})
 
-# A vendor listed here is trusted for these models only; any other model,
-# a missing one included, is refused before the wrapper (and its default
-# model) is reached.
-TRUSTED_VENDOR_MODELS = {"gemini": frozenset({"gemini-4-neon-xhigh"})}
+# Each vendor's role in the remote models file (HOS-609 yard 2), used when a
+# step names no `role:` of its own. The model is the role's, and whether it may
+# receive the prompt is `remote_models.assert_trusted` (M009.1), the one trust
+# check: the four places that held trust before HOS-609 are gone.
+VENDOR_ROLES = {"kimi": "fallback-kimi", "chatgpt": "fallback-chatgpt", "gemini": "fallback-gemini"}
+
+# The trust-list families each vendor's wrapper may call, so a role can never
+# send one vendor's prompt to another vendor's model. ChatGPT stays the Astra
+# family alone, as since HOS-604 (the operator, 2026-12-12: the newest Astra).
+VENDOR_FAMILIES = {"kimi": ("kimi",), "chatgpt": ("astra",), "gemini": ("gemini",)}
 
 
 class UntrustedVendor(ValueError):
     """A fallback step named a vendor outside TRUSTED_FALLBACK_VENDORS, or a
-    model outside that vendor's TRUSTED_VENDOR_MODELS set."""
+    model outside that vendor's trusted families."""
 
 
-def _invoke_vendor(vendor: str, model: str, prompt: str, max_tokens: int, temperature: float) -> str:
+def _resolve_step_model(vendor: str, model: str | None, role: str | None = None) -> str | None:
+    """The id a step calls: the step's explicit `model` AS GIVEN, else the
+    model of its role (`role:`, else the vendor's VENDOR_ROLES entry), read at
+    call time. Raises remote_models.ModelUnavailable when the role names no
+    usable model; the chain counts that as a failed step."""
+    if model:
+        return model
+    name = role or VENDOR_ROLES.get(vendor)
+    if name is None:
+        return None
+    return remote_models.model(name)
+
+
+def _invoke_vendor(vendor: str, model: str | None, prompt: str, max_tokens: int, temperature: float,
+                   role: str | None = None) -> str:
     """Dispatch to the matching council wrapper (library-mode, no subprocess).
 
+    A step with no model resolves its role first, before the trust check.
     Refuses, before anything is loaded or sent, a vendor outside
-    TRUSTED_FALLBACK_VENDORS, and for a vendor in TRUSTED_VENDOR_MODELS a
-    model outside its set.
+    TRUSTED_FALLBACK_VENDORS, a model outside the vendor's VENDOR_FAMILIES,
+    and an id `remote_models.assert_trusted` refuses (UntrustedModel).
     """
+    model = _resolve_step_model(vendor, model, role)
     if vendor not in TRUSTED_FALLBACK_VENDORS:
         logger.error(
             "llm_fallback: REFUSED untrusted fallback vendor %r (model %r); "
@@ -507,14 +532,23 @@ def _invoke_vendor(vendor: str, model: str, prompt: str, max_tokens: int, temper
             vendor, model, ", ".join(sorted(TRUSTED_FALLBACK_VENDORS)),
         )
         raise UntrustedVendor(f"untrusted fallback vendor refused: {vendor!r}")
-    allowed_models = TRUSTED_VENDOR_MODELS.get(vendor)
-    if allowed_models is not None and model not in allowed_models:
+    fam = remote_models.family_of(model)
+    if fam is None or fam.name not in VENDOR_FAMILIES.get(vendor, ()):
         logger.error(
             "llm_fallback: REFUSED untrusted fallback model %r for vendor %r; "
-            "nothing was sent. Trusted for this vendor: %s",
-            model, vendor, ", ".join(sorted(allowed_models)),
+            "nothing was sent. Trusted for this vendor: the %s family",
+            model, vendor, " or ".join(VENDOR_FAMILIES.get(vendor, ("no",))),
         )
         raise UntrustedVendor(f"untrusted fallback model refused: {vendor!r} {model!r}")
+    # Checked against the proxy's owner list too, before the wrapper is loaded;
+    # the chain treats the raise as a failed step (HOS-604 review round 3, A6
+    # and P1).
+    try:
+        remote_models.assert_trusted(model, route="proxy")
+    except remote_models.UntrustedModel as exc:
+        logger.error("llm_fallback: REFUSED fallback model %r for vendor %s; "
+                     "nothing was sent: %s", model, vendor, exc)
+        raise
     wrapper = VENDOR_WRAPPERS.get(vendor)
     if wrapper is None:
         raise ValueError(
@@ -524,6 +558,10 @@ def _invoke_vendor(vendor: str, model: str, prompt: str, max_tokens: int, temper
     consult = _load_consult_fn(*wrapper)
     # `reasoning_effort` is deliberately not passed. A failover step wants an
     # answer at the lowest latency the vendor offers, and the chain is already
-    # running because the primary failed; the same reasoning pins the kimi step
-    # to `kimi-for-coding` rather than to k3.
-    return consult(prompt, model=model, temperature=temperature, max_tokens=max_tokens)
+    # running because the primary failed; the same reasoning gives the kimi step
+    # the fast role fallback-kimi rather than the reasoning model.
+    # The step's own role goes with its model, so the wrapper checks the id
+    # under the role the step resolved, never its council default, which the
+    # file may not hold (code review max, finding 5).
+    return consult(prompt, model=model, temperature=temperature, max_tokens=max_tokens,
+                   role=role or VENDOR_ROLES[vendor])

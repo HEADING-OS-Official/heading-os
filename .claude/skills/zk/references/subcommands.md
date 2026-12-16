@@ -5,16 +5,7 @@ the full step-by-step procedure for each of the eight subcommands, plus the note
 file template used by `add` and `distill`. Read the section for the subcommand
 you are about to run, before you run it.
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Last Updated: 2026-10-16
 
@@ -35,7 +26,7 @@ Create a new note in the knowledge directory.
    again until the ID is free.
 4. Generate slug from the core idea (kebab-case, max 6 words)
 5. The knowledge root is the registry name `knowledge-base`
-   (`python scripts/data-path.py path knowledge-base`). Every `/zk` subcommand
+   (`.venv/bin/python scripts/data-path.py path knowledge-base`). Every `/zk` subcommand
    writes, searches, links and summarises under that one name, and the
    Hindsight file sync mirrors every note written there.
 6. The target subdirectory is the note type, RELATIVE to the knowledge root:
@@ -49,7 +40,7 @@ Create a new note in the knowledge directory.
    - people -> Redirect: "People intel belongs in CRM. Use `/crm add`."
    - technology -> `technology/`
 
-   A destination must be one `python scripts/knowledge-health.py --json`
+   A destination must be one `.venv/bin/python scripts/knowledge-health.py --json`
    reads: never a name in its `excluded_subdirs` (the Odin brain, `shared`, and
    every child another registry name owns). A new type directory is read
    automatically once it exists. Learned knowledge for the Odin brain goes
@@ -220,7 +211,7 @@ Maintenance pass - find orphans, stale seeds, broken links, and suggest connecti
    - List pairs with shared keywords
 
 3. Ask which actions to take
-4. Execute approved actions (enrich, connect, archive, delete)
+4. Execute approved actions (enrich, connect, archive). Never delete a note; archive it.
 5. Run `.venv/bin/python scripts/knowledge-health.py --update-index` to regenerate `knowledge-index`
 
 ---

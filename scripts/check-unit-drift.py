@@ -96,7 +96,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.utils.schedule import (  # noqa: E402
-    SERVICE_LAYER_MARKER, family_of_unit, is_adopted_unit)
+    SERVICE_LAYER_MARKER, _skip_reason, _target, conflict_reason, family_of_unit, is_adopted_unit,
+    systemd_user_dir)
 
 DEFAULT_TEMPLATES = ROOT / "scripts" / "templates" / "systemd"
 UNIT_SUFFIXES = (".service", ".timer", ".path", ".socket")
@@ -110,13 +111,65 @@ _RX_CACHE: dict[str, re.Pattern[str]] = {}
 
 
 def default_units_dir() -> Path:
-    """`~/.config/systemd/user`, derived from the running user's home.
+    """`${XDG_CONFIG_HOME:-~/.config}/systemd/user`, by `systemd_user_dir`.
 
     Never a literal: this repository is public, and a test must be able to point
     the whole check at a `tmp_path` tree (`--units-dir`) rather than reading the
     operator's real units, which answer differently on a machine that has none.
+    HOS-614, item 12: the home-only form ignored XDG_CONFIG_HOME, so with it set
+    the default survey read another directory than systemd does, and the live
+    test of `installer_for`, which compares with `systemd_user_dir()`, read the
+    default survey as not live. HOS-617: the default survey reads this AND
+    `default_units_dirs()`'s other directory; see `survey_default`.
     """
-    return Path.home() / ".config" / "systemd" / "user"
+    return systemd_user_dir()
+
+
+def _skip_line(d: Path, exc: BaseException) -> str:
+    """The one stderr line for a unit directory the default survey skips, printed, and returned."""
+    line = f"skipped unit directory {d}: {type(exc).__name__}: {exc}"
+    print(f"check-unit-drift: {line}", file=sys.stderr)
+    return line
+
+
+def default_units_dirs() -> tuple[list[Path], list[str]]:
+    """`(directories, skipped)`: what the default survey reads, of `default_units_dir()` then `~/.config/systemd/user`.
+
+    HOS-617: the installers write `$HOME/.config/systemd/user` (their `DEST_DIR`)
+    whatever XDG_CONFIG_HOME says, while systemd reads
+    `$XDG_CONFIG_HOME/systemd/user`. When the two differ, a unit an installer
+    wrote sat outside the survey. Both are read then, once each, compared by
+    their resolved path, and only a directory that exists and can be listed
+    takes its place in that comparison. `directories` holds each such one. Every filesystem call on a candidate (resolve, is_dir, iterdir)
+    sits in one try: a RuntimeError (a symlink loop) or an OSError (a parent
+    the user cannot search, which Python 3.11's `resolve()` passes over and
+    `is_dir()` raises) skips that directory with one stderr line, kept in
+    `skipped` (HOS-617 review round 1, 1:1; /code-review max of cad7fab9, 0).
+    """
+    dirs: list[Path] = []
+    skipped: list[str] = []
+    seen: set[Path] = set()
+    failed: set[Path] = set()
+    for d in (default_units_dir(), Path.home() / ".config" / "systemd" / "user"):
+        key = d
+        try:
+            key = d.resolve()
+            if not d.is_dir():
+                continue
+            next(d.iterdir(), None)
+        except (RuntimeError, OSError) as exc:
+            # One skip line per resolved place: XDG unset names home's directory twice.
+            if key not in failed:
+                failed.add(key)
+                skipped.append(_skip_line(d, exc))
+            continue
+        # HOS-617 review round 4 (4:1): only a usable candidate is recorded, so an unusable path that
+        # resolves to the same place (`$HOME/absent/../.config`) cannot knock the usable one out.
+        if key in seen:
+            continue
+        seen.add(key)
+        dirs.append(d)
+    return dirs, skipped
 
 
 def _line_pattern(template_line: str) -> re.Pattern[str]:
@@ -398,6 +451,51 @@ def survey(units_dir: Path, templates_dir: Path,
             "results": results, "errors": errors}
 
 
+def survey_default(templates_dir: Path, only: list[str] | None = None) -> dict[str, Any]:
+    """`survey` over every directory of `default_units_dirs()` that exists, merged (HOS-617).
+
+    None present and none skipped: exactly `survey` of `default_units_dir()`,
+    so its "no unit directory" error stands. Otherwise each readable directory
+    is surveyed and the results and errors are joined in directory order;
+    `units_dir` names the first and `units_dirs` all of them. With `only`, a
+    named unit is looked for in each directory, and one found in none is the
+    "not installed" error, naming every place looked. A directory whose
+    filesystem calls fail (`default_units_dirs`, or here) is skipped with one
+    stderr line and the survey goes on; when none could be read, the result
+    carries one "could not survey" error, so the run exits EXIT_ERROR, never
+    EXIT_DRIFT (/code-review max of cad7fab9, 0).
+    """
+    present, skipped = default_units_dirs()
+    if not present and not skipped:
+        return survey(default_units_dir(), templates_dir, only=only)
+    parts: list[dict[str, Any]] = []
+    read: list[Path] = []
+    held: dict[Path, list[str]] = {}
+    for d in present:
+        try:
+            if only:
+                held[d] = [n for n in only if (d / n).is_file()]
+                # An empty `only` would survey everything, so a directory holding none of the names is not surveyed.
+                if held[d]:
+                    parts.append(survey(d, templates_dir, only=held[d]))
+            else:
+                parts.append(survey(d, templates_dir))
+        except (RuntimeError, OSError) as exc:
+            skipped.append(_skip_line(d, exc))
+            held.pop(d, None)
+            continue
+        read.append(d)
+    if not read:
+        return {"units_dir": str(default_units_dir()), "units_dirs": [], "templates_dir": str(templates_dir),
+                "results": [], "errors": [f"could not survey: no unit directory could be read ({'; '.join(skipped)})"]}
+    missing = [f"not installed: {' or '.join(str(d / n) for d in read)}"
+               for n in (only or []) if not any(n in held[d] for d in read)]
+    errors = list(dict.fromkeys(e for p in parts for e in p["errors"])) + missing
+    return {"units_dir": str(read[0]), "units_dirs": [str(d) for d in read],
+            "templates_dir": str(templates_dir),
+            "results": [r for p in parts for r in p["results"]], "errors": errors}
+
+
 def counts(survey_result: dict[str, Any]) -> dict[str, int]:
     tally = {"match": 0, "comment-drift": 0, "directive-drift": 0,
              "no-template": 0, "unreadable": 0, "adopted": 0}
@@ -411,13 +509,52 @@ def counts(survey_result: dict[str, Any]) -> dict[str, int]:
 _INSTALLER_GLOBS = ("install-*.sh", "install-*.py")
 
 
-def installer_for(unit: str, scripts_dir: Path = ROOT / "scripts") -> str | None:
+def installer_for(unit: str, scripts_dir: Path = ROOT / "scripts",
+                  units_dir: Path | None = None) -> str | None:
     """The installer that renders `unit`, as a command line, or None.
 
-    `install-<stem>-timer.sh` when it exists; otherwise the single installer
-    whose text names the unit stem as a whole word. Two or more candidates, or
-    none, answer None: a guessed installer is worse than "its installer".
+    The service manifest first: a unit of a family with an installer script
+    answers that script, and one of a family without one answers
+    `heading-services.py install <family>`. Only a unit no family claims falls
+    back to `install-<stem>-timer.sh`, then to the single installer whose text
+    names the unit stem as a whole word. Two or more candidates, or none, answer
+    None: a guessed installer is worse than "its installer". The manifest comes
+    first because a text match is a guess (HOS-595 review: the audit-rotation
+    installer, which only checks that `lific` exists, was the one installer
+    naming `lific` and so was offered for a drifted lific.service).
+
+    `units_dir` is the directory surveyed. The conflict check reads the user
+    unit directory (`conflict_reason`), so it is asked only when the survey is
+    of that directory: a `--units-dir` survey of another tree got notes about
+    the live directory's units (HOS-595 review, round 28).
+
+    A family the install skips on this machine (another host's unit, a platform
+    it is not offered on, a unit it conflicts with installed here), or whose installer leaves its unit files as they are
+    (`installer_renders`), answers a note saying so instead of a command: no
+    installer re-renders that unit here (HOS-595 review).
     """
+    fam = family_of_unit(unit)
+    if fam is not None:
+        # The same two skips install_services applies, so the note never offers
+        # an install that would skip the family (HOS-595 review, round 22).
+        try:
+            live = units_dir is None or units_dir.resolve() == systemd_user_dir().resolve()
+        except (RuntimeError, OSError) as exc:
+            # HOS-617 review round 1 (1:1, the sibling): a directory that cannot be resolved (a symlink loop)
+            # is not the one surveyed, which was read; the survey is then not of the live directory.
+            print(f"check-unit-drift: cannot compare {units_dir} with the user unit directory "
+                  f"({type(exc).__name__}: {exc}); treated as not live", file=sys.stderr)
+            live = False
+        skip = _skip_reason(fam, _target(None)) or (conflict_reason(fam) if live else None)
+        if skip:
+            return f"none on this machine ({skip})"
+        if not fam.installer_renders:
+            return f"none: its installer does not render {unit} ({fam.why})"
+        if not fam.installer:
+            return f".venv/bin/python scripts/heading-services.py install {fam.name}"
+        script = fam.installer[0]
+        runner = "bash" if script.endswith(".sh") else ".venv/bin/python"
+        return " ".join([runner, script, *fam.installer[1:]])
     stem = unit.rsplit(".", 1)[0]
     direct = scripts_dir / f"install-{stem}-timer.sh"
     if direct.is_file():
@@ -483,7 +620,8 @@ def render(survey_result: dict[str, Any], installer_hint: bool = True) -> str:
         for entry in survey_result["results"]:
             if entry["verdict"] != "directive-drift":
                 continue
-            command = installer_for(entry["unit"])
+            # HOS-617: the directory this unit was read from, since a default survey can read two.
+            command = installer_for(entry["unit"], units_dir=Path(entry["path"]).parent)
             lines.append(f"    {entry['unit']}: "
                          + (command or "its installer (none found by name under scripts/)"))
     for error in survey_result["errors"]:
@@ -499,12 +637,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--unit", action="append", default=None, metavar="NAME",
                         help="scope to one unit file name; repeatable")
     parser.add_argument("--units-dir", type=Path, default=None,
-                        help="default ~/.config/systemd/user")
+                        help="default ${XDG_CONFIG_HOME:-~/.config}/systemd/user, and "
+                             "~/.config/systemd/user when the two differ")
     parser.add_argument("--templates-dir", type=Path, default=DEFAULT_TEMPLATES)
     args = parser.parse_args(argv)
 
-    units_dir = args.units_dir if args.units_dir is not None else default_units_dir()
-    result = survey(units_dir, args.templates_dir, only=args.unit)
+    if args.units_dir is not None:
+        result = survey(args.units_dir, args.templates_dir, only=args.unit)
+    else:
+        result = survey_default(args.templates_dir, only=args.unit)
     tally = counts(result)
 
     if args.json:

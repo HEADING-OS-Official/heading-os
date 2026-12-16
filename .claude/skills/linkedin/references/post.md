@@ -1,16 +1,10 @@
 # LinkedIn Post
 
-Consumed by: `.claude/skills/linkedin/SKILL.md`, mode `post` (the alias `/linkedin-post` runs the same mode).
+Consumed by: `.claude/skills/linkedin/SKILL.md`, mode `post`.
 
 Last Updated: 2026-10-30
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Ask the workspace's data-address resolver for
-the real address before the file operation, and use what it answers. An unknown
-name refuses rather than resolving to a plausible directory, and a path written
-out here goes stale the day the directory moves.
-
-    .venv/bin/python scripts/data-path.py path <name>
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Draft a LinkedIn post in the operator's authentic voice.
 

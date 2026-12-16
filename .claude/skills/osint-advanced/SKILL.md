@@ -5,8 +5,11 @@ description: "EXPLICIT INVOCATION ONLY -- never auto-trigger. This skill activat
 disable-model-invocation: true
 argument-hint: "[target]"
 context: fork
+# A forked skill runs in the background by default, and a background fork has
+# no AskUserQuestion tool. The VPN gate of `reference/vpn-preflight.md` is such
+# a question, so this skill waits in the foreground.
+background: false
 allowed-tools: "WebSearch, WebFetch, Read, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -34,16 +37,7 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # OSINT-Advanced -- Specialized Database Investigation
 
@@ -92,6 +86,8 @@ Read before any investigation:
 - Personal names, titles, "who is" -> person
 - Country, region, sector, "market for X" -> market
 - Product, protocol, "how does X work" -> technology
+
+**Approval before any query.** Show the operator the target, the mode and the streams selected. Name each outside service that will receive the target's name, email address or username. Wait for the operator's go before the first query.
 
 ---
 
@@ -191,7 +187,7 @@ The canonical brief structure - section order, classification banner, sanctions 
 - **Business Relevance:** Direct, first-person. Speak to the operator as the captain. "This means...", "Your pipeline...", "The risk here is..."
 - **Sanctions:** Explicit CLEAR/MATCH/PARTIAL status. Never ambiguous.
 - **Recommended Actions:** Imperative. Specific. Time-bound.
-- **Overall:** Hyphens only (never em-dashes). Product names styled exactly as the company writes them.
+- **Overall:** No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`). Product names styled exactly as the company writes them.
 
 ## NEVER
 

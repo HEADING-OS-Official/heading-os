@@ -184,7 +184,9 @@ def _known_roots() -> list[Path]:
     try:
         from scripts.utils.workspace import get_data_root
         roots.append(Path(get_data_root()).resolve())
-    except (ImportError, OSError, ValueError) as exc:
+    # RuntimeError too: `get_data_root` raises DataRootError, a RuntimeError,
+    # when HEADING_OS_DATA names a folder that does not exist.
+    except (ImportError, OSError, ValueError, RuntimeError) as exc:
         print(f"sandbox: data root unresolved ({exc}); air-gap still enforced on "
               "the absolute path form", file=sys.stderr)
     return roots
@@ -364,5 +366,9 @@ def run_sandboxed(*, program: Path, corpus_paths: list[Path], out_dir: Path,
                      "killed; a partial result is not reported as an answer"))
     except OSError as exc:
         return SandboxResult(None, refused=f"could not start the sandbox: {exc}")
+    except UnicodeDecodeError as exc:
+        return SandboxResult(None, mounts=mounts, refused=(
+            f"the traversal printed output that is not UTF-8 ({exc}); "
+            "it is not reported as an answer"))
 
     return SandboxResult(proc.returncode, proc.stdout, proc.stderr, mounts=mounts)

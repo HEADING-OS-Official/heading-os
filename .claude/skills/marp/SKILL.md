@@ -3,8 +3,6 @@ name: marp
 description: "Markdown-driven presentation pipeline producing PDF and HTML from MARP source with a branded theme. Four subcommands: new (prompt-to-deck), render (existing source), from (workspace markdown transform), watch (live preview). Internal decks, runbooks, state checks, knowledge renders. Do NOT use for editable PPTX client decks (use /pptx-generator) or LinkedIn carousels (use /pptx-generator)."
 argument-hint: "[new <topic> | render <path> | from <path> | watch <path>]"
 allowed-tools: "Read, Write, Edit, Bash(.venv/bin/python:*), Bash(marp:*), Glob, Grep"
-context: fork
-model: haiku
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com

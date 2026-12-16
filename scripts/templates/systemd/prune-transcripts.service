@@ -1,0 +1,27 @@
+[Unit]
+Description=Delete session transcripts older than 90 days that have a verified archive copy
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={{WORKSPACE}}
+# Deletes files: a top-level session transcript older than 90 days, and only
+# after its archive copy decompressed to the same sha256. It never touches the
+# archive. Opt-in: the operator installs it.
+#
+# The archive copy is the one `scripts/archive-transcripts.py` wrote under the
+# `chronicle-transcripts` home (resolve it with
+# `python scripts/data-path.py path chronicle-transcripts`). A transcript with
+# no copy, a damaged copy or a copy that differs is kept and listed.
+#
+# No SuccessExitStatus on purpose: exit status 1 means an old transcript has no
+# good archive copy, and the failure alert above is how the operator learns it.
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/prune-transcripts.py --apply
+# Age is counted in whole days from the file's own modification time, so TZ
+# decides nothing here. Pinned so the journal timestamps line up with the other
+# units in this workspace.
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal

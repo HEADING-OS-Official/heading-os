@@ -262,6 +262,29 @@ def _binding_of(func: ast.AST) -> dict[int, str]:
     return out
 
 
+def _absent_when(test: ast.AST, param: str) -> bool | None:
+    """Does `test` hold exactly when `param` was NOT supplied?
+
+    True for `param is None`, `param == None` and `not param`. False for
+    `param`, `param is not None` and `param != None`. None for every other
+    expression: it says nothing this tool can read about the default.
+    """
+    if isinstance(test, ast.Name) and test.id == param:
+        return False
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _absent_when(test.operand, param)
+        return None if inner is None else not inner
+    if (isinstance(test, ast.Compare) and len(test.ops) == 1
+            and isinstance(test.left, ast.Name) and test.left.id == param
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value is None):
+        if isinstance(test.ops[0], (ast.Is, ast.Eq)):
+            return True
+        if isinstance(test.ops[0], (ast.IsNot, ast.NotEq)):
+            return False
+    return None
+
+
 def _guarded_by(func: ast.AST, param: str) -> set[int]:
     """Calls that only run when `param` was NOT supplied.
 
@@ -279,21 +302,36 @@ def _guarded_by(func: ast.AST, param: str) -> set[int]:
     The statement form is the one that matters most here: MEASURED 2026-09-22,
     with only the two expression forms recognised, 8 of the 10 sites this tool
     reported were honest functions written that way.
+
+    Only the branch that runs WITHOUT the root is spared (HOS-533). Before it,
+    every call inside any condition that mentioned the parameter was spared, so
+    a blind helper called inside `if data_root:` was never reported. `a or b`
+    spares b when a is the supplied root; `a and b` spares b when a says the
+    root is absent; an `if` or a conditional expression spares the branch
+    `_absent_when` names. A test it cannot read spares nothing.
     """
     guarded: set[int] = set()
+
+    def spare(nodes: Iterable[ast.AST]) -> None:
+        for sub in nodes:
+            for call in ast.walk(sub):
+                if isinstance(call, ast.Call):
+                    guarded.add(id(call))
+
     for node in ast.walk(func):
-        if isinstance(node, (ast.BoolOp, ast.IfExp)):
-            scope = node
-        elif isinstance(node, ast.If):
-            scope = node.test
-        else:
-            continue
-        names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
-        if param not in names:
-            continue
-        for call in ast.walk(node):
-            if isinstance(call, ast.Call):
-                guarded.add(id(call))
+        if isinstance(node, ast.BoolOp):
+            # `a or b` runs b only when a is falsy; `a and b` only when truthy.
+            want = isinstance(node.op, ast.And)
+            for i, value in enumerate(node.values):
+                if _absent_when(value, param) is want:
+                    spare(node.values[i + 1:])
+                    break
+        elif isinstance(node, (ast.If, ast.IfExp)):
+            absent = _absent_when(node.test, param)
+            if absent is None:
+                continue
+            branch = node.body if absent else node.orelse
+            spare(branch if isinstance(branch, list) else [branch])
     return guarded
 
 

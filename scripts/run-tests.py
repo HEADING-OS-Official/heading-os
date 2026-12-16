@@ -1,20 +1,51 @@
 #!/usr/bin/env python3
 """The single test-gate entry point. Both push-all.py and .githooks/pre-push call this.
 
-Default mode runs the whole suite. --pre-push runs the tests THIS push can
-reach, and is the only mode that ever runs less than everything.
+Default mode runs the whole suite. Two modes run less than everything:
+--pre-push, the tests THIS push can reach, and --staged, the tests the staged
+change can reach (both below).
 
 --pre-push, added 2026-09-04. It reads git's ref lines from stdin, hands the
 range to `scripts/utils/prepush_gate.decide`, and runs the selection that comes
 back. On any doubt at all the decision is the full suite, with the reason
-printed. A bare `python scripts/run-tests.py` is unchanged and still runs
+printed. A bare `.venv/bin/python scripts/run-tests.py` is unchanged and still runs
 everything, which is what CI, the night run and anyone typing the command by hand
 get. Read `scripts/utils/prepush_gate.py` for the widening conditions and
 `scripts/utils/day_mode.py` for what a selection can miss.
 
+--staged, added 2026-12-11 (HOS-593). HELM's close sequence merges a yard with
+`git merge --no-ff --no-commit`, and before the merge commit this runs the
+tests the merged change can reach: the files staged against HEAD, selected by
+`scripts/utils/prepush_gate.decide_staged` with day mode's own index and
+selector. It is NARROWED and it NEVER widens. A full run at every merge is not
+wanted: the full suite is kept for the end of a body of work. So what it leaves
+out is named instead of covered (`.claude/rules/scope-claims.md` obligation 2;
+its obligation 3, widen back to everything, deliberately does not apply here):
+every test day mode cannot reach from the staged files, and every staged file
+it could not decide or that git no longer tracks, which are printed before the
+run under a line saying they are NOT covered by it.
+
+HOS-598 (F6): the selection comes from the index but pytest runs on the
+working tree, so --staged refuses a tracked file whose working copy differs
+from the index (`git diff --name-only`, unstaged changes), naming each: what
+would run is not what the merge commit records. Untracked files are not
+checked.
+
+Exit codes of --staged beyond pytest's own (pytest uses 0 to 5):
+  6  nothing is staged against HEAD; nothing to select is not a pass
+  7  the staged change is not empty but the selection holds no test file;
+     checked BEFORE `build_command`, which reads an empty list as every file
+  8  `git diff --cached` or `git diff` failed, or the selector raised; printed,
+     never a fallback
+  9  a tracked file has unstaged changes, so the tree tested is not the index;
+     checked after 6, so an empty stage is never reported as 9
+  10 a path is unmerged (a merge stopped on a conflict); checked before 9,
+     because git lists an unmerged path as unstaged too
+
 Usage:
-  python scripts/run-tests.py            # the whole suite
-  python scripts/run-tests.py --pre-push     # git's ref lines on stdin
+  .venv/bin/python scripts/run-tests.py              # the whole suite
+  .venv/bin/python scripts/run-tests.py --pre-push   # git's ref lines on stdin
+  .venv/bin/python scripts/run-tests.py --staged     # the tests the staged change can reach
 
 Neither mode measures coverage, and no coverage floor is enforced anywhere: the
 unit-tests step of .github/workflows/ci.yml only REPORTS coverage (no floor
@@ -33,7 +64,14 @@ ensure_venv()  # pytest/pytest-cov live only in .venv; re-exec if launched elsew
 
 from scripts.utils.canopus_contract import pytest_child_env  # noqa: E402
 from scripts.utils.colors import CYAN, GRAY, GREEN, RED, RESET, YELLOW  # noqa: E402
-from scripts.utils.prepush_gate import decide  # noqa: E402
+from scripts.utils.day_mode import DayModeError, _git_z  # noqa: E402
+from scripts.utils.prepush_gate import decide, decide_staged  # noqa: E402
+
+EXIT_NOTHING_STAGED = 6
+EXIT_NO_TEST_SELECTED = 7
+EXIT_SELECTOR_FAILED = 8
+EXIT_UNSTAGED = 9
+EXIT_UNMERGED = 10
 
 
 def build_command(tests: list[str] | None = None) -> list[str]:
@@ -133,14 +171,88 @@ def pre_push_selection(root: Path) -> list[str] | None:
     return decision.tests
 
 
+def staged_selection(root: Path) -> tuple[list[str] | None, int]:
+    """The tests the staged change can reach, or (None, exit code) to stop.
+
+    Never returns an empty list as a selection: `build_command` reads an empty
+    value as every file, so a run of nothing would become the whole suite while
+    the gate reported a narrowed one. That case returns exit 7 here, before
+    `build_command` is ever called.
+    """
+    try:
+        decision = decide_staged(root)
+    except Exception as exc:  # noqa: BLE001 - printed and turned into exit 8, never a fallback
+        print(f"{RED}staged gate: the selector failed, {type(exc).__name__}: "
+              f"{exc}{RESET}", flush=True)
+        return None, EXIT_SELECTOR_FAILED
+    if not decision.changed:
+        # Review round 2 (I5): before the unstaged check, so nothing staged is never reported as exit 9.
+        print(f"{YELLOW}staged gate: {decision.reason}; nothing to select, and "
+              f"that is not a pass{RESET}", flush=True)
+        return None, EXIT_NOTHING_STAGED
+    try:
+        # Review round 2 (N5): bytes, as prepush_gate reads git, so an odd path never raises a decode error.
+        conflicted = _git_z(root, "diff", "--name-only", "--diff-filter=U", "-z")
+        dirty = _git_z(root, "diff", "--name-only", "-z")
+    except (OSError, DayModeError) as exc:
+        print(f"{RED}staged gate: git diff failed, {type(exc).__name__}: {exc}{RESET}", flush=True)
+        return None, EXIT_SELECTOR_FAILED
+    if conflicted:
+        # Review round 4 (M1): a conflict is the branch's to resolve, not HELM's unstaged work.
+        print(f"{RED}staged gate: {len(conflicted)} path(s) are unmerged: the merge stopped on a conflict. "
+              f"In HELM, run git merge --abort and send the paths to the yard, which merges main into its "
+              f"branch and resolves them:{RESET}", flush=True)
+        for rel in conflicted:
+            print(f"{RED}  {rel}{RESET}", flush=True)
+        return None, EXIT_UNMERGED
+    if dirty:
+        print(f"{RED}staged gate: {len(dirty)} tracked file(s) differ from the index, so the tree pytest "
+              f"would run is not the one staged. In a yard, stage or undo them. In HELM after a merge, "
+              f"run git merge --abort and stop: staging them would put unapproved edits into the merge "
+              f"commit, and undoing them would discard HELM's own work:{RESET}", flush=True)
+        for rel in dirty:
+            print(f"{RED}  {rel}{RESET}", flush=True)
+        return None, EXIT_UNSTAGED
+    if decision.uncovered:
+        print(f"{YELLOW}staged gate: {len(decision.uncovered)} staged file(s) are "
+              f"NOT covered by this run (day mode could not decide them, or git "
+              f"no longer tracks them):{RESET}", flush=True)
+        for rel in decision.uncovered:
+            print(f"{YELLOW}  {rel}{RESET}", flush=True)
+    if not decision.tests:
+        print(f"{RED}staged gate: {len(decision.changed)} staged file(s), and the "
+              f"selection holds no test file; nothing was run{RESET}", flush=True)
+        return None, EXIT_NO_TEST_SELECTED
+    print(f"{CYAN}staged gate: narrowed to {decision.reason}{RESET}", flush=True)
+    print(f"{GRAY}  routes: {', '.join(decision.notes)}{RESET}", flush=True)
+    print(f"{GRAY}  the full suite is not run here; it runs at the end of a body "
+          f"of work and nightly{RESET}", flush=True)
+    return decision.tests, 0
+
+
 def main() -> int:
+    # Review round 8 (N25): a path that is not UTF-8 arrives surrogateescaped from _git_z; printing it raised
+    # UnicodeEncodeError and the gate died with a traceback instead of naming the path.
+    if hasattr(sys.stdout, "reconfigure"):  # a replaced stdout (a capture) has no encoding of its own to set
+        sys.stdout.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(description="HEADING OS test gate.")
-    ap.add_argument("--pre-push", action="store_true",
-                    help="narrow to the tests this push can reach; reads git's "
-                         "ref lines from stdin and widens to everything on any doubt")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--pre-push", action="store_true",
+                      help="narrow to the tests this push can reach; reads git's "
+                           "ref lines from stdin and widens to everything on any doubt")
+    mode.add_argument("--staged", action="store_true",
+                      help="run the tests the change staged against HEAD can reach "
+                           "(HELM's merged tree); never widens, exits 6 when nothing "
+                           "is staged, 7 when no test is selected, 8 when the "
+                           "selector fails, 9 when a tracked file has unstaged changes, 10 when a path is unmerged")
     args = ap.parse_args()
     root = Path(__file__).resolve().parent.parent
-    selected = pre_push_selection(root) if args.pre_push else None
+    if args.staged:
+        selected, stop = staged_selection(root)
+        if selected is None:
+            return stop
+    else:
+        selected = pre_push_selection(root) if args.pre_push else None
     cmd = build_command(selected)
     # THE ROOT FIX for the ordering above. Everything printed so far belongs
     # ahead of the child's output, and into a pipe it is block-buffered and does

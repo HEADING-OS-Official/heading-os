@@ -2,7 +2,7 @@
 
 Consumed by: `.claude/skills/yt-pulse/SKILL.md` Phase 5 (Generate Brief).
 
-Last Updated: 2026-06-10
+Last Updated: 2026-12-07
 
 Markdown template, HTML design system, and PDF conversion command for the yt-pulse brief deliverable.
 
@@ -73,6 +73,18 @@ https://www.youtube.com/watch?v=[video_id]
 | 4 | [title] | [channel] | [views] | [dur] | [score] | [url] |
 | 5 | [title] | [channel] | [views] | [dur] | [score] | [url] |
 ```
+
+The watch recommendation is one of:
+   - **Must watch** - Groundbreaking content, directly relevant, high production quality
+   - **Watch if time permits** - Good content, somewhat relevant, worth 15-20 min
+   - **Skim transcript** - Useful information but can be absorbed from text
+   - **Skip** - Low value relative to time investment
+
+The relevance score is one of:
+- **HIGH** - Directly discusses the company's product category, its competitors, or its target markets. Immediate business value.
+- **MEDIUM** - Discusses adjacent topics of the company's sector (its technology trends, policy, neighbouring categories) with indirect relevance.
+- **LOW** - General domain content with no clear connection to the company.
+- **NONE** - Completely unrelated to the company's business.
 
 ---
 

@@ -38,6 +38,7 @@ WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 # luck rather than a contract, and everything they respawn through
 # sys.executable inherited it.
 source "$(dirname "$0")/lib/resolve-python.sh"
+source "$(dirname "$0")/lib/render-units.sh"
 PYTHON="$(resolve_python "$WORKSPACE")"
 if [[ -z "$PYTHON" ]]; then
     echo "no $WORKSPACE/.venv/bin/python: run uv sync in $WORKSPACE" >&2
@@ -84,24 +85,16 @@ done
 
 mkdir -p "$DEST_DIR"
 
-# Render both units with portable sed (pipe markers tolerate slashes in paths).
+# Render both units through render_unit, which checks a timer's calendar
+# before it replaces the live unit.
 for unit in memory-hygiene.service memory-hygiene.timer; do
-    sed -e "s|{{WORKSPACE}}|${WORKSPACE}|g" \
-        -e "s|{{PYTHON}}|${PYTHON}|g" \
-        -e "s|{{TZ}}|${TZ_VALUE}|g" \
-        "$TEMPLATE_DIR/$unit" > "$DEST_DIR/$unit"
+    render_unit "$TEMPLATE_DIR/$unit" "$DEST_DIR/$unit" \
+        "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the RENDERED calendar expression before enabling, so a too-old systemd
-# that rejects a timezone suffix fails here with an explanation rather than
-# opaquely at enable time.
-RENDERED_CAL="$(grep -m1 '^OnCalendar=' "$DEST_DIR/memory-hygiene.timer" | sed 's|^OnCalendar=||')"
-if ! systemd-analyze calendar "$RENDERED_CAL" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression: $RENDERED_CAL" >&2
-    echo "       Drop the trailing timezone from $DEST_DIR/memory-hygiene.timer and set" >&2
-    echo "       the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/memory-hygiene.timer" "$TZ_VALUE" memory-hygiene.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now memory-hygiene.timer

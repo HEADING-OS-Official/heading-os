@@ -1,6 +1,6 @@
 ---
 name: voss
-description: Tactical negotiation and conversation coaching engine based on Christopher Voss's FBI methodology. Produces situation-specific playbooks with accusation audits, calibrated questions, labeling scripts, and scenario maps. Use when preparing for any important conversation - deal negotiations, difficult internal discussions, investor pitches, partnership talks, conflict resolution, or any high-stakes communication. Trigger when the user says "voss", "negotiate", "prepare for negotiation", "tactical empathy", "how do I handle this conversation", "difficult conversation prep", "accusation audit", "prepare me for this call", "negotiation playbook", or asks for help approaching a sensitive or high-stakes interaction.
+description: "Negotiation and conversation coaching on Christopher Voss's FBI method: a situation playbook with an accusation audit, calibrated questions, labels and a scenario map. Use when the user says \"voss\", \"negotiate\", \"prepare for negotiation\", \"tactical empathy\", \"how do I handle this conversation\", \"difficult conversation prep\", \"accusation audit\", \"prepare me for this call\", \"negotiation playbook\", or asks for help with a sensitive or high-stakes conversation."
 argument-hint: "[counterpart] [situation]"
 allowed-tools: "Read, Write, Edit, Bash(.venv/bin/python:*)"
 metadata:
@@ -32,16 +32,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Voss Tactical Coaching Engine
 
@@ -76,117 +67,45 @@ If a meeting-prep output exists for this counterpart, read it for additional con
 
 ## Phase 1: Intelligence & Profiling
 
-**Counterpart profile:**
-- Who they are and what drives them
-- Their likely negotiator type: **Analyst** (data, preparation, silence) / **Accommodator** (relationship, rapport, chatty) / **Assertive** (direct, competitive, time-pressured)
-- How to calibrate approach for their type
-- Their probable emotional state coming into this conversation
-- Their constraints - what they might not be able to say or do
-- What "success" looks like from their side
-
-**Power dynamics:**
-- Who needs whom more in this conversation?
-- Three leverage types available:
-  - Positive: what can we offer them?
-  - Negative: what happens if they don't engage?
-  - Normative: what values, standards, or commitments of theirs align with our position?
+- **Counterpart profile:** who they are and what drives them, and their likely negotiator type (Analyst, Accommodator or Assertive). Add their probable emotional state, their constraints and what "success" looks like from their side.
+- **Power dynamics:** who needs whom more, and the positive, negative and normative leverage available.
 
 ---
 
 ## Phase 2: Accusation Audit
 
-Generate a comprehensive list of every negative thing the counterpart might think or feel about the operator, the company, or this situation. Be brutally honest.
-
-For each item, craft a preemptive labeling statement:
-- "You're probably thinking that [specific concern]..."
-- "It might seem like [negative perception]..."
-- "I wouldn't blame you for feeling [emotion] given [reason]..."
-
-Order from most to least severe. Address the worst first - it only gets easier from there.
+List every negative thing the counterpart might think or feel about the operator, the company, or this situation. Be brutally honest. Craft a preemptive label for each item. Order from most to least severe, and address the worst first.
 
 ---
 
 ## Phase 3: Calibrated Questions
 
-Generate 8-12 situation-specific questions. All "How" or "What" format.
+Generate 8-12 situation-specific questions, all in "How" or "What" format:
 
-**Opening questions** (discover their world):
-- 3-4 questions that get them talking about their situation, needs, and constraints
-
-**Mid-conversation questions** (guide toward your outcome):
-- 3-4 questions that make them consider your solution as their idea
-
-**Closing questions** (advance to next step):
-- 2-3 questions that secure commitment without forcing "yes"
-
-**Fallback questions** (when conversation derails):
-- 2 questions to reset when things go sideways
+- **Opening** (discover their world): 3-4 questions on their situation, needs and constraints
+- **Mid-conversation** (guide toward your outcome): 3-4 questions that make your solution their idea
+- **Closing** (advance to next step): 2-3 questions that secure commitment without forcing "yes"
+- **Fallback** (when the conversation derails): 2 questions to reset
 
 ---
 
 ## Phase 4: Tactical Playbook
 
-### Opening Strategy
-- Recommended voice tone to start (FM DJ / Positive / Assertive)
-- First words - how to open the conversation
-- Early accusation audit deployment (which items to address in first 2 minutes)
-
-### Mirroring Map
-- Key phrases the counterpart is likely to use
-- Which ones to mirror and how
-- When to deploy dynamic silence after mirroring
-
-### Labeling Scripts
-- 5-7 pre-built labels for probable emotions:
-  - "It seems like..."
-  - "It sounds like..."
-  - "It looks like..."
-
-### "That's Right" Pathway
-- What summary would make them say "That's right"
-- The paraphrase + label combination to get there
-- What "That's Right" sounds like for this specific conversation
-
-### Black Swan Hypotheses
-- 2-3 hidden factors that could change everything
-- Questions designed to surface them
-- Signals that would confirm each hypothesis
-
-### Ackerman Plan (if price/terms involved)
-- Target number
-- Opening offer (65% of target)
-- Three raises: 85%, 95%, 100%
-- Precise final number (non-round)
-- Non-monetary item to include with final offer
+- **Opening Strategy:** the starting voice tone (FM DJ / Positive / Assertive), the first words, and the accusation-audit items for the first 2 minutes.
+- **Mirroring Map:** phrases the counterpart is likely to use, which ones to mirror, and when to go silent after a mirror.
+- **Labeling Scripts:** 5-7 pre-built labels for probable emotions.
+- **"That's Right" Pathway:** the summary, paraphrase and label that get them to "That's right" in this conversation.
+- **Black Swan Hypotheses:** 2-3 hidden factors, each with a question to surface it and a signal that would confirm it.
+- **Ackerman Plan** (if price/terms involved): target number, opening offer at 65% of target, three raises to 85%, 95% and 100%. End on a precise non-round number with a non-monetary item.
 
 ---
 
 ## Phase 5: Scenario Mapping
 
-### Best Case
-- How the conversation flows when it goes well
-- What to say when they agree (secure commitment with "How" questions)
-
-### They Push Back
-- Most likely objection and calibrated question response
-- Second objection and response
-- The "How am I supposed to do that?" deployment
-
-### They Go Silent
-- Mirror last statement, then wait
-- Label: "It seems like you need time to process this."
-- Offer space: "What would be helpful right now?"
-
-### They Get Aggressive
-- Drop to FM DJ voice, slow down
-- Label: "It sounds like you feel strongly about this."
-- Calibrated question: "Help me understand what's driving this."
-- Never match aggression - absorb it with empathy
-
-### Walk-Away
-- Clear criteria for when to stop
-- How to exit gracefully while keeping the door open
-- "No deal is better than a bad deal" - know your limit before you start
+- **Best Case:** the flow when it goes well, and how to secure commitment with "How" questions when they agree.
+- **They Push Back:** the two most likely objections, each with a calibrated-question response. Plan the "How am I supposed to do that?" deployment.
+- **They Go Silent** and **They Get Aggressive:** the two scripts of the reference, fitted to this counterpart.
+- **Walk-Away:** the criteria for when to stop, and a graceful exit that keeps the door open.
 
 ---
 

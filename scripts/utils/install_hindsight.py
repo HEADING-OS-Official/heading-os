@@ -449,7 +449,7 @@ def _settings_ok(ctx, settings: dict[str, str]) -> bool:
     return (settings.get(ENV_TENANT_EXTENSION) == TENANT_EXTENSION and bool(settings.get(ENV_TENANT_KEY))
             and settings.get(ENV_LLM_PROVIDER) == LLM_PROVIDER and settings.get(ENV_LLM_BASE_URL) == PROXY_BASE_URL
             and bool(key) and settings.get(ENV_LLM_API_KEY) == key
-            and settings.get(ENV_LLM_MODEL, "").startswith("claude-sonnet"))
+            and _is_sonnet(settings.get(ENV_LLM_MODEL, "")))
 
 
 def check_settings(ctx) -> bool:
@@ -469,12 +469,43 @@ def _console_ok(home: Path) -> bool:
     return console.get(ENV_CONSOLE_KEY) == the_key(home) and bool(access) and access != the_key(home)
 
 
+# The claude_models family the Hindsight server runs on; its role in the
+# remote models file is claude-<family>, as claude_models.latest names it.
+_FAMILY = "sonnet"
+
+
+def _is_sonnet(model: str) -> bool:
+    """True for a Claude Sonnet id, by the trust list's Claude shape and the family
+    word (claude_models), never by a model name written here (HOS-609)."""
+    from scripts.utils import claude_models
+    return claude_models._family_of(model) == _FAMILY
+
+
+# The child exits with this code when claude_models names no Sonnet yet
+# (ClaudeModelUnresolved), so the step can say what to set (code review max, 1).
+_UNRESOLVED_EXIT = 3
+_LATEST_SONNET = ("import sys\n"
+                  "from scripts.utils.claude_models import ClaudeModelUnresolved, latest\n"
+                  "try:\n"
+                  f"    print(latest({_FAMILY!r}))\n"
+                  "except ClaudeModelUnresolved as exc:\n"
+                  "    print(exc, file=sys.stderr)\n"
+                  f"    sys.exit({_UNRESOLVED_EXIT})\n")
+
+
 def _latest_sonnet(ctx) -> str:
-    """`claude_models.latest("sonnet")` of the installed engine, at install time."""
-    proc = _run(ctx, [str(ctx.python), "-c", "from scripts.utils.claude_models import latest; print(latest('sonnet'))"],
-                cwd=ctx.engine, timeout=60)
+    """`claude_models.latest("sonnet")` of the installed engine, at install time.
+    On a fresh install with no cache, no Anthropic API key and no floor, the
+    step fails with the one thing to set, never a traceback."""
+    proc = _run(ctx, [str(ctx.python), "-c", _LATEST_SONNET], cwd=ctx.engine, timeout=60)
+    if proc.returncode == _UNRESOLVED_EXIT:
+        role = f"claude-{_FAMILY}"
+        raise HindsightError(
+            "no Claude Sonnet model is known yet (no model cache, no ANTHROPIC_API_KEY, and no floor for the "
+            f"role {role} in the remote models file). Set one with `.venv/bin/python scripts/models.py "
+            f"set {role}.floor=<model id>`, then run this step again ({_why(proc)})")
     model = proc.stdout.strip().splitlines()[-1] if proc.returncode == 0 and proc.stdout.strip() else ""
-    if not re.fullmatch(r"claude-sonnet-[A-Za-z0-9.-]+", model):
+    if not _is_sonnet(model):
         raise HindsightError(f"the engine names no Claude Sonnet model: {_why(proc)}")
     return model
 
@@ -504,7 +535,7 @@ def run_settings(ctx) -> None:
         raise HindsightError(f"{PROXY_KEY_ENV} is not in {ctx.engine / '.env'}; the CLIProxyAPI steps come first")
     current = read_server_env(home)
     model = current.get(ENV_LLM_MODEL, "")
-    if not model.startswith("claude-sonnet"):
+    if not _is_sonnet(model):
         model = _latest_sonnet(ctx)
     settings = {ENV_TENANT_EXTENSION: TENANT_EXTENSION, ENV_TENANT_KEY: key, ENV_LLM_PROVIDER: LLM_PROVIDER,
                 ENV_LLM_BASE_URL: PROXY_BASE_URL, ENV_LLM_API_KEY: pkey, ENV_LLM_MODEL: model}

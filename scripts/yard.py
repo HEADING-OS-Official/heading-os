@@ -72,6 +72,8 @@ from scripts.utils.clone_guard import (  # noqa: E402
 )
 from scripts.utils.yard_code import (  # noqa: E402
     CODED_BRANCH_RE,
+    HC_NAME_MAX,
+    YARD_BRANCH_RE,
     YardCodeError,
     is_code,
     next_code_number,
@@ -82,9 +84,11 @@ PLUGIN_DIR = Path("scripts") / "herdr" / "heading-os-yard"
 
 EXIT_OK, EXIT_ARGS, EXIT_UNMERGED, EXIT_EXISTS, EXIT_PARTIAL = 0, 2, 3, 4, 5
 
-#: hc's terminal-name rule, as `hc run --name` states it: 1-32 of a-z 0-9 - _ .
-#: starting with a letter or digit. The coded branch is the terminal name.
-HC_TERMINAL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
+#: hc's terminal-name rule, as `hc run --name` states it, is 1-32 of a-z 0-9 - _ .
+#: starting with a letter or digit, and the coded branch is the terminal name.
+#: HOS-598: a yard branch is created only in the narrower ONE alphabet of
+#: `yard_code.YARD_BRANCH` (no `.` or `_`), which the relayed merge sentence
+#: carries, and under herdr-core in at most HC_NAME_MAX characters.
 
 #: `yard-bootstrap.sh` exits 3 when the contour is provisioned (status `ok` at
 #: step 11) but the agent's launch failed; 1 is a broken contour.
@@ -326,14 +330,19 @@ def main(argv: list[str] | None = None) -> int:
         # bootstrap's `hc run --name <branch>` fail with "bad name ...: use
         # 1-32 of a-z 0-9 - _ . starting with a letter or digit", and the yard
         # came up with no agent. Refused here, before anything is touched.
-        if not HC_TERMINAL_NAME_RE.fullmatch(branch):
-            why = (f"the slug may have at most {32 - len(branch) + len(args.branch)} characters"
-                   if len(branch) > 32 else "the slug may hold only a-z 0-9 - _ .")
-            print(f"yard.py: the branch {branch!r} is not a valid herdr-core terminal "
-                  f"name (1-32 of a-z 0-9 - _ ., starting with a letter or digit); {why}",
-                  file=sys.stderr)
+        if len(branch) > HC_NAME_MAX:
+            print(f"yard.py: the branch {branch!r} is longer than a herdr-core terminal name "
+                  f"({HC_NAME_MAX} characters); the slug may have at most "
+                  f"{HC_NAME_MAX - len(branch) + len(args.branch)} characters", file=sys.stderr)
             return EXIT_ARGS
-    elif args.action == "remove" and is_code(branch):
+    if args.action == "create" and not YARD_BRANCH_RE.fullmatch(branch):
+        # HOS-598: one alphabet for every yard, under either Herdr, so the merge
+        # sentence that closes it can carry its name.
+        print(f"yard.py: the branch {branch!r} is outside the yard alphabet: a-z 0-9 and '-', "
+              f"starting with a letter or digit (no '.', '_' or upper case, which the relayed "
+              f"merge sentence cannot carry)", file=sys.stderr)
+        return EXIT_ARGS
+    if args.action == "remove" and is_code(branch):
         if kind != "core":
             print(f"yard.py: a bare code ({branch}) is herdr-core only; under the "
                   f"Herdr TUI name the full branch", file=sys.stderr)

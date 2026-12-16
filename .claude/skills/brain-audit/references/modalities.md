@@ -1,21 +1,12 @@
 # Brain audit - modality reference
 
-Last Updated: 2026-05-28
+Last Updated: 2026-12-07
 Last Verified: 2026-05-28
 Consumed by: .claude/skills/brain-audit/SKILL.md
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
-
-For each modality, the audit checks whether any indexed signal exists for the named entity. "Found" means at least one file or entry matching the entity slug or full name. "Not found" goes into the modality-coverage section of the footer. If a modality location is missing on the current workspace (e.g., telegram index not yet built), the audit reports "modality location unavailable" rather than "not found." In V1, the `telegram` modality location is documented but not yet built; expect "modality location unavailable" for every entity until a telegram sync daemon ships in V2.
+For each modality, the audit checks whether any indexed signal exists for the named entity. "Found" means at least one file or entry matching the entity slug or full name. "Not found" goes into the modality-coverage section of the footer. If a modality location is missing on the current workspace (e.g., telegram index not yet built), the audit reports "modality location unavailable" rather than "not found."
 
 ## Canonical modality list
 

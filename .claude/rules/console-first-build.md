@@ -6,7 +6,7 @@ paths:
 ---
 # Console-First — What The Check Consists Of
 
-Last Updated: 2026-09-04
+Last Updated: 2026-12-07
 Last Verified: 2026-09-04
 
 Path-scoped since 2026-09-04. The obligation itself stays always-on in
@@ -37,5 +37,3 @@ Before declaring any capability done, confirm the non-web path exists and works:
 - Can it be driven end to end from the terminal with the browser closed? (Run it.)
 - Can it be driven from Claude chat?
 - Is the state readable from a CLI, not only rendered in the browser?
-
-State the result in the completion line, e.g. `Console-first: CLI + chat paths verified; browser optional.` If a capability is web-only, that is a finding to fix before done, not a note to defer.

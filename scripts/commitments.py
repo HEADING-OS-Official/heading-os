@@ -33,8 +33,12 @@ One exchange per new message: the message plus up to six earlier messages of
 the same chat or thread from the previous 72 hours (Telegram, Mattermost), or
 one mail with its quoted history. A mail accepting a meeting invitation is
 written by rule with no model call (HOS-440 change HOS-453): attend the meeting,
-due on its date in the calendar cache. An exchange whose answer is missing or
-malformed is retried on the next run, up to three attempts.
+due on its date in the calendar cache. An exchange whose answer arrived and could
+not be parsed is retried on the next run, up to three attempts, and is then settled
+as malformed. An exchange whose answer never arrived (the call returned None: a
+timeout, a failed model call, a failed load) spends no attempt: it is counted as
+unanswered, named on stderr, and tried again on every run while its source still
+returns it (HOS-531).
 
 A short quote (three words or fewer) is held in the `review` table for the operator when the model kept it with no earlier context (rule a) or judged it not_accepted (rule b); since HOS-471 a short not_a_promise is dropped like a long one, and a candidate whose thread_key and quote match an OPEN review row is not held again but dropped as `duplicate`. `review --live` prints the open rows worth confirming (rule b not_a_promise rows held before HOS-471 left out), one line per thread and quote with the count it folds, newest first; `live_review()` is the one selection, which `scripts/weekly-review-draft.py` also reads. Plain `review` prints every open row.
 
@@ -44,7 +48,7 @@ Nothing here sends, posts, deletes or marks anything read in any source. The onl
 
 For the meeting source only, COMMITMENTS_MEETING_HOST (a base URL), COMMITMENTS_MEETING_MODEL (default: slot 1 of the models file) and COMMITMENTS_MEETING_API_KEY send both passes straight to that host instead of the queue; unset, the meeting source uses the queue as every other source does. extract --source meeting --since DATE --preview FILE runs the meeting source over DATE into an in-memory register and writes the result as JSON to FILE; the register is not touched.
 
-Exit codes: 0 the run finished (unanswered and malformed exchanges are counted, not failures); 1 a source read failed, the queue refused, COMMITMENTS_MEETING_API_KEY is missing while COMMITMENTS_MEETING_HOST is set, or every model call of the run returned None; 2 a bad id or argument, including a COMMITMENTS_MEETING_HOST that does not start with http:// or https:// and a COMMITMENTS_MEETING_API_KEY that contains a character that is not printable ASCII, and slot 1 of the models file `local-models` being empty when a model call needs it.
+Exit codes: 0 the run finished (unanswered and malformed exchanges are counted, not failures); 1 a source read failed, the queue refused, COMMITMENTS_MEETING_API_KEY is missing while COMMITMENTS_MEETING_HOST is set; 2 a bad id or argument, including a COMMITMENTS_MEETING_HOST that does not start with http:// or https:// and a COMMITMENTS_MEETING_API_KEY that contains a character that is not printable ASCII, and slot 1 of the models file `local-models` being empty when a model call needs it; 3 model calls were made and every one returned None, whatever else failed in the run (the unit does not restart on this code: it fails, the failure alert goes out, and the next timer fire tries again; extract --preview exits 1 for it, as before).
 """
 from __future__ import annotations
 
@@ -322,14 +326,38 @@ def blank(s: str) -> str:
     return s
 
 
+# A section header as scripts/sync-exchange.py writes it: "## <number>. <subject>",
+# then an empty line, then the "**From:** " line that it writes for every mail
+# (read in sync_emails, 2026-12-08).
+MAIL_HEADER = re.compile(r"## ([0-9]+)\. (.*)")
+
+
 def mail_sections(text: str) -> dict[str, list[str]]:
+    """The cache file cut into mails: number -> its lines, the first one "Subject: ...".
+
+    A line opens a new mail only when it has the writer's header shape AND the
+    first empty line after it is directly followed by a "**From:** " line. Every
+    other line that starts with "## " is text of the mail it stands in (HOS-531:
+    a mail body with a markdown heading used to stop the run with IndexError,
+    cut the mail at the heading, or replace another mail). Known limit: a body
+    that itself holds a header-shaped line with a "**From:** " line after its
+    next empty line is still read as a new mail, and a real header that fails
+    the test (a subject that holds an empty line) joins the mail before it
+    without a message.
+    """
+    lines = text.splitlines()
     out: dict[str, list[str]] = {}
     cur = None
-    for line in text.splitlines():
-        if line.startswith("## "):
-            cur = line.split()[1].rstrip(".")
-            out[cur] = ["Subject: " + line.split(" ", 2)[2]]
-            continue
+    for i, line in enumerate(lines):
+        m = MAIL_HEADER.fullmatch(line)
+        if m:
+            j = i + 1
+            while j < len(lines) and lines[j] != "":
+                j += 1
+            if j + 1 < len(lines) and lines[j + 1].startswith("**From:** "):
+                cur = m.group(1)
+                out[cur] = ["Subject: " + m.group(2)]
+                continue
         if cur:
             out[cur].append(line)
     return out
@@ -377,6 +405,13 @@ def mail_key(fname: str, num: str, raw_lines: list[str]) -> str:
     subject = raw_lines[0][len("Subject: "):] if raw_lines else ""
     digest = hashlib.sha256(f"{meta.get('Date', '')}|{meta.get('From', '')}|{subject}".encode("utf-8"))
     return f"mail:{fname}#{digest.hexdigest()[:16]}"
+
+
+def mail_body_digest(raw_lines: list[str]) -> str:
+    """sha256 of a section's lines without the Subject line and the bold header fields,
+    so a header field one cache file has and another lacks does not change it (HOS-566)."""
+    body = "\n".join(ln for ln in raw_lines[1:] if not re.match(r"\*\*[^*]+:\*\*", ln))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def _addr(field: str) -> tuple[str, str]:
@@ -483,6 +518,8 @@ def read_mail(floor: datetime, tz) -> list[tuple[Exchange, datetime]]:
         if cal_index is None:
             cal_index = _calendar_index(tz)
         return cal_index
+    # HOS-566 S13.N2: (Date|From|Subject, body digest) of the mails taken from EARLIER files
+    taken: set[tuple[str, str]] = set()
     for fname in MAIL_FILES:
         path = cache / fname
         if not path.is_file():
@@ -492,10 +529,27 @@ def read_mail(floor: datetime, tz) -> list[tuple[Exchange, datetime]]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise SourceError(f"mail: {path.name}: {exc}") from exc
-        for num, lines in mail_sections(text).items():
+        sections = list(mail_sections(text).items())
+        keys = [mail_key(fname, num, lines) for num, lines in sections]
+        digests = [mail_body_digest(lines) for _num, lines in sections]
+        last = {k: i for i, k in enumerate(keys)}
+        taken_here: set[tuple[str, str]] = set()
+        for i, (num, lines) in enumerate(sections):
             meta = mail_meta(lines)
+            same = (f"{meta.get('Date', '')}|{meta.get('From', '')}|{lines[0][len('Subject: '):]}", digests[i])
+            if same in taken:
+                continue  # S13.N2: the same mail was already taken from an earlier file
+            # S13.L6: the LAST section with a key keeps it; an earlier one with another
+            # body gets a suffix, one with the same body is the same mail and is skipped
+            key = keys[i]
+            if last[key] != i:
+                if digests[i] == digests[last[key]]:
+                    continue
+                key = f"{key}-{digests[i][:8]}"
             try:
-                at = datetime.strptime(meta.get("Date", ""), "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+                # S14.N1: sync-exchange.py writes the Date text in UTC with no zone marker
+                at = datetime.strptime(meta.get("Date", ""), "%Y-%m-%d %H:%M").replace(
+                    tzinfo=timezone.utc).astimezone(tz)
             except ValueError:
                 print(f"commitments: mail {fname}#{num} has no readable Date; skipped", file=sys.stderr)
                 continue
@@ -509,9 +563,10 @@ def read_mail(floor: datetime, tz) -> list[tuple[Exchange, datetime]]:
             body, over, kept = _fit(body_lines[:q], body_lines[q:], [], oldest_first=False)
             # earlier context is quoted history that reached the model, not its header lines alone
             history = any(not QUOTED_HEADER.match(ln) for ln in body_lines[q:q + kept])
-            key = mail_key(fname, num, lines)
             out[key] = Exchange("mail", key, "mail:" + norm_subject(lines[0]), at, body, history,
                                 over_cap=over, acceptance=mail_acceptance(lines, at, who, calendar))
+            taken_here.add(same)
+        taken |= taken_here
     if not seen_file:
         raise SourceError(f"mail: none of {', '.join(MAIL_FILES)} in {cache}")
     return [(ex, ex.at) for ex in out.values()]
@@ -843,13 +898,17 @@ def _clean_due(due) -> str | None:
     return None
 
 
-def upsert_entry(conn, source: str, thread_key: str, message_key: str, verdict: dict) -> str:
-    """Decision 6: same thread, owner, counterparty and normalised `what` updates; else a new row."""
+def upsert_entry(conn, source: str, thread_key: str, message_key: str,
+                 verdict: dict, *, open_only: bool = False) -> str:
+    """Decision 6: same thread, owner, counterparty and normalised `what` updates; else a new row.
+
+    `_apply` and the review keep path pass `open_only=True`, so a new promise matching a done entry
+    opens a new one (HOS-566 S13.N1); `calendar_rule` keeps the HOS-453 repeat-acceptance update."""
     owner = str(verdict.get("owner") or "")
     counterparty = str(verdict.get("counterpart") or "")
     what = str(verdict.get("what") or "")
     due = _clean_due(verdict.get("due"))
-    hit = _match(conn, thread_key, owner, counterparty, what)
+    hit = _match(conn, thread_key, owner, counterparty, what, open_only=open_only)
     if hit is not None:
         links = json.loads(hit["source_links"])
         if message_key not in links:
@@ -961,9 +1020,10 @@ def fill(template: str, exchange: Exchange, candidates: list | None = None) -> s
 
 def _body(prompt: str, max_tokens: int, schema: dict | None) -> dict:
     from scripts.utils import local_models
-    think = local_models.thinking(MODEL_SLOT)  # MODEL1_THINKING; absent keeps thinking off, as always
+    # Slot 1's thinking switch; absent keeps thinking off, as always. With thinking on,
+    # the helper adds the fixed low reasoning effort (HOS-559).
     body = {"messages": [{"role": "user", "content": prompt}], "temperature": 0, "stream": False,
-            "chat_template_kwargs": {"enable_thinking": bool(think)}, "max_tokens": max_tokens}
+            **local_models.request_fields(MODEL_SLOT, unset=False), "max_tokens": max_tokens}
     if schema is not None:
         body["response_format"] = schema
     return body
@@ -1108,7 +1168,7 @@ def _apply(conn, ex: Exchange, cand: dict, v: dict, tally: Tally) -> None:
         add_review(conn, record, "b", ex.message_key)
         tally.reviews += 1
     elif keep:
-        outcome = upsert_entry(conn, ex.source, ex.thread_key, ex.message_key, v)
+        outcome = upsert_entry(conn, ex.source, ex.thread_key, ex.message_key, v, open_only=True)
         tally.new += outcome == "new"
         tally.updated += outcome == "updated"
     elif reason == "done_later":
@@ -1127,6 +1187,21 @@ def _apply(conn, ex: Exchange, cand: dict, v: dict, tally: Tally) -> None:
 
 
 def _failed(conn, ex: Exchange, wide: list | None, tally: Tally, unanswered: bool = False) -> None:
+    """An exchange that gave no usable answer.
+
+    `unanswered` (the call returned None: the answer never arrived) spends no
+    attempt and writes nothing to the register. The exchange stays unsettled, is
+    counted, is named on stderr, and is tried again on every run while its source
+    still returns it (HOS-531: before it, a model outage spent the three attempts
+    and settled the message without the model having read it). Only an answer
+    that arrived and could not be parsed adds an attempt, and the third such
+    answer settles the exchange as malformed.
+    """
+    if unanswered:
+        print(f"commitments: no answer for {ex.message_key}; no attempt spent, tried again on the next run",
+              file=sys.stderr)
+        tally.unanswered += 1
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
         attempts = mark_processed(conn, ex.message_key, "retry")
@@ -1141,8 +1216,6 @@ def _failed(conn, ex: Exchange, wide: list | None, tally: Tally, unanswered: boo
         raise
     if final:
         tally.malformed_final += 1
-    elif unanswered:
-        tally.unanswered += 1
     else:
         tally.malformed_retry += 1
 
@@ -1415,10 +1488,12 @@ def cmd_extract(args) -> int:
     finally:
         if conn is not None:
             conn.close()
-    if failed_source:
-        return 1
     if not args.dry_run and tally.calls and not tally.answered:
+        # Before the failed-source test: with no answer at all a restart repeats
+        # the run for nothing, whatever else failed (HOS-531).
         print("commitments: every queue call of this run returned no answer", file=sys.stderr)
+        return 3  # the unit does not restart on 3 (RestartPreventExitStatus); it fails and alerts
+    if failed_source:
         return 1
     return 0
 
@@ -1504,7 +1579,7 @@ def cmd_review(args) -> int:
         try:
             if args.action == "keep":
                 outcome = upsert_entry(conn, c.get("source") or "", c.get("thread_key") or "",
-                                       row["message_key"], c.get("verdict") or {})
+                                       row["message_key"], c.get("verdict") or {}, open_only=True)
                 conn.execute("UPDATE review SET state='kept' WHERE id=?", (args.id,))
             else:
                 add_drop(conn, c.get("thread_key"), row["message_key"], c,

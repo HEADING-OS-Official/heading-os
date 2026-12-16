@@ -1,18 +1,7 @@
 ---
 name: scrutinize
 disable-model-invocation: true
-description: >
-  Principal-engineer review gate. Runs a Validate-Identify-Improve-Adjust
-  (VIIA) pass over a target - a plan file awaiting approval, just-executed work, a specific
-  file or directory, or the entire workspace - then runs an adversarial refutation
-  layer (Phase 2.5) with cross-family judge rotation (Claude, Kimi k3, ChatGPT) and
-  optional two-agent debate on BLOCKER + HIGH findings before presenting findings
-  with concrete proposed fixes for batched approval. Blocks forward progress until
-  approved.
-  Triggers on "scrutinize", "stress-test this", "principal review", "validate and
-  improve", "review the plan before I approve", "audit what you just did".
-  Do NOT trigger for a single artifact check alone (run scripts/artifact-evaluator.py)
-  or strategic reasoning (use /deep-think).
+description: "Principal-engineer review gate: a Validate-Identify-Improve-Adjust (VIIA) pass over a plan file, executed work, a file, a directory or the workspace, then adversarial refutation by judges of three model families, and findings with fixes for batched approval. Typed command only."
 argument-hint: "[execution | file:<path> | dir:<path> | workspace | trajectory:<run_id>] [--relentless] [--no-refute]"
 allowed-tools: "Read, Glob, Grep, Bash(.venv/bin/python:*), Bash(git:*), Edit, Write, Agent"
 metadata:
@@ -46,8 +35,8 @@ Principal-engineer posture: find what is wrong, not what works. Every finding ne
 
 ## Variables
 
-One optional `target` plus the flags in `references/flags.md`, which Phase 0
-step 1 already loads. That catalog is the source of truth. The one-line copies
+One optional `target` plus the flags in `references/flags.md`.
+That catalog is the source of truth. The one-line copies
 in `argument-hint`, `x-heading-capability.how` and `x-heading-routing.label`
 carry the same flags. Since the 2026-09-21 test-suite split nothing fails when a
 copy drifts from the catalog. Nothing fails on a flag no code reads either.
@@ -67,9 +56,9 @@ Manual invocation only.
 
 ## Phase 0 - Context Loading
 
-1. **Load every reference file** under `.claude/skills/scrutinize/references/`. The directive is the directory, not a list: each file states what consumes it.
+1. **Load the core references:** `references/{viia-framework,severity-grid,target-detection,flags}.md`. Load each other file under `references/` when the phase or flag that names it starts.
 
-2. **Load applicable rules:** `.claude/rules/{development-standards,hidden-chars,security,classification,voice}.md`.
+2. **Load applicable rules:** `.claude/rules/{development-standards,skill-standards,hidden-chars,security,classification,voice}.md`.
 
 3. **Resolve target** per `references/target-detection.md`. Parse an explicit argument from the invocation when one is present. Otherwise apply the priority order execution (git) > menu. Print a confirmation line for priorities 2 and 3 and wait for the user. Use the new target when they redirect you. A plan is reviewed as `file:<path>`. When the user asks to review a plan without a file, ask for its path. A typed `/scrutinize plan` prints exactly `The plan target is retired. Run /scrutinize file:<path of the plan>.` and stops.
 
@@ -153,7 +142,7 @@ A reproduction outranks a debate. `--reproduce` runs the command and records the
 
 **If `--relentless` is active:** SKIP this phase. Every finding with a concrete proposed fix counts as approved. Mark the findings without one as `deferred` for the iteration report. Proceed directly to Phase 4.
 
-Produce the approval block inline per the exact layout in `references/approval-block.md` (loaded in Phase 0). Do NOT apply any change before user approval.
+Produce the approval block inline per the exact layout in `references/approval-block.md`. Do NOT apply any change before user approval.
 
 - **Grade** is one of `PASS | PASS-WITH-NOTES | NEEDS-REWORK | BLOCKED`. The header MUST carry the `Refutation:` line: it is the one signal `--validate` reconciles the record against.
 - **Only explicit commands act.** Silence, ambiguity, or "looks good" means WAIT.
@@ -211,7 +200,7 @@ After saving, run `.venv/bin/python scripts/scrutinize-record.py --validate --ru
 ## Voice
 
 - Findings are statements, not suggestions: `"Line 47 uses os.path instead of pathlib"`, not `"Consider using pathlib"`.
-- Use hyphens (`-`), never double dashes (`--`). Respect the company terminology per `.claude/rules/terminology.md`. Be direct - the burden of proof is on the target, not the reviewer.
+- No em-dash, no `--`; restructure, never a hyphen. Respect the company terminology per `.claude/rules/terminology.md`. Be direct - the burden of proof is on the target, not the reviewer.
 
 ---
 

@@ -179,10 +179,10 @@ BASELINE: dict[str, str] = {
         "launches without claude_child_env (exit 1), on the branch 0 (exit 0). "
         "That evidence is in the commit, not in a file anything re-runs."
     ),
-    "hook:local-model-ids": (
-        "HOS-485, 2026-12-06: no test outside failure A or B (M050); the check "
-        "is verified by running it red and green, recorded in the commit's "
-        "Fix-Note."
+    "hook:model-ids": (
+        "HOS-485, 2026-12-06, widened by HOS-609 2026-12-13: no test outside "
+        "failure A or B (M050); the check is verified by running it red and "
+        "green, recorded in the commit's Fix-Note."
     ),
     "hook:memory-preservation": (
         "Checks that no rule was lost when the conduct rules left the memory "

@@ -1,14 +1,14 @@
 """GUARANTEE: an auto-memory record is an orphan exactly when MEMORY.md does not link it AND the Hindsight bank does not hold it, and a bank that did not answer convicts nobody.
 
 Since 2026-10-04 (HOS-198) the second reachability source is the Hindsight bank
-`main`, asked by `memory_health.hindsight_record_names()` through one filtered,
-read-only listing; until that day it was a knowledge graph. This file drives
-`compute_memory_defects`, the function both the weekly gate
+`main`, asked by `memory_health.hindsight_record_names()` through one
+unfiltered, read-only listing; until that day it was a knowledge graph. This
+file drives `compute_memory_defects`, the function both the weekly gate
 (`scripts/memory-hygiene.py`, run by `memory-hygiene.timer`) and `/prime`'s
-memory panel call, with only the HTTP GET stubbed at its seam
-(`_hindsight_get`) and the settings at theirs (`_hindsight_conn`). The stub
-answers like the live server did on 2026-10-04: `q` filters by substring of
-the id, `limit` and `offset` page, and each page carries `items` and `total`.
+memory panel call, with only the HTTP GET stubbed at its seam (`_hindsight_get`)
+and the settings at theirs (`_hindsight_conn`). The stub pages like the live
+server: `limit` and `offset` page, and each page carries `items` and `total`; it
+sends no `total_is_estimate`, which the code reads as an exact total.
 
 Every name and address below is invented. Nothing here reaches a real server:
 the conftest pins `HEADING_OS_DATA` to `tmp_path` and refuses non-local
@@ -79,9 +79,8 @@ def _stub_bank(monkeypatch, ids, *, page=2, fail=None, extra_total=0) -> list[st
                 "limit": page, "offset": offset}
 
     monkeypatch.setattr(memory_health, "_hindsight_conn",
-                        lambda: ("http://127.0.0.1:1", "main", "invented-key"),
-                        raising=False)
-    monkeypatch.setattr(memory_health, "_hindsight_get", get, raising=False)
+                        lambda: ("http://127.0.0.1:1", "main", "invented-key"))
+    monkeypatch.setattr(memory_health, "_hindsight_get", get)
     return asked
 
 
@@ -92,7 +91,7 @@ def test_a_record_neither_linked_nor_held_is_an_orphan(tmp_path, monkeypatch):
     assert result["orphans_evaluated"] is True
     assert result["orphans"] == ["lost.md"]
     assert asked, "the bank was never asked"
-    assert all("q=auto-memory%2F" in url for url in asked)
+    assert all("q=" not in urllib.parse.urlsplit(url).query for url in asked)
 
 
 def test_a_record_held_by_the_bank_is_not_an_orphan(tmp_path, monkeypatch):

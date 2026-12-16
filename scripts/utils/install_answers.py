@@ -12,6 +12,7 @@ it here and keeps no default of its own (the install and setup design approved
   HEADING_OS_GITHUB_BACKUP   yes or later
   HEADING_OS_TZ              an IANA zone this Python can load
   HEADING_OS_PROXY_SIGNIN    now or later (the Claude sign-in for the model proxy)
+  HEADING_OS_SENTINEL        elsewhere (Sentinel runs on another host; never asked, set by hand)
   HEADING_OS_INSTALL_CONSENT all, or the consent groups agreed to, comma separated
                              (HOS-340; never asked here, and a "no" is never stored)
 
@@ -55,6 +56,8 @@ PROXY_SIGNIN_ENV = "HEADING_OS_PROXY_SIGNIN"
 MAIL_CHOICES = ("exchange", "google", "none")
 GITHUB_BACKUP_CHOICES = ("yes", "later")
 PROXY_SIGNIN_CHOICES = ("now", "later")
+SENTINEL_ENV = "HEADING_OS_SENTINEL"
+SENTINEL_CHOICES = ("elsewhere",)
 CONSENT_ENV = "HEADING_OS_INSTALL_CONSENT"
 #: The four kinds of change the person agrees to before any is made, in the order
 #: they are asked: name to the words every question uses (HOS-340). install.sh
@@ -137,6 +140,12 @@ def proxy_signin(engine: Path, *, environ: bool = True) -> str | None:
     """`HEADING_OS_PROXY_SIGNIN`: "now" or "later", else None."""
     value = _raw(engine, PROXY_SIGNIN_ENV, environ)
     return value if value in PROXY_SIGNIN_CHOICES else None
+
+
+def sentinel(engine: Path, *, environ: bool = True) -> str | None:
+    """`HEADING_OS_SENTINEL`: "elsewhere" when Sentinel runs on another host, else None."""
+    value = _raw(engine, SENTINEL_ENV, environ)
+    return value if value in SENTINEL_CHOICES else None
 
 
 def timezone(engine: Path, *, environ: bool = True) -> str | None:

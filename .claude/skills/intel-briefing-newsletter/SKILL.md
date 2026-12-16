@@ -4,8 +4,11 @@ x-heading-requires: ["research"]   # F-7.1: optional-dependency extras this skil
 description: Produce an external-facing intelligence briefing newsletter - curated, publishable intel framed for an audience beyond the CEO, rendered to HTML and PDF under the user's own brand. Use when the output is meant to be shared/published, not a private desk brief. Trigger when the user says "newsletter", "intel briefing", "publish intelligence brief", or "external intel brief". Do NOT use for an internal-only situational brief (use /ceo-intel).
 argument-hint: "[focus]"
 context: fork
+# A forked skill runs in the background by default, and a background fork has
+# no AskUserQuestion tool. The VPN gate of `reference/vpn-preflight.md` is such
+# a question, so this skill waits in the foreground.
+background: false
 allowed-tools: "WebSearch, WebFetch, Read, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -29,16 +32,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Intel Briefing Newsletter
 
@@ -84,33 +78,7 @@ The priority regions are the ones `strategy` names (up to three). With none name
 
 ## Phase 1: Research (Parallel)
 
-Before searching, read `search-domains` for domain filtering configuration and the Stream-to-Topic Mapping table.
-
-Run these searches in parallel to gather live intelligence. For each stream, use `allowed_domains` from the matching topic group(s) and always apply the Blocked Domains list as `blocked_domains`. A group that `search-domains` does not have is skipped for that stream:
-
-1. **Geopolitics & Security** - WebSearch for major world events, conflicts, policy changes
-   - `allowed_domains`: Geopolitics & Defense group
-2. **Cybersecurity** - WebSearch for cyber incidents, threat actors, vulnerabilities, breaches
-   - `allowed_domains`: Cybersecurity + General Tech groups
-3. **[Priority Region 1]** - WebSearch for the developments there that touch the company's sector
-   - `allowed_domains`: [Priority Region 1] + Geopolitics & Defense groups
-4. **[Priority Region 2]** - WebSearch for the priority region and regional developments
-   - `allowed_domains`: [Priority Region 2] + Geopolitics & Defense groups
-5. **[Priority Region 3]** - WebSearch for sector, infrastructure and investment developments
-   - `allowed_domains`: [Priority Region 3] + the group matching the company's sector
-6. **Markets & Sector** - WebSearch for capital markets and the company's own industry trends
-   - `allowed_domains`: Markets & Finance + the group matching the company's sector
-7. **Perplexity Deep Research** - Run with domain filtering:
-   ```bash
-   .venv/bin/python scripts/perplexity-research.py --domains "reuters.com,bbc.com,ft.com,bleepingcomputer.com,darkreading.com,therecord.media" "current world events [focus area] cybersecurity [company sector] markets [current month] [current year]"
-   ```
-
-Also fetch World Monitor for aggregated intelligence:
-- https://worldmonitor.app/
-- https://tech.worldmonitor.app/
-- https://finance.worldmonitor.app/
-
-After WebSearch returns article URLs, batch-scrape top articles via `.venv/bin/python scripts/firecrawl.py batch` for full content instead of relying on search snippets. Before the first firecrawl call, run the VPN pre-flight gate in `reference/vpn-preflight.md` and wait for an explicit answer.
+Read `reference/world-intel-research.md` and run the research it describes: seven parallel search streams, the World Monitor pages and a batch scrape of the top articles. It places the VPN pre-flight gate of `reference/vpn-preflight.md` before the first `scripts/firecrawl.py` call.
 
 ---
 
@@ -175,7 +143,7 @@ NEWS_DIR="$NEWSLETTERS_DIR/YYYY-MM-DD"   # substitute today's date
 3. **Generate images (optional).** If the content warrants a visual (especially for Sea State or Hero), generate via Nano Banana 2. Take the palette words from the `image_palette` brand setting when it is set. Otherwise use "muted neutral palette, dark ink accents":
 
 ```bash
-.venv/bin/python ".claude/skills/flux-image/scripts/generate_image.py" \
+.venv/bin/python ".claude/skills/image/scripts/generate_image.py" \
   --prompt "Minimalist editorial illustration, [palette], light textured background, abstract data visualization aesthetic, no text, no words, no letters, no typography, clean negative space, newspaper editorial style, sophisticated and restrained, [section-specific suffix]" \
   --output "$NEWS_DIR/[section]-visual.png" \
   --aspect-ratio 16:9 --model banana --format png
@@ -283,13 +251,13 @@ To include AI-generated images:
 - **Intelligence sections** (Sea State, Cyber Front, Navigation Chart, Market Depth): Third-person, objective, factual. No "we" or "our."
 - **The Heading section**: First-person plural ("we"). This is the company's strategic interpretation.
 - **Signal Watch**: Brief, forward-looking. One line per item.
-- **Overall**: Hyphens only (never em-dashes). Product names styled exactly as `business-info` writes them. Vocabulary register as `voice-guide` sets it.
+- **Overall**: No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`). Product names styled exactly as `business-info` writes them. Vocabulary register as `voice-guide` sets it.
 - **Length**: Total content 800-1200 words across all sections.
 
 ## NEVER
 - Partner, client, investor, or reseller names
 - Internal financial data or deal details
 - "Excited to share" / "thrilled" / corporate filler
-- Em-dashes (use hyphens)
+- Use em-dashes or `--` as punctuation, or a single hyphen in their place.
 - Unverified statistics without sourcing
 - Send, mail, post or distribute the issue: this skill only renders it

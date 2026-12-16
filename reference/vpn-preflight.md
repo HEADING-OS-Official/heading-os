@@ -1,7 +1,7 @@
 <!-- version: 1.3.0 | last-updated: 2026-10-27 -->
 # VPN Pre-flight Gate
 
-Consumed by: `/ceo-intel`, `/competitor-intel`, `/intel-briefing-newsletter`,
+Consumed by: `/ceo-intel`, `/intel-briefing-newsletter`,
 `/meeting-prep`, `/odin`, `/osint`, `/osint-advanced`, `/playwright`, `/setup-browser-cookies` and
 `/yt-pulse`: the skills that cite this file by path before their first outbound
 request to a public service which blocks datacenter and VPN exit IPs. Moved here

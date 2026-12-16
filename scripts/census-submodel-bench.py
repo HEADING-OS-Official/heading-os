@@ -67,6 +67,7 @@ from scripts.utils.claude_models import latest
 from scripts.utils.colors import BOLD, CYAN, GRAY, GREEN, RED, RESET, YELLOW
 from scripts.utils.inference_host import generation_host
 from scripts.utils import proxy_transport
+from scripts.utils import remote_models
 from scripts.utils.proxy_transport import PROXY_BASE_URL
 from scripts.utils.user_agent import user_agent
 from scripts.utils.sensitive import is_sensitive, sensitivity_is_declared
@@ -135,24 +136,57 @@ class Runner:
     reason: str
 
 
-RUNNERS: tuple[Runner, ...] = (
-    Runner("proxy k3", "proxy", "k3", True,
-           "chosen sub-model: 18/18 at both widths measured 2026-08-13, and "
-           "non-Anthropic, so a run never eats the Claude Code subscription quota"),
-    Runner("proxy gemini-3.5-flash-extra-low", "proxy", "gemini-3.5-flash-extra-low", False,
-           "reserve only; enabling it is a fresh decision about shipping private "
-           "text to another provider, not an automatic fallback"),
-    Runner("proxy kimi-for-coding-highspeed", "proxy", "kimi-for-coding-highspeed", False,
-           "ruled out 2026-08-13: 18/18 at 4k collapsing to 12/18 at 20k -- the "
-           "context-growth drift this benchmark exists to catch"),
-    Runner("ollama gemma3:4b", "ollama", "gemma3:4b", False,
-           "ruled out 2026-08-13 on both axes: 52 minutes for 200 calls, and "
-           "11/18 at 4k falling to 7/18 at 20k with the JSON format itself breaking"),
+# The candidate ids are the list `benchmarks.census-submodel-bench` of the
+# remote models file (HOS-609): no model id is written here. Each position of
+# that list keeps its transport, its switch and the reason it carries, below,
+# in the same order (the list as seeded on 2026-12-13 kept the order of this
+# table).
+BENCH = "census-submodel-bench"
+RUNNER_SLOTS: tuple[tuple[str, bool, str], ...] = (
+    ("proxy", True,
+     "chosen sub-model: 18/18 at both widths measured 2026-08-13, and "
+     "non-Anthropic, so a run never eats the Claude Code subscription quota"),
+    ("proxy", False,
+     "reserve only; enabling it is a fresh decision about shipping private "
+     "text to another provider, not an automatic fallback"),
+    ("proxy", False,
+     "ruled out 2026-08-13: 18/18 at 4k collapsing to 12/18 at 20k -- the "
+     "context-growth drift this benchmark exists to catch"),
+    ("ollama", False,
+     "ruled out 2026-08-13 on both axes: 52 minutes for 200 calls, and "
+     "11/18 at 4k falling to 7/18 at 20k with the JSON format itself breaking"),
+)
+
+
+def runners() -> tuple[Runner, ...]:
+    """The runners of this bench: one per id of the bench's list, with its
+    slot, then the Anthropic family runner. An id with no slot, or a slot with
+    no id, is said on stderr and left out. Positions are kept: an empty or
+    malformed candidate leaves its slot disabled and never moves the next id
+    into it (review round 1, 1:4). A list that is not a list is refused."""
+    # An absent key is an empty list; an explicit null is refused like any
+    # other non-list (review round 2, 2:3).
+    listed = remote_models.section("benchmarks").get(BENCH, [])
+    if not isinstance(listed, list):
+        print(f"{RED}{BENCH}: benchmarks.{BENCH} in {remote_models.config_path()} "
+              f"is not a list{RESET}", file=sys.stderr)
+        raise SystemExit(2)
+    if len(listed) != len(RUNNER_SLOTS):
+        print(f"{YELLOW}{BENCH}: the remote models file lists {len(listed)} candidate(s) for "
+              f"{len(RUNNER_SLOTS)} slot(s); the extra ones are left out.{RESET}", file=sys.stderr)
+    out = []
+    for (transport, enabled, reason), mid in zip(RUNNER_SLOTS, listed, strict=False):
+        if not (isinstance(mid, str) and mid):
+            print(f"{YELLOW}{BENCH}: candidate {len(out) + 1} is empty; its slot is left "
+                  f"disabled.{RESET}", file=sys.stderr)
+            mid, enabled = "", False
+        out.append(Runner(f"{transport} {mid}", transport, mid, enabled, reason))
     # Family name, never a release id: `scripts/utils/claude_models.latest`
     # resolves it at call time, so a new flagship reaches this bench with no edit.
-    Runner("api haiku", "anthropic", "haiku", False,
-           "paid API path; only worth enabling when speed matters more than cost"),
-)
+    out.append(Runner("api haiku", "anthropic", "haiku", False,
+                      "paid API path; only worth enabling when speed matters more than cost"))
+    return tuple(out)
+
 
 # Russian on purpose: the task prompt is a measured benchmark condition; English would break comparison.
 TASK_PROMPT = (
@@ -633,6 +667,7 @@ def score_speed(runner: Runner, cases: list[Case], marker: str) -> dict | None:
 # ============================================================
 
 def dry_run(marker: str, doc_count: int) -> int:
+    RUNNERS = runners()
     enabled = [r for r in RUNNERS if r.enabled]
     print(f"{BOLD}Run plan{RESET} {GRAY}(no network calls){RESET}\n")
     print(f"{BOLD}Models{RESET}")
@@ -747,10 +782,22 @@ def main() -> int:
         return dry_run(args.marker, args.docs)
 
     _refuse_if_sensitive()
-    enabled = [r for r in RUNNERS if r.enabled]
+    enabled = [r for r in runners() if r.enabled]
     if not enabled:
         print(f"{RED}No model is enabled.{RESET}", file=sys.stderr)
         return 2
+    # Every call ships working documents, and the ids come from a data file
+    # paired to slots by position: a reordered or shortened list could put any
+    # id into an enabled slot. So every enabled proxy id must be on the named
+    # trust list (M009.1) before the first send, and the run is refused if not.
+    for r in enabled:
+        if r.transport != "proxy":
+            continue
+        try:
+            remote_models.assert_trusted(r.model, route="proxy")
+        except remote_models.UntrustedModel as exc:
+            print(f"{RED}Run cancelled:{RESET} {exc.reason}", file=sys.stderr)
+            return 2
 
     report: dict = {
         "generated": datetime.now(get_default_tz()).isoformat(),
@@ -760,9 +807,9 @@ def main() -> int:
         "speed": [],
         "accuracy": [],
         "note": (
-            "gemma3:4b and kimi-for-coding-highspeed were ruled out on 2026-08-13 "
-            "at 18 checks per cell and are NOT re-confirmed here; they remain "
-            "disabled in RUNNERS with their reasons."
+            "the two runners ruled out on 2026-08-13 at 18 checks per cell are "
+            "NOT re-confirmed here; they remain disabled in RUNNER_SLOTS with "
+            "their reasons."
         ),
     }
     reached = 0

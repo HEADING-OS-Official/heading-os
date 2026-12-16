@@ -15,10 +15,14 @@ continuing an agent resets the fan-out count as dispatching one does), and
 word spelled case-insensitively as `[Ss][Ee][Nn][Dd]` and so on so a camelCase
 `batchShareDocument` matches too (2026-10-31, HOS-272, so an MCP tool that sends,
 shares or deletes reaches `check_release_gate`), and
-`mcp__claude_ai_(Gmail|Google_Calendar)__.*` (2026-11-02, HOS-324, so a calendar
+`mcp__claude_ai_.*__.*` (2026-11-02, HOS-324, so a calendar
 write, a draft or a label reaches `check_release_gate` and the yard connector
-branch of `check_yard_write_guard`; every call of those two connectors that no
-wall refuses is then counted by `check_tool_budget` like any other tool call,
+branch of `check_yard_write_guard`; since HOS-566 S03.N6 every Claude connector
+call reaches `check_release_gate`, the yard connector branch and
+`check_tool_budget`, in HELM too, where a read returns None from the release
+gate because `mcp_outbound_action` gives it no action and each call is counted
+by the tool budget like any other tool call; every call of a Claude connector
+that no wall refuses is then counted by `check_tool_budget` like any other tool call,
 and a released send, trash or delete twice, because it also matches the
 outbound group and the dispatcher runs once per group, MEASURED 2026-11-02).
 Every payload shape reaches every check, so a new check has to answer what it
@@ -46,6 +50,7 @@ needed (MEASURED 2026-09-14: 55 ms to import at its fastest).
 from __future__ import annotations
 import contextlib
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -61,6 +66,86 @@ from pathlib import Path
 # model), import it inside the function that needs it, not at module scope.
 
 WORKSPACE = Path(__file__).resolve().parent.parent.parent
+
+
+def _tuning_int(name: str, default: int) -> int:
+    """A whole-number tuning variable, or `default` when it is unset or unreadable.
+
+    HOS-541. The five tuning constants below were each a bare `int()` over the
+    environment at module scope, so one value typed wrong (empty, `2k`,
+    `2,000`) raised while this file was being loaded and no check ran at all.
+    A value that is not a whole number is now said on stderr and ignored.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"dispatch: {name}={raw!r} is not a whole number and is being "
+              f"ignored; the default {default} applies.", file=sys.stderr)
+        return default
+
+
+def _refuse_when_load_fails(exc_type, exc, tb):
+    """The refusal for a dispatcher that could not be loaded (HOS-541).
+
+    Installed as `sys.excepthook` only while this file is being loaded as the
+    hook itself, and taken off again before `main()` runs. Until then an
+    exception at module scope (an import below that fails, a state directory
+    that cannot be resolved) ended the process with a traceback and a
+    non-blocking exit status, and the tool call ran with every wall down. Now
+    the traceback is still printed, and the call is refused the way
+    `crashed_wall_block` refuses: Read, Grep and Glob stay open, an edit under
+    this checkout's `.claude/hooks/` stays open, everything else stops. A
+    payload that cannot be read is let through, as `main()` lets it through.
+
+    Nothing defined below this point is used, because it may not exist yet, and
+    the refusal is not written to the denial log for the same reason. A syntax
+    error in this file itself is not caught: nothing of it runs.
+    """
+    sys.__excepthook__(exc_type, exc, tb)
+    try:
+        payload = json.loads(sys.stdin.read())
+    except Exception as read_exc:  # noqa: BLE001 - said; main() lets this through too
+        print(f"[_dispatch] load failed and the payload is unreadable: {read_exc}",
+              file=sys.stderr)
+        return
+    if not isinstance(payload, dict):
+        payload = {}
+    tool = payload.get("tool_name", "") or ""
+    if tool in ("Read", "Grep", "Glob"):
+        return
+    tool_input = payload.get("tool_input")
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") and isinstance(tool_input, dict):
+        target = str(tool_input.get("file_path")
+                     or tool_input.get("notebook_path") or "").replace("\\", "/")
+        if target.startswith("/") and os.path.normpath(target).startswith(
+                WORKSPACE.as_posix() + "/.claude/hooks/"):
+            return
+    reason = (
+        f"HOOK DID NOT LOAD: {exc_type.__name__}: {str(exc)[:300]}\n\n"
+        "The PreToolUse dispatcher raised while it was being loaded, so not one "
+        "of its checks ran and this operation would have run with every wall "
+        "down. Reading, searching and editing under .claude/hooks/ are still "
+        "allowed, so the failure can be diagnosed and repaired; everything "
+        "else stops until the file loads again. The traceback is on this "
+        "hook's stderr. There is no flag, variable or setting that turns this "
+        "off, by design."
+    )
+    json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                      "permissionDecision": "deny",
+                                      "permissionDecisionReason": reason}},
+              sys.stdout)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # The interpreter leaves with status 1 once an excepthook returns, and this
+    # file renders every refusal as a deny with exit 0 (see `_terminate`).
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    sys.excepthook = _refuse_when_load_fails
 
 # `HEADING_OS_STATE_DIR` is read here as well as in
 # `scripts/utils/checkpoint_paths.state_root()`, and the duplication is
@@ -122,7 +207,7 @@ def _resolve_state_dir() -> Path:
 # of the import: inside the run-to-run noise of this hook (12 runs each way,
 # 2026-08-29), so it is at module scope rather than deferred.
 sys.path.insert(0, str(WORKSPACE))
-from scripts.utils.pathnorm import normalize_path, normalize_segments  # noqa: E402
+from scripts.utils.pathnorm import normalize_path, normalize_rel, normalize_segments  # noqa: E402
 
 def _record_denial(mechanism: str, payload: dict, reason: str) -> None:
     """Count one refusal. Telemetry only — it can never change a decision.
@@ -170,9 +255,10 @@ SECRET_PATTERNS = [
     # reasoning, the measurement, and why the padding character is NOT in the
     # lookahead live in `scripts/utils/secret_patterns.py`; this copy exists
     # because that import cannot be made here (see the module docstring there).
-    # Nothing compares the two any more: the check that held them byte-identical
-    # went in the 2026-09-21 test-suite split, so an edit to one side that skips
-    # the other is caught by a reader or not at all.
+    # The check that held the two byte-identical went in the 2026-09-21
+    # test-suite split and came back with HOS-532 (2026-12-08): one function in
+    # tests/test_gate_secret_scanner.py compares the two lists, so an edit to
+    # one side that skips the other goes red there.
     (re.compile(r'(?<![A-Za-z0-9+/])AKIA[0-9A-Z]{16}(?![A-Za-z0-9+/])'), "AWS access key"),
     (re.compile(r'(?<![A-Za-z0-9_-])xoxb-[0-9]+-[a-zA-Z0-9]+'), "Slack bot token"),
     (re.compile(r'(?<![A-Za-z0-9_-])xoxp-[0-9]+-[a-zA-Z0-9]+'), "Slack user token"),
@@ -182,10 +268,11 @@ SECRET_PATTERNS = [
     # Boundary-anchored 2026-09-22 so the literal cannot fire from the middle of
     # a run of token characters. `-` is deliberately absent from both
     # lookarounds; the reasoning and the measurement are at the mirror of this
-    # entry in scripts/utils/secret_patterns.py. Nothing compares the two copies
-    # any more (see the note on the AWS entry above), so this one was edited by
-    # hand in the same change.
-    (re.compile(r'(?<![A-Za-z0-9_])-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----(?![A-Za-z0-9_])'), "PEM private key"),
+    # entry in scripts/utils/secret_patterns.py. Nothing compared the two copies
+    # on that day (see the note on the AWS entry above), so this one was edited
+    # by hand in the same change. HOS-566 widened both copies in one change; the
+    # reason is at the mirror.
+    (re.compile(r'(?<![A-Za-z0-9_])-----BEGIN (?:(RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----(?![A-Za-z0-9_])'), "PEM private key"),
     # Kept character-for-character in step with scripts/utils/secret_patterns.py.
     # The userinfo halves exclude what a URI cannot carry unencoded, so JSON
     # punctuation plus a JSON-LD `@` key no longer reads as `host:user@`.
@@ -203,14 +290,16 @@ SECRET_PATTERNS = [
         r'(?!\s|Stored|REDACTED|N/A|TBD|Change|Reset|(?i:See |Set |Use |Your ))'
         r'[^\n]{8,}'
     ), "Plaintext password in markdown"),
-    # Whole-value placeholder exclusion; the rationale, the dropped inert `<`
-    # alternative, and the residual bound are documented at the mirror of this
-    # entry in scripts/utils/secret_patterns.py. The regex text must still stay
-    # byte-identical to that mirror, and since the 2026-09-21 split nothing
-    # verifies that it does. Copy the mirror across rather than retyping it.
+    # Whole-value placeholder exclusion, and since HOS-532 (2026-12-08) a second
+    # alternative for a quoted or punctuated value; the rationale, each piece
+    # and the residual bounds are documented at the mirror of this entry in
+    # scripts/utils/secret_patterns.py. The regex text must stay byte-identical
+    # to that mirror, and one function in tests/test_gate_secret_scanner.py
+    # compares the two lists. Copy the mirror across rather than retyping it.
     (re.compile(
         r'(?:EXCHANGE_PASSWORD|DB_PASSWORD|SMTP_PASSWORD|AUTH_PASSWORD)'
         r'\s*=\s*'
+        r'(?:'
         r'(?i:(?!'
         r'(?=[A-Za-z0-9_-]*(?:your|changeme|example|placeholder|redacted|dummy|x{3,}))'
         r'(?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4})'
@@ -218,6 +307,20 @@ SECRET_PATTERNS = [
         r'(?![A-Za-z0-9!@#$%^&*_+=-])'
         r'))'
         r'[A-Za-z0-9!@#$%^&*_+=-]{8,}'
+        r'|'
+        r'["\']?'
+        r'(?!\$[A-Za-z_{(])'
+        r'(?!(?<!["\'])[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*'
+        r'(?:[(\[]|(?![A-Za-z0-9!@#$%^&*_+=.,/:(?~-])))'
+        r'(?i:(?!'
+        r'(?=[A-Za-z0-9_-]*'
+        r'(?:your|changeme|example|placeholder|redacted|dummy|x{3,}))'
+        r'(?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4})'
+        r'(?:[-_](?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4}))*'
+        r'[.,:?]*(?![A-Za-z0-9!@#$%^&*_+=.,/:(?~-])'
+        r'))'
+        r'[A-Za-z0-9!@#$%^&*_+=.,/:(?~-]{8,}'
+        r')'
     ), "Password in environment variable assignment"),
 ]
 
@@ -302,16 +405,53 @@ def _under_dir(normalized: str, segment: str) -> bool:
     return normalized.startswith((segment, WORKSPACE.as_posix() + "/" + segment))
 
 
+def _is_absolute_spelling(path: str) -> bool:
+    """Absolute on either platform: a leading `/`, or a drive letter, backslashes folded (HOS-566)."""
+    folded = path.replace("\\", "/")
+    return folded.startswith("/") or re.fullmatch(r"[A-Za-z]:/.*", folded) is not None
+
+
+def _expand_home(path: str) -> str:
+    """`path` with a leading `~` or `~/` expanded, as the harness expands it.
+
+    HOS-566, found by /security-review 2026-12-11: a relative path is joined
+    onto the cwd, and `~/x` is not absolute by spelling, so from a cwd inside
+    an exempt directory it took that exemption while the file landed under
+    home. The same rule as the yard guards' tool-path reading.
+    """
+    return os.path.expanduser(path) if path == "~" or path.startswith("~/") else path
+
+
 def _is_workspace_file(normalized: str, rel: str) -> bool:
     """True only for THIS workspace's own copy of `rel`, absolute or relative."""
     return normalized == rel or normalized == (WORKSPACE / rel).as_posix()
 
 
+def _exemption_path(file_path: str) -> str:
+    """`file_path` collapsed for a path exemption, or `''` when it cannot earn one.
+
+    HOS-541. The secrets wall and the crashed-wall repair door each exempted a
+    path by its opening characters or by a substring of its raw spelling, so
+    `<exempt directory>/../../<any file>` was exempt while the file written
+    lay outside the directory. The path is collapsed first, with the shared
+    `normalize_path`, as the personal-threads wall has done since 2026-08-29.
+    A relative path that climbs above where it starts answers `''`, which no
+    exemption matches: `normalize_path` drops a leading `..`, and a dropped
+    climb would turn `../<exempt directory>/x` into the exempt spelling.
+    Lexical, like the collapse: a symbolic link is not followed.
+    """
+    folded = file_path.replace("\\", "/")
+    if folded.startswith("/"):
+        return normalize_path(folded)
+    return normalize_rel(folded) or ""
+
+
 def _secrets_path_allowed(file_path: str) -> bool:
-    # Normalize FIRST so a Windows-style backslash path resolves its basename
-    # correctly even on Linux (os.path.basename does not split on "\" off Windows).
-    normalized = file_path.replace("\\", "/")
-    basename = normalized.rsplit("/", 1)[-1]
+    # Collapsed FIRST (HOS-541, see `_exemption_path`), which also folds a
+    # Windows-style backslash so the basename resolves correctly on Linux
+    # (os.path.basename does not split on "\" off Windows).
+    normalized = _exemption_path(file_path)
+    basename = normalize_path(file_path).rsplit("/", 1)[-1]
     if any(_is_workspace_file(normalized, rel) for rel in SECRETS_ALLOW_WORKSPACE_PATHS):
         return True
     # Exact .env basename set only — `.env` and dotted variants (`.env.local`,
@@ -401,7 +541,17 @@ def check_prevent_secrets(payload: dict) -> dict | None:
     # destructures the same four correctly, and it is the fix for a prior
     # instance of this bug — the shape is copied from it deliberately.
     file_path = tool_input.get("file_path", "") or tool_input.get("notebook_path", "") or ""
-    if not file_path or _secrets_path_allowed(file_path):
+    # HOS-566: a relative path is judged where the session stands. Until then
+    # `tests/security/x` written from any directory was exempt, because the
+    # exemption tests read the spelling. With no absolute cwd a relative path
+    # earns no exemption and is scanned.
+    import posixpath
+    cwd = (payload.get("cwd") or "").replace("\\", "/")
+    exempt_path = _expand_home(file_path)
+    if exempt_path and not _is_absolute_spelling(exempt_path):
+        exempt_path = (posixpath.join(cwd, exempt_path.replace("\\", "/"))
+                       if _is_absolute_spelling(cwd) else "")
+    if not file_path or (exempt_path and _secrets_path_allowed(exempt_path)):
         return None
     parts = [
         tool_input.get("content") or "",
@@ -456,11 +606,78 @@ from scripts.utils.personal_paths import (  # noqa: E402
     personal_home_fragment as _personal_home_fragment,
 )
 from scripts.utils.personal_paths import PERSONAL_HOME_NAME  # noqa: E402
+from scripts.utils.personal_paths import (  # noqa: E402
+    personal_addresses_unresolved as _personal_addresses_unresolved,
+)
 
 
 # A glob segment that is not a plain directory name. `*`, `?` and `[abc]` can
 # each expand to `personal`, so a segment carrying one is treated as if it might.
-_GLOB_META_RE = re.compile(r"[*?\[]")
+# Since HOS-566 a brace counts too: `{personal,business}` expands to `personal`
+# in the shell, and `_brace_alternatives` says what it can expand to.
+_GLOB_META_RE = re.compile(r"[*?\[{}]")
+_BRACE_MAX = 64
+
+
+def _brace_alternatives(segment: str) -> list[str]:
+    """The words the shell's brace expansion makes of one path SEGMENT (HOS-566).
+
+    A balanced `{a,b}` group, nested or not, gives one word per branch;
+    `${...}` and an escaped `\\{` are not groups; a group with no top-level
+    comma is literal, as in the shell, except a sequence `{x..y}`, which
+    becomes `*`. A brace that is not balanced inside this segment belongs to a
+    group that spans a `/`, which a segment cannot judge, so the whole segment
+    becomes `*`, and so does an expansion past `_BRACE_MAX` words. Both err
+    toward the wall.
+    """
+    def escaped(i: int) -> bool:
+        return i > 0 and segment[i - 1] == "\\"
+
+    stack: list[bool] = []
+    for i, c in enumerate(segment):
+        if c not in "{}" or escaped(i):
+            continue
+        if c == "{":
+            stack.append(i > 0 and segment[i - 1] == "$")
+        elif not stack:
+            return ["*"]
+        else:
+            stack.pop()
+    if stack:
+        return ["*"]
+    start = 0
+    while True:
+        open_ = next((i for i in range(start, len(segment)) if segment[i] == "{"
+                      and not escaped(i) and not (i > 0 and segment[i - 1] == "$")), None)
+        if open_ is None:
+            return [segment]
+        depth, close, commas = 0, open_, []
+        for k in range(open_, len(segment)):
+            c = segment[k]
+            if c in "{}," and escaped(k):
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    close = k
+                    break
+            elif c == "," and depth == 1:
+                commas.append(k)
+        prefix, suffix = segment[:open_], segment[close + 1:]
+        if commas:
+            bounds = [open_, *commas, close]
+            out: list[str] = []
+            for k in range(len(bounds) - 1):
+                part = segment[bounds[k] + 1:bounds[k + 1]]
+                out.extend(_brace_alternatives(prefix + part + suffix))
+                if len(out) > _BRACE_MAX:
+                    return ["*"]
+            return out
+        if re.fullmatch(r"-?\w+\.\.-?\w+(?:\.\.-?\d+)?", segment[open_ + 1:close]):
+            return _brace_alternatives(prefix + "*" + suffix)
+        start = close + 1
 
 
 def _segment_can_be(segment: str, name: str) -> bool:
@@ -469,7 +686,29 @@ def _segment_can_be(segment: str, name: str) -> bool:
         return True
     if not _GLOB_META_RE.search(segment):
         return False
-    return fnmatch.fnmatch(name, segment.lower())
+    # The segment as written is tried too, so the expansion only adds matches:
+    # `[{p]ersona[,l}]` is a class to fnmatch and noise to the brace reader.
+    return any(fnmatch.fnmatch(name, alt.lower())
+               for alt in (segment, *_brace_alternatives(segment)))
+
+
+def _segment_can_be_year(segment: str) -> bool:
+    """Can ONE glob segment expand to a four-digit year directory?
+
+    HOS-541. The year was tested as a literal only, so `2*`, `20??` and
+    `[12]*` in the year position walked past the archive shape that
+    `scripts/thread.py` writes. Every four-digit name is tried, which is exact
+    for `fnmatch` and is paid only by a segment that carries a wildcard.
+    Since HOS-566 a brace list is expanded first, by `_brace_alternatives`,
+    and the segment as written is tried beside its expansions.
+    """
+    if re.fullmatch(r"\d{4}", segment):
+        return True
+    if not _GLOB_META_RE.search(segment):
+        return False
+    return any(re.fullmatch(r"\d{4}", alt) or (_GLOB_META_RE.search(alt) and any(
+        fnmatch.fnmatchcase(f"{year:04d}", alt) for year in range(10000)))
+        for alt in (segment, *_brace_alternatives(segment)))
 
 
 def _tail_reaches_personal(tail: list[str]) -> bool:
@@ -492,8 +731,11 @@ def _tail_reaches_personal(tail: list[str]) -> bool:
     if _segment_can_be(head, "archive"):
         if not rest or rest[0] == "**":
             return True                   # the whole archive, or any depth in it
-        return not rest[1:] or _segment_can_be(rest[1], "personal")
-    if re.fullmatch(r"\d{4}", head):
+        if not rest[1:] or _segment_can_be(rest[1], "personal"):
+            return True
+        # No `return False` here (HOS-541): a wildcard that can be `archive`
+        # can be a year as well, and the year shape is asked next.
+    if _segment_can_be_year(head):
         if not rest or rest[0] == "**":
             return True                   # the whole year, or any depth in it
         return _segment_can_be(rest[0], "personal")
@@ -677,10 +919,15 @@ def _sweep_descends_from_above(tool_name: str, fields: dict, cwd: str) -> bool:
     premise is now checked rather than assumed: the question asked here is
     whether the resolved search root is an ancestor of a threads directory that
     actually exists.
+
+    Since HOS-566 a relative `path` is resolved against the payload `cwd`, as
+    in `_search_reaches_personal_home`; until then it was resolved against the
+    hook process's own directory.
     """
     raw_path = fields["path"]
     try:
-        root = Path(raw_path).resolve() if raw_path else Path(cwd or ".").resolve()
+        base = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+        root = (base / raw_path).resolve() if raw_path else base
     except OSError:  # pragma: no cover - unresolvable root
         return False
     for threads_root in _threads_roots():
@@ -1293,9 +1540,10 @@ def _doc_bases() -> list[str]:
 def _is_allowed_doc_path(normalized: str) -> bool:
     """True for one of `ALLOWED_DOC_DIRS` inside a root this machine really has.
 
-    Relative spellings are exempt as before. An ABSOLUTE spelling is exempt only
-    under one of `_doc_bases()`, so a decoy `reference/` anywhere else is not a
-    privilege, and an absolute path into some OTHER workspace entirely is not
+    A relative spelling arrives here resolved against the payload cwd by the
+    caller (HOS-566); one that could not be resolved is not asked. An ABSOLUTE
+    spelling is exempt only under one of `_doc_bases()`, so a decoy
+    `reference/` anywhere else is not a privilege, and an absolute path into some OTHER workspace entirely is not
     this wall's business to exempt. The data-repository doc directories are
     exempt at their registry addresses, `_doc_named_prefixes`.
     """
@@ -1314,6 +1562,38 @@ def check_protect_personal_threads(payload: dict) -> dict | None:
     is just as binding as the exit-2 path; only the presentation differs."""
     tool_name = payload.get("tool_name", "")
     tool_input = payload.get("tool_input", {}) or {}
+
+    # HOS-541. A data repository whose registry does not place the personal
+    # threads' home, or the threads archive, leaves this wall with nothing to
+    # recognise them by: `personal_paths` answered None, every test below
+    # answered "not personal", and a Read, Grep, Glob or `cat` of a CEO-only
+    # file went through with one line on stderr. Raising here would not close
+    # it, because `crash_block_exemption` keeps Read, Grep and Glob open after
+    # a crash. So the wall refuses by itself, for every tool it judges, until
+    # the name resolves again. One door stays open: the registry file itself,
+    # for Read and for the four write tools, so the name can be put back.
+    if tool_name in ("Bash", "Read", "Grep", "Glob",
+                     "Write", "Edit", "MultiEdit", "NotebookEdit"):
+        unresolved = _personal_addresses_unresolved()
+        if unresolved is not None:
+            missing, registry = unresolved
+            door = normalize_path(tool_input.get("file_path")
+                                  or tool_input.get("notebook_path") or "")
+            if tool_name not in ("Bash", "Grep", "Glob") and door and door == registry:
+                return None
+            return {
+                "decision": "block",
+                "reason": (
+                    f"Personal-threads protection: intentional policy block, not "
+                    f"an error. The registry of this data repository gives no "
+                    f"usable address to {missing}, so this wall cannot tell which "
+                    f"files are CEO-only and refuses every Bash, Read, Grep, Glob "
+                    f"and file write until it does. Put the name back in the "
+                    f"registry file ({registry}); Read and Edit of that one file "
+                    f"stay open, or repair it by hand in an editor."
+                ),
+                "_policy_deny": True,
+            }
 
     if tool_name == "Bash":
         command = tool_input.get("command", "") or ""
@@ -1447,8 +1727,13 @@ def check_protect_personal_threads(payload: dict) -> dict | None:
     if tool_name not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         return None
 
-    target = normalize_path(
-        tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+    raw = _expand_home(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+    cwd = payload.get("cwd")
+    if (not _is_absolute_spelling(raw) and isinstance(cwd, str)
+            and _is_absolute_spelling(cwd)):
+        import posixpath
+        raw = posixpath.join(cwd.replace("\\", "/"), raw.replace("\\", "/"))
+    target = normalize_path(raw)
     contents = []
     if tool_name == "Write":
         contents.append(tool_input.get("content") or "")
@@ -1463,7 +1748,7 @@ def check_protect_personal_threads(payload: dict) -> dict | None:
     if (PERSONAL_PATH_RE.search(target) or _names_personal_archive(target)
             or _names_personal_home(target)):
         return None
-    if _is_allowed_doc_path(target):
+    if _is_absolute_spelling(target) and _is_allowed_doc_path(target):
         return None
     for c in contents:
         if _names_personal_threads(c):
@@ -2209,8 +2494,8 @@ RATE_LIMIT_STATE_FILE = Path(
     os.environ.get("WS_RATE_LIMIT_STATE")
     or _state_dir() / "dispatch-rate.json"
 )
-RATE_LIMIT_SOFT = int(os.environ.get("WS_RATE_LIMIT_SOFT", "200"))   # advisory at N writes/day
-RATE_LIMIT_HARD = int(os.environ.get("WS_RATE_LIMIT_HARD", "1000"))  # block at N writes/day
+RATE_LIMIT_SOFT = _tuning_int("WS_RATE_LIMIT_SOFT", 200)   # advisory at N writes/day
+RATE_LIMIT_HARD = _tuning_int("WS_RATE_LIMIT_HARD", 1000)  # block at N writes/day
 RATE_LIMIT_LOOP_WINDOW = 20      # how many recent calls to inspect
 RATE_LIMIT_LOOP_THRESHOLD = 6    # same (tool, path) >= N times in window → advisory
 
@@ -2229,6 +2514,32 @@ def _load_rate_state() -> dict:
                   f"{type(data).__name__}, not an object; counters reset to zero",
                   file=sys.stderr)
             return {"date": "", "count": 0, "recent": []}
+        # HOS-566: an object holding a string count or a string timestamp
+        # raised in both counters, and the crash blocked every tool while the
+        # refusal told the operator to delete the file through the blocked
+        # shell. Each key is checked here, once, for both readers.
+        bad: list[str] = []
+        if "date" in data and not isinstance(data["date"], str):
+            data["date"] = ""
+            bad.append("date")
+        if "count" in data and (not isinstance(data["count"], int)
+                                or isinstance(data["count"], bool)):
+            data["count"] = 0
+            bad.append("count")
+        if "tool_history" in data:
+            history = data["tool_history"]
+            if not isinstance(history, list):
+                data["tool_history"] = []
+                bad.append("tool_history")
+            else:
+                kept = [e for e in history if isinstance(e, list) and len(e) >= 2
+                        and isinstance(e[1], (int, float)) and not isinstance(e[1], bool)]
+                if len(kept) != len(history):
+                    data["tool_history"] = kept
+                    bad.append("tool_history")
+        if bad:
+            print(f"[_dispatch:rate_limit] state held a value of the wrong type in "
+                  f"{', '.join(bad)}; those keys reset", file=sys.stderr)
         return data
     except Exception as e:  # noqa: BLE001 - a hook must not break the tool call
         # Say it. This reset the daily write cap, the runaway-loop window AND
@@ -2460,7 +2771,7 @@ def check_rate_limit(payload: dict) -> dict | None:
 # per dashboard for the proper signal.
 
 TOOL_BUDGET_WINDOW_MINUTES = 30
-TOOL_BUDGET_SOFT = int(os.environ.get("WS_TOOL_BUDGET_SOFT", "75"))    # advisory at N
+TOOL_BUDGET_SOFT = _tuning_int("WS_TOOL_BUDGET_SOFT", 75)    # advisory at N
 # Raised 1200 -> 4000 on 2026-08-27, on the operator's instruction, after the cap
 # blocked a legitimate run. Workflows are the standing working method here, and a
 # workflow's subagent tool calls all count against this one window: a 66-agent
@@ -2470,7 +2781,7 @@ TOOL_BUDGET_SOFT = int(os.environ.get("WS_TOOL_BUDGET_SOFT", "75"))    # advisor
 # longer catches deliberate fan-out on the way. Cost of the higher number: the
 # rolling history is bounded at cap+100, so the state file this hook rewrites on
 # every tool call grows from about 48 KB to about 152 KB at 37 bytes an entry.
-TOOL_BUDGET_HARD = int(os.environ.get("WS_TOOL_BUDGET_HARD", "4000"))  # block at N
+TOOL_BUDGET_HARD = _tuning_int("WS_TOOL_BUDGET_HARD", 4000)  # block at N
 # Raised 3 -> 4 on 2026-08-20, in the same change that made the signature stable.
 # The detector had never fired, so 3 was never tested against real traffic; a
 # legitimate edit-then-recheck cycle produces three identical calls easily. This
@@ -3216,7 +3527,7 @@ FANOUT_COUNTED_TOOLS = ("Read", "Grep", "Glob", "Bash")
 # forced. A first setting, tunable by env rather than by editing this file: the
 # right number is a property of how the operator works, and it should be moved
 # on evidence rather than on argument.
-FANOUT_PATH_BUDGET = int(os.environ.get("WS_FANOUT_BUDGET", "12"))
+FANOUT_PATH_BUDGET = _tuning_int("WS_FANOUT_BUDGET", 12)
 
 # Reading output, not investigating a corpus. Same list the graph wall uses for
 # the same reason: a session must be able to read its own logs and scratch
@@ -3774,7 +4085,7 @@ _COMMIT_WORDS = (
     # exactly as "check the commit" already did.
     "merge", "мерж", "мёрж",
     # The Russian half of the same word, and the next turn of the same screw.
-    # MEASURED 2026-09-06: the operator typed `сливай фикс w5M, удаляй ярд` and
+    # MEASURED 2026-09-06: the operator typed a Russian instruction to merge a fix and delete its yard, and
     # this wall refused the commit. `слить` is what a Russian speaker says for
     # "merge a branch" at least as often as `смержить`, and the list above held
     # only the borrowed spelling, so the wall heard one of the two words the
@@ -3889,21 +4200,75 @@ def _strip_quoted(cmd: str) -> str:
     return _QUOTED_RE.sub(" ", cmd or "")
 
 
-def _loads_or_none(raw: bytes) -> dict | None:
-    """One transcript line as a dict, or None.
+# HOS-552 (2026-12-08). The inside of a quoted span that the shell reads as one
+# plain word, or as a piece of one: no whitespace, no separator, no `$`, no
+# backtick, no backslash and no quote. And a backslash in front of a plain
+# character, which the shell drops.
+_PLAIN_QUOTED_RE = re.compile(r"[^\s|&;()<>$`\\\"']*")
+_ESCAPED_PLAIN_CHAR_RE = re.compile(r"\\([A-Za-z0-9_./:@%+,=-])")
 
-    A partly-written or truncated line is ORDINARY here: the transcript is
-    appended to by the harness while this hook reads it, so the last line is
-    routinely half a record. It is skipped, not logged, because this runs on
-    every release command and a warning per torn line would be noise the
-    operator learns to scroll past. The consequence of skipping is covered: if
-    no `last-prompt` is found at all, the caller REFUSES.
+
+def _unquoted_words(cmd: str) -> str:
+    """The command as the shell joins its words, for a SECOND reading only.
+
+    `_strip_quoted` blanks every quoted span, so a word that names what runs
+    is gone when it is written in quotes: `'git' push`, `git 'push'`,
+    `python3 'scripts/push-all.py'`. Here a quoted span whose inside is one
+    plain word (`_PLAIN_QUOTED_RE`) is replaced by that inside and joined to
+    its neighbours, as the shell does (`g'i't` is `git`), a `$` in front of
+    such a span is dropped (`$'git'`), and a backslash in front of a plain
+    character is dropped (`\\git`, `pu\\sh`). Every other quoted span becomes
+    one space, as in `_strip_quoted`, so a message, a pattern or a payload
+    still releases nothing. A plain inside holds no separator, so the
+    segments are the ones the blanked reading has.
+
+    Never the only reading: `git 'x' push` is a push in the blanked reading
+    and `git x push` here, and a wall keeps the refusal. Each caller judges
+    both readings and holds the command when either one does.
+
+    Not read here either: a word built from a variable (`"$GIT" push`), a
+    `$'...'` string that holds an escape, and a glob. A backslash followed by
+    a new line is joined in a second reading of the two release readers,
+    `release_action` and `_client_action_target`, which read the line as
+    written and as `_join_continuations` joins it (HOS-566); another caller
+    sees it as written.
     """
-    try:
-        rec = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return rec if isinstance(rec, dict) else None
+    cmd = cmd or ""
+    parts: list[str] = []
+    last = 0
+    for m in _QUOTED_RE.finditer(cmd):
+        before = cmd[last:m.start()]
+        inner = m.group(0)[1:-1]
+        plain = _PLAIN_QUOTED_RE.fullmatch(inner) is not None
+        if plain and before.endswith("$") and not before.endswith("\\$"):
+            before = before[:-1]
+        parts.append(_ESCAPED_PLAIN_CHAR_RE.sub(r"\1", before))
+        parts.append(inner if plain else " ")
+        last = m.end()
+    parts.append(_ESCAPED_PLAIN_CHAR_RE.sub(r"\1", cmd[last:]))
+    return "".join(parts)
+
+
+# HOS-619: the operator-prompt reader lives in scripts/utils/operator_word.py,
+# so this gate and the pre-push hooks and send-email.py read the word the same way.
+from scripts.utils.operator_word import (  # noqa: E402
+    _OPERATOR_PROMPT_SOURCES,
+    _PROMPT_COMMAND,
+    _PROMPT_MISMATCH,
+    _PROMPT_NO_RECORDS,
+    _PROMPT_NO_TRANSCRIPT,
+    _PROMPT_OK,
+    _PROMPT_OTHER_TURN,
+    _PROMPT_TRUNCATED,
+    _PROMPT_UNCONFIRMED,
+    _SLASH_COMMAND,
+    _flatten,
+    _is_slash_command,
+    _is_truncated,
+    _last_operator_prompt_reason,
+    _loads_or_none,
+    _reconcile_detail,
+)
 
 
 # Commands that only LOOK at bytes. A segment led by one of these cannot
@@ -3942,18 +4307,898 @@ _WORD_TRIM = "()[]{};`\"'"
 _NESTED_CMD_FLAGS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 
 
+# HOS-599 and HOS-610: the one comment test of the release and send readers.
+# `_LEAD_BLOCK_RE` is the leading comment block: every line from the start
+# that is blank or whose first non-blank character is `#`. A blank is a space
+# or a tab only; `\r` and a BOM are code for bash, so a line opening with one
+# ends the block.
+_LEAD_BLOCK_RE = re.compile(r"(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]*(?:#[^\n]*)?")
+# What may stand before a `#` that opens a comment.
+_COMMENT_WORD_BEFORE = " \t\n;&|()<>"
+# The characters, and the word `case`, the scanner stops on or acts on. `case`
+# counts only as a whole word between blanks, newlines or `;&|()`. The pass
+# only decides whether a `<<` sits in a comment (`_heredoc_plan`), and it stops
+# at every construct inside which bash may read a `#` or a `<<` differently: a
+# `(` (`((`, `$((`, an extglob, `<(`, an array), a `[` (`[[`, `$[`, a
+# subscript), a backslash-newline, `$(`, `${`, `$'`, a backtick, the first
+# `<<`, `case` and a quote that does not close. HELM's direction of 2026-12-14
+# (brief f60f34ee): hold rather than model; the special cases that read on
+# through `((`, `[`, an extglob, a backslash-newline and a heredoc body are
+# gone with the comment blanking they served.
+_COMMENT_SCAN_RE = re.compile(
+    r"[#'\"\\$`<(\[]|(?<![^ \t\n;&|()])case(?![^ \t\n;&|()])")
+_COMMENT_DQ_SCAN_RE = re.compile(r"[\"\\$`<]")
+
+
+def _comment_starts(text: str, *, lead_only: bool = False) -> tuple[list[int], int]:
+    """`(starts, code_at)`: the offset of each `#` that opens a comment in
+    `text`, and the offset where its leading comment block ends.
+
+    `code_at` is the first character that is neither a blank (space or tab), a
+    newline nor inside a comment of the leading block; `len(text)` when there is
+    none. Nothing has run before it, so no alias, quote, heredoc or arithmetic
+    context can be open there. `lead_only` returns it with no starts.
+
+    `starts` comes from one left-to-right pass over a closed set: single and
+    double quotes, a backslash escape (both characters consumed, outside single
+    quotes), and a `#` at the start of a word, whose comment runs to the
+    newline. At the first construct outside that set it stops and returns what
+    it has (`_COMMENT_SCAN_RE`, `_comment_scan`).
+    """
+    starts, code_at, _stop = _comment_scan(text, lead_only=lead_only)
+    return starts, code_at
+
+
+def _comment_scan(text: str, *, lead_only: bool = False) -> tuple[list[int], int, int]:
+    """`_comment_starts` with `stop`: the offset where the pass stopped at a
+    construct outside its closed set, `len(text)` when it read to the end.
+    An opener at or after `stop` is one the pass could not judge
+    (`_heredoc_plan` holds it when its line may comment it)."""
+    code_at = _LEAD_BLOCK_RE.match(text).end()
+    starts: list[int] = []
+    if lead_only:
+        return starts, code_at, len(text)
+    # `esc_end`: the offset just past the last backslash escape. The escaped
+    # character is part of a word (`a\ #`, `a\;#`), so a `#` right after it
+    # starts no comment. MEASURED 2026-12-13 by the third /security-review:
+    # `echo a\ # <<'EOF'` / a lone backtick / `EOF` / `` echo `git push` ``
+    # came back None where main returned "push", and bash ran the push.
+    i, esc_end = 0, -1
+    while True:
+        m = _COMMENT_SCAN_RE.search(text, i)
+        if m is None:
+            break
+        i = m.start()
+        c = text[i]
+        if c == "#":
+            if i == 0 or (i != esc_end and text[i - 1] in _COMMENT_WORD_BEFORE):
+                starts.append(i)
+                nl = text.find("\n", i)
+                if nl == -1:
+                    break
+                i = nl
+            else:
+                i += 1
+            continue
+        if c == "\\":
+            if text[i + 1:i + 2] in ("\n", "\r"):
+                # A backslash-newline joins two lines into one word or
+                # line: what follows it is no longer read here.
+                return starts, code_at, i
+            i += 2
+            esc_end = i
+            continue
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end == -1:
+                return starts, code_at, i
+            i = end + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while True:
+                d = _COMMENT_DQ_SCAN_RE.search(text, j)
+                if d is None:
+                    return starts, code_at, i
+                j = d.start()
+                ch = text[j]
+                if ch == '"':
+                    break
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == "`" or text.startswith("<<", j) or (
+                        ch == "$" and text[j + 1:j + 2] in ("(", "{", "'", "[")):
+                    return starts, code_at, i
+                j += 1
+            i = j + 1
+            continue
+        if text.startswith("<<", i):
+            # This opener is judged (outside a comment); what follows it is
+            # not read, so a later opener is one the pass did not reach.
+            return starts, code_at, i + 2
+        if c in "`([" or text.startswith("case", i):
+            return starts, code_at, i
+        if c == "$" and text[i + 1:i + 2] in ("(", "{", "'", "["):
+            return starts, code_at, i
+        i += 1
+    return starts, code_at, len(text)
+
+
+def _blank_leading_comments(text: str) -> str:
+    """`text` with its leading comment block blanked, newlines kept (HOS-599).
+
+    Applied by `_read_shell_script` to a script's text as written, before
+    its line ends are translated and before it is judged, never to a
+    command line. A `#` comment after the first command keeps today's reading.
+
+    A first line starting `#!` is never blanked: for a script run by path the
+    kernel reads it, and `#!/usr/bin/env -S bash -c "git push"` runs its
+    arguments (MEASURED 2026-12-13 by /security-review: blanked, `./x` holding
+    that line came back None where main returned "push").
+
+    The block is blanked only when it holds nothing the readers pair or open
+    (`_lead_block_inert`), else `text` is returned as main read it. MEASURED
+    2026-12-13 by the second /security-review: `# Don't ...` / `set -e` /
+    `# it's ...` / a push / `echo 'x'` came back None where main returned
+    "push", because the blanked `'` no longer paired with the one in the later
+    comment and that one paired with `echo '` across the push; a `<<` blanked
+    from the block revealed a body whose quotes paired the same way.
+    """
+    start = 0
+    if text.startswith("#!"):
+        nl = text.find("\n")
+        if nl == -1:
+            return text
+        start = nl + 1
+    _starts, code_at = _comment_starts(text[start:], lead_only=True)
+    if not code_at or not _lead_block_inert(text[start:start + code_at]):
+        return text
+    return _blank_spans(text, [(start, start + code_at)])
+
+
+def _lead_block_inert(block: str) -> bool:
+    """True when blanking `block` removes no character `_QUOTED_RE`, a
+    payload or a heredoc reader reads, and no shell name (HOS-599): a quote,
+    a backslash, a backtick, `$(`, `${`, `$'` or `<<`. Then the blanked text
+    differs from main's only in characters no reader acts on, so every
+    reading of the rest is main's. The same test as a revealed heredoc body."""
+    return _reveals_nothing(block)
+
+
+def _translate_newlines(text: str) -> str:
+    """`text` with `\\r\\n` and a lone `\\r` turned into `\\n`, as `read_text`
+    translates them."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class _ScriptText(str):
+    """A script's text as main reads it, with `.blanked`, the same text with
+    its leading comment block blanked (HOS-599). Only the send reader looks
+    at `.blanked`, and only when the text as main reads it is held as an
+    unread form (`_client_action_target`)."""
+
+    blanked: str
+
+    def __new__(cls, text: str, blanked: str):
+        obj = super().__new__(cls, text)
+        obj.blanked = blanked
+        return obj
+
+
 def _heredoc_body_spans(cmd: str) -> list[tuple[int, int]]:
-    """(start, end) of every heredoc BODY in `cmd`."""
-    spans = []
-    for m in _RELEASE_HEREDOC_RE.finditer(cmd):
+    """The spans `_strip_inert_heredocs` blanks: every heredoc BODY in `cmd`
+    (`_heredoc_plan`)."""
+    return _heredoc_plan(cmd)[0]
+
+
+def _heredoc_plan(cmd: str) -> tuple[list[tuple[int, int]], bool]:
+    """`(spans, hold)`: the heredoc bodies to blank in `cmd`, and whether the
+    readers must hold it as unread.
+
+    HOS-610: a `<<` inside a comment opens nothing, so a match after a comment
+    start on its own line (`_comment_scan`) is no heredoc; until 2026-12-13
+    `echo a` / `# cat <<EOF` / a push blanked the push as a heredoc body and
+    released it. A `<<` inside an earlier body opens nothing either.
+
+    The text such a false opener would have blanked is revealed: it is code,
+    and the readers read it as the rest of the command. When it holds a `#`
+    it is held, never read with its comments blanked: HELM's direction of
+    2026-12-14 (brief f60f34ee), after four reviews in a row found a push the
+    blanking hid (a quote or a `; cd` in a comment, a `#` inside `((`, `$[`
+    or after a backslash-newline that bash does not read as a comment). It is
+    held as well when it holds anything that pairs or opens across lines, or
+    a shell (`_reveals_nothing`): a quote, a backslash, a backtick, `$(`,
+    `${`, `$'` or `<<`. A false hold costs one operator word.
+
+    `hold` is also True for an opener the comment pass did not reach (at or
+    after its `stop`) whose line holds, before it, a `#` that may open a
+    comment or a `((`: the pass cannot tell whether that opener is commented
+    or arithmetic. MEASURED 2026-12-13 by the thirteenth /security-review:
+    `x=1; echo ${x}` / `# cat <<B` / a push came back None on main and on
+    8087e193, because the pass stopped at `${`, the commented opener was kept
+    and its span blanked the push.
+    """
+    import bisect  # local, as everywhere in this hook
+
+    matches = list(_RELEASE_HEREDOC_RE.finditer(cmd))
+    if not matches:
+        return [], False
+    starts, _code_at, stop = _comment_scan(cmd)
+    spans: list[tuple[int, int]] = []
+    hold = False
+    reach, k, kept_end = 0, 0, 0
+    for m in matches:
         nl = cmd.find("\n", m.end())
         if nl == -1:
             continue
         start = nl + 1
         term = re.compile(rf"^[ \t]*{re.escape(m.group(2))}[ \t]*$", re.MULTILINE)
         t = term.search(cmd, start)
-        spans.append((start, t.start() if t else len(cmd)))
-    return spans
+        span = (start, t.start() if t else len(cmd))
+        at = m.start()
+        n = bisect.bisect_right(starts, at) - 1
+        in_comment = n >= 0 and cmd.find("\n", starts[n], at) == -1
+        while k < len(spans) and spans[k][0] <= at:
+            reach = max(reach, spans[k][1])
+            k += 1
+        if not (in_comment or at < reach):
+            if at >= stop and _UNREACHED_OPENER_RE.search(
+                    cmd, cmd.rfind("\n", 0, at) + 1, at):
+                hold = True
+            spans.append(span)
+            kept_end = max(kept_end, span[1])
+            continue
+        revealed = cmd[max(span[0], kept_end):span[1]]
+        if "#" in revealed or not _reveals_nothing(revealed):
+            hold = True
+    return spans, hold
+
+
+# Before an opener the comment pass did not reach, on its line: a `#` that
+# may open a comment, or a `((` (`_heredoc_plan`).
+_UNREACHED_OPENER_RE = re.compile(r"(?:^|[ \t;&|()<>])#|\(\(", re.MULTILINE)
+
+
+# What the send and delete readers return for a held false opener, and the
+# sentence the refusal opens with.
+_FALSE_OPENER_LABEL = ("text after a heredoc opener in a `#` comment, which "
+                       "this wall cannot read as bash does")
+_FALSE_OPENER_SENTENCE = (
+    "This was held because a `<<` stands in a `#` comment or inside an earlier "
+    "heredoc body, and the text after it holds a `#`, a quote, a backslash, a "
+    "backtick, a substitution or a shell, which this wall cannot read as bash "
+    "does. It may push, commit, send or delete, so no single word releases it: "
+    "rewrite the command without the `<<` in the comment, or put the text in a "
+    "file.")
+
+
+def _false_opener_held(text: str) -> bool:
+    """True when `text` holds a false heredoc opener whose revealed text the
+    readers must hold (`_heredoc_plan`). The one helper every heredoc reader
+    asks: `release_action` holds it as a push, `_client_action_target` (the
+    send and the delete reader) as `_FALSE_OPENER_LABEL`, and
+    `_blanking_moves_scripts` takes no blanked reading of it, so each reader
+    holds it for its own action and `check_release_gate` refuses it whatever
+    the prompt says. MEASURED 2026-12-14 by the /security-review of 43e99267:
+    `echo a` / `# cat <<EOF` / `# don't` / `EOF` / `./s.sh` / `echo 'x'`,
+    `s.sh` running a send client, was held as a push only and released by a
+    push word; the send reader read the revealed `'` as a quote that masked
+    `./s.sh`. Main held it as a send."""
+    return _heredoc_plan(text)[1]
+
+
+# HOS-613, HOS-605, HOS-603 (HELM brief 8f0f28cc, 2026-12-14): what the send
+# and delete readers return for a command holding a shell form the readers
+# cannot read with certainty (`_uncertain_shell_held`). Like a held false
+# opener it carries every action, so no typed word releases it.
+_UNCERTAIN_SHELL_LABEL = "a shell form this wall cannot read with certainty"
+
+# The forms `_uncertain_shell_held` names. Fixed text, never the command's own
+# words, so a refusal quotes nothing the command chose.
+_FORM_ESCAPED_OPENER = "an escaped heredoc opener (`\\<<`)"
+_FORM_QUOTED_OPENER = "a `<<` inside a quoted string"
+_FORM_SHIFT = "a `<<` after a `[`, `$[` or `((` on its line, or after one not plainly closed before its line"
+_FORM_DELIMITER = "a heredoc delimiter that is not a plain or plainly quoted word"
+_FORM_CR = "a carriage return in a command with a heredoc"
+_FORM_TERMINATOR = "a heredoc terminator line with blanks around the delimiter"
+_FORM_DASH_SPACES = ("a `<<-` heredoc line that equals its delimiter only once spaces "
+                     "are stripped (bash reads it as body text; held as an accepted cost)")
+_FORM_PIPE_SHELL = ("a pipe into a shell (`| bash`; a `case` pattern written `bash|sh)` "
+                    "is held too, as an accepted cost)")
+_FORM_HERESTRING_SHELL = "a here-string into a shell (`bash <<<`)"
+_FORM_REDIRECT_EXEC = "a redirect before `exec`"
+_FORM_SUBST_PROGRAM = "a program word built by a substitution or a `$` expansion"
+_FORM_STDIN_FIRST = "a redirect into a shell that reads its standard input (`< file bash`)"
+
+# HELM brief 20d050b1 (review-branch round 6 on bce0315c): one coarse work
+# bound at the entry of `_uncertain_shell_held`, failing closed, instead of
+# hunting each quadratic path. Above any limit the text is held under every
+# word. MEASURED 2026-12-14 in yard w318, the honest maximum: 54,227
+# characters (an engine shell script), 45 `<<`, 318 `[` and 50 `((` (one
+# Bash command each, over 261,160 commands in this machine's Claude Code
+# transcripts, the 47 tracked engine shell scripts, the 390-command sweep and
+# the w315 corpus).
+_UNCERTAIN_MAX_CHARS = 200_000
+_UNCERTAIN_MAX_COUNTS = (("<<", 1_000), ("[", 2_000), ("((", 1_000))
+_FORM_TOO_COMPLEX = ("more than this wall reads at once (over 200,000 characters, "
+                     "1,000 `<<`, 2,000 `[` or 1,000 `((`; too complex to read; split it)")
+
+
+def _uncertain_shell_sentence(form: str) -> str:
+    """The refusal sentence for `form`, after `RELEASE GATE: `."""
+    return (f"this command contains {form}, which the gate cannot read with "
+            f"certainty, so no typed word releases it. Rewrite the command "
+            f"without {form}, or run it yourself.")
+
+
+# The shells whose standard input a pipe, a here-string or a leading redirect
+# feeds a script through (HOS-605). Exactly the brief's four.
+_STDIN_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
+_OPENER_AT_RE = re.compile(r"(?<!<)<<(?!<)")
+# The delimiter word after `<<`: everything up to a blank or a metacharacter.
+_DELIMITER_WORD_RE = re.compile(r"-?[ \t]*([^\s;&|()<>]*)")
+# The one delimiter shape `_RELEASE_HEREDOC_RE` reads as bash does.
+_PLAIN_DELIMITER_RE = re.compile(r"(['\"]?)[A-Za-z_][A-Za-z0-9_]*\1")
+# What opens a context where `<<` may be a shift, not a heredoc (HOS-613
+# review round 1, item 1:1), and the one closer each is read against.
+_SHIFT_OPENER_RE = re.compile(r"\$\[|\(\(|\[\[|\[")
+_SHIFT_CLOSER = {"$[": "]", "((": "))", "[[": "]]", "[": "]"}
+# A character between an opener and its closer that makes the pairing
+# uncertain: nesting, a substitution or an escape. No depth is counted.
+_SHIFT_UNSURE = frozenset("()[]`\\")
+# A redirection of file descriptor 0, the shell's standard input (item 1:6).
+# Bash reads any run of zeros as fd 0 (`00<`, `000<<<`; review round 2, item
+# 2:1), so every fd-0 test is built on this one prefix: no digits, or zeros.
+_FD0_PREFIX = r"0*"
+_FD0_INPUT_RE = re.compile(_FD0_PREFIX + r"(?:<|<>|<&)")
+_FD0_HERESTRING_RE = re.compile(_FD0_PREFIX + r"<<<")
+# A command list's separators, with `>|`, `>&`, `<&` and `&>` kept as
+# redirections rather than split as `|` and `&`.
+_STAGE_SEP_RE = re.compile(r"\|\||&&|\|&|(?<!>)\||(?<![<>])&(?![>&])|[;\n\r]")
+_REDIRECT_OP = (r"(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})?"
+                   r"(?:<<<|<<-?|<>|<&|>&|&>>?|>>|>\||<|>)")
+_REDIRECT_OP_RE = re.compile(_REDIRECT_OP)
+_STAGE_WORD_RE = re.compile(_REDIRECT_OP + r"|[^\s<>]+")
+_ASSIGNMENT_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+
+
+def _mask_quoted_keep(text: str) -> str:
+    """`text` with each quoted span replaced by one word of the same length:
+    `_` repeated, led by `$` when a double-quoted span expands something. So
+    offsets agree with `text`, and a quoted program word stays one word."""
+    def rep(m: re.Match) -> str:
+        s = m.group(0)
+        lead = "$" if s[0] == '"' and ("$" in s or "`" in s) else "_"
+        return lead + "_" * (len(s) - 1)
+    return _QUOTED_RE.sub(rep, text)
+
+
+def _blank_comments(text: str) -> str:
+    """`text` with each comment `_comment_scan` found blanked to its line end.
+    A comment after the pass stopped stays: it can only add a hold."""
+    spans = []
+    for s in _comment_scan(text)[0]:
+        nl = text.find("\n", s)
+        spans.append((s, len(text) if nl == -1 else nl))
+    return _blank_spans(text, spans)
+
+
+# Code review item 1: the one quoted heredoc shape read as bash reads it, a
+# double-quoted `$(` holding one plain command and the heredoc, closed by `)`
+# right after the terminator (`git commit -m "$(cat <<'EOF'` / ... / `EOF` /
+# `)"`). The part before the opener, and the part after the terminator line.
+# Only `cat` with no argument: MEASURED 2026-12-14 by the second /security-review,
+# any plain program let `"$(xargs git <<'EOF'` / `push origin main` and
+# `"$(source /dev/stdin <<'EOF'` run the body, which the readers took for data.
+_QUOTED_SUBST_HEAD_RE = re.compile(r'"\$\([ \t]*cat[ \t]*')
+_QUOTED_SUBST_TAIL_RE = re.compile(r'\n[ \t]*\)[ \t]*"')
+
+
+# A quote `_QUOTED_RE` may open, and the inside of a double-quoted span.
+_QUOTE_START_RE = re.compile(r"""(?<!\\)['"]""")
+_DQ_INSIDE_RE = re.compile(r'(?:\\.|[^"\\])*')
+
+
+def _quote_end(blanked: str, uncommented: str, q: int, p: int) -> int | None:
+    """The end of the quoted span `_QUOTED_RE` reads from `q` in the text an
+    opener at `p` is judged against: `blanked` before `p` (every earlier body
+    blanked) and `uncommented` from `p` on. None when it never closes. The
+    caller found no closer before `p`."""
+    if blanked[q] == "'":
+        close = uncommented.find("'", p)
+        return None if close == -1 else close + 1
+    start = _DQ_INSIDE_RE.match(blanked, q + 1, p).end()
+    # A lone backslash just before `p` escapes the character at `p`.
+    start = p if start == p else p + 1
+    rest = _DQ_INSIDE_RE.match(uncommented, start)
+    end = rest.end()
+    return end + 1 if end < len(uncommented) and uncommented[end] == '"' else None
+
+
+def _heredoc_in_quoted_subst(src: str, m: re.Match, risky: bool,
+                             span: tuple[int, int]) -> bool:
+    """Code review item 1: True when the opener `m` (a `_RELEASE_HEREDOC_RE`
+    match in `src`, offsets as in `src`) is the heredoc of a double-quoted
+    span of exactly the `_QUOTED_SUBST_HEAD_RE` and `_QUOTED_SUBST_TAIL_RE`
+    shape, with its terminator inside the span and no body line that merely
+    starts with the delimiter. Bash then reads a real heredoc whose body ends
+    where the plan's does, and nothing else runs inside the quotes. Any
+    other shape (a backtick, a single quote, a second command, code after
+    the terminator, no terminator): False, and the caller holds it."""
+    if not m.group(1):
+        # An unquoted delimiter: bash expands the body, so a `$(...)` or a
+        # backtick in it runs, and the plan blanks it. MEASURED 2026-12-14
+        # by the /security-review: `echo "$(cat <<EOF` / `$(git push origin
+        # main)` / `EOF` / `)"` was released on every word.
+        return False
+    if risky:
+        # Fifth /security-review: `echo \\'"$(cat <<'EOF'` opens a single
+        # quote bash sees and `_QUOTED_RE` does not, so bash reads no heredoc.
+        # `risky`: the command holds `$'`, `\'`, `\"` or a backslash-newline.
+        return False
+    p = m.start()
+    # `span` is the quoted span holding `p`, found by the caller in one pass.
+    if not _QUOTED_SUBST_HEAD_RE.fullmatch(src, span[0], p):
+        return False
+    if any(c in src[src.rfind("\n", 0, span[0]) + 1:span[0]] for c in "'\\"):
+        # A quote or a backslash before the span on its line may pair unlike bash.
+        return False
+    delim, dash = m.group(2), m.group(0)[2:3] == "-"
+    nl = src.find("\n", m.end())
+    if nl == -1 or src[m.end():nl].strip(" \t"):
+        return False
+    off = nl + 1
+    while off < span[1]:
+        end = src.find("\n", off)
+        end = span[1] if end == -1 or end > span[1] else end
+        ln = src[off:end]
+        if ln == delim or (dash and ln.lstrip("\t") == delim):
+            return _QUOTED_SUBST_TAIL_RE.fullmatch(src, end, span[1]) is not None
+        if ln.lstrip(" \t").startswith(delim):
+            # Bash may end a heredoc inside `$(` at such a line.
+            return False
+        off = end + 1
+    return False
+
+
+def _plan_blanks_at(text: str, p: int, spans: list[tuple[int, int]],
+                    starts: list[int]) -> bool:
+    """Code review item 13: True when `_heredoc_plan` reads a heredoc opener
+    at `p` whose planned body holds any text, so a shift there hides code.
+    Read from the plan's own `spans` (`starts`, their sorted starts): a body
+    of an opener on `p`'s line starts on the next line. Any such body with
+    text counts, whichever opener of the line it belongs to."""
+    import bisect  # local, as everywhere in this hook
+
+    m = _RELEASE_HEREDOC_RE.match(text, p)
+    if not m:
+        return False
+    nl = text.find("\n", m.end())
+    if nl == -1:
+        return False
+    i = bisect.bisect_left(starts, nl + 1)
+    while i < len(spans) and spans[i][0] == nl + 1:
+        if text[spans[i][0]:spans[i][1]].strip():
+            return True
+        i += 1
+    return False
+
+
+def _uncertain_heredoc_form(text: str) -> str | None:
+    """HOS-613: the heredoc form in `text` whose reading by `_heredoc_plan`
+    may differ from bash's, or None. Bash pushes on every one of these with
+    the push hidden in what the plan blanks as a body, MEASURED 2026-12-14
+    with a stub `git` on 64102861, where each came back None."""
+    if "<<" not in text:
+        return None
+    if re.search(r"\\<<", text):
+        return _FORM_ESCAPED_OPENER
+    import bisect  # local, as everywhere in this hook
+    import heapq
+
+    spans = _heredoc_plan(text)[0]
+    uncommented = _blank_comments(text)
+    risky = any(s in uncommented for s in ("$'", "\\'", '\\"', "\\\n"))
+    # HELM's /code-review max of 2709870f, finding 1: one pass, no rebuilt
+    # mask. MEASURED 2026-12-14, the full gate decision on `bash big.sh`
+    # (5,000 heredocs) took 48.75 s here against 0.79 s on 64102861.
+    # `spans` is sorted by start; two openers on one line give bodies that
+    # start together and may nest, so a span is skipped only once it ends at
+    # or before the opener. Everything before an opener that no span holds
+    # reads as
+    # in `blanked`, the text with every body blanked once. Quotes are paired
+    # left to right through that prefix as `_QUOTED_RE.finditer` pairs them
+    # over the text 2709870f masked per opener, so an opener is read as
+    # inside a quote exactly where 2709870f read it so.
+    blanked = _blank_spans(uncommented, spans)
+    pos, k, inside = 0, 0, None
+    for m in _RELEASE_HEREDOC_RE.finditer(text):
+        p = m.start()
+        while k < len(spans) and spans[k][1] <= p:
+            k += 1
+        if (uncommented[p] != "<" or text.find("\n", m.end()) == -1
+                or (k < len(spans) and spans[k][0] <= p)):
+            continue
+        if pos > p:
+            # `p` sits inside a quote that closed after an earlier opener.
+            return _FORM_QUOTED_OPENER
+        end = None
+        while pos < p:
+            q = _QUOTE_START_RE.search(blanked, pos, p)
+            if q is None:
+                pos = p
+                break
+            span = _QUOTED_RE.match(blanked, q.start(), p)
+            if span is not None:
+                pos = span.end()
+                continue
+            end = _quote_end(blanked, uncommented, q.start(), p)
+            if end is None:
+                if risky:
+                    # /security-review of this rewrite, second pass: a
+                    # backslash-newline in a body stops the quote here, and
+                    # once a later pass blanks that body 2709870f paired it
+                    # over a later opener (`echo " <<A` / `x\` / `A` /
+                    # `cat <<B "` / `git push origin main` / `B`, held there,
+                    # None in the first draft). Held, never re-paired.
+                    return _FORM_QUOTED_OPENER
+                # A quote that never closes pairs with nothing, as in
+                # `_mask_quoted_keep`: the search goes on after it. With no
+                # `risky` form, blanking a body never closes it later.
+                pos = q.start() + 1
+                continue
+            inside = q.start()
+            break
+        if end is None:
+            continue
+        if not _heredoc_in_quoted_subst(uncommented, m, risky, (inside, end)):
+            # The plan blanks from the next line on; bash reads no heredoc.
+            return _FORM_QUOTED_OPENER
+        # /security-review of this rewrite: two openers on one line give
+        # nested bodies, and a longer one may blank this quote's closer, so
+        # 2709870f paired it further on, over a later opener (`cat <<A
+        # "$(cat <<'E'` ... `cat <<B "` / `"; git push origin main`, held
+        # there, released by the first draft of this pass). Go on from
+        # `end` only when the quote closes there with every body blanked.
+        whole = _QUOTED_RE.match(blanked, inside)
+        if whole is None or whole.end() != end:
+            return _FORM_QUOTED_OPENER
+        pos = end
+    planned = _mask_quoted_keep(_blank_comments(_blank_spans(text, spans)))
+    # Item 1:1: each `[`, `$[`, `((` or `[[` is closed only by the first
+    # closer after it with nothing uncertain between; anything else stays
+    # open for good. A `<<` after an opener on its own line, or after one
+    # still open where its line starts, is held. No depth is counted.
+    # Each opener is (start, end, closed `$((`): code review item 13.
+    openers = []
+    # Brief 20d050b1: the first uncertain character after each opener, by
+    # bisect over their sorted offsets, not a set over the slice to its
+    # closer (MEASURED 2026-12-14: 5.9 s of a 6.1 s gate decision on 2,000
+    # `[` searching one closer). Same test: any of `_SHIFT_UNSURE` between.
+    unsure = [i for i, c in enumerate(planned) if c in _SHIFT_UNSURE]
+    for o in _SHIFT_OPENER_RE.finditer(planned):
+        close = planned.find(_SHIFT_CLOSER[o.group(0)], o.end())
+        u = bisect.bisect_left(unsure, o.end())
+        if close == -1 or (u < len(unsure) and unsure[u] < close):
+            openers.append((o.start(), len(planned) + 1, False))
+        else:
+            arith = o.group(0) == "((" and planned[o.start() - 1:o.start()] == "$"
+            openers.append((o.start(), close + len(_SHIFT_CLOSER[o.group(0)]), arith))
+    # Finding 1 of the same review: the openers near a `<<` are kept in one
+    # pass, not rebuilt per `<<`. `near` is every opener before the `<<`
+    # that starts on its line or is still open where its line starts; an
+    # opener that ends at or before that line start never comes back, as
+    # line starts only grow. `heap` holds the near ones by end, `plain`
+    # counts those that are not a closed `$((`.
+    lines = None
+    has_cr = "\r" in text  # brief 20d050b1: once per call, not per heredoc
+    starts = [s[0] for s in spans]
+    heap: list[tuple[int, bool]] = []
+    plain = 0
+    oi = 0
+    for m in _OPENER_AT_RE.finditer(planned):
+        line_start = planned.rfind("\n", 0, m.start()) + 1
+        while oi < len(openers) and openers[oi][0] < m.start():
+            heapq.heappush(heap, (openers[oi][1], openers[oi][2]))
+            plain += not openers[oi][2]
+            oi += 1
+        # An opener before this line that closed at or before its start.
+        # One that starts on this line has an end past `line_start`.
+        while heap and heap[0][0] <= line_start:
+            plain -= not heapq.heappop(heap)[1]
+        if heap:
+            if (not plain and heap[0][0] > m.start()
+                    and not _plan_blanks_at(text, m.start(), spans, starts)):
+                # Code review item 13: inside a closed `$((`, bash reads a
+                # shift (`echo $((1<<20))`), and the plan blanks nothing here.
+                continue
+            return _FORM_SHIFT
+        word = _DELIMITER_WORD_RE.match(text, m.end()).group(1)
+        if not word:
+            continue
+        if not _PLAIN_DELIMITER_RE.fullmatch(word):
+            return _FORM_DELIMITER
+        if has_cr:
+            return _FORM_CR
+        nl = text.find("\n", m.end())
+        if nl == -1:
+            continue
+        if lines is None:
+            # By blank-stripped text, the sorted offsets of every line that
+            # is not exactly that text (`padded`), and of those that are not
+            # it once only leading tabs go (`spaced`). Built once per call.
+            lines = {}
+            off = 0
+            for ln in text.split("\n"):
+                key = ln.strip(" \t")
+                if ln != key:
+                    padded, spaced = lines.setdefault(key, ([], []))
+                    padded.append(off)
+                    if ln.lstrip("\t") != key:
+                        spaced.append(off)
+                off += len(ln) + 1
+        delim = word.strip("'\"")
+        dash = text.startswith("-", m.end())
+        # Items 1:2 and 1:5: every line after the opener, not only the first
+        # match, so a later heredoc's body is read too.
+        padded, spaced = lines.get(delim, ((), ()))
+        if bisect.bisect_right(padded, nl) < len(padded):
+            if not dash:
+                # Bash does not end the body here, so what the plan reads as
+                # code after it may be body, or the reverse.
+                return _FORM_TERMINATOR
+            if bisect.bisect_right(spaced, nl) < len(spaced):
+                # Bash strips tabs only: a space-indented line is body text.
+                return _FORM_DASH_SPACES
+    return None
+
+
+# One word inside a plain command substitution: plain characters, or a quoted
+# span as `_mask_quoted_keep` writes it (`_` repeated, maybe led by `$`).
+_PLAIN_SUBST_WORD_RE = re.compile(r"[A-Za-z0-9_./:=,+%@-]+|\$_+")
+# The programs whose `$`-led argument (a masked `"$f"`, or a real `$_`) is data,
+# never a program they run, under any option. MEASURED 2026-12-14 by the
+# /security-review passes: with any program, `x=$(nohup "$G" push origin main)`
+# (G=git) was released on every word, and with `sort` in the list,
+# `x=$(sort "--compress-program=$G" ...)`. No wrapper, shell, interpreter,
+# `git`, `xargs`, `sed` or `sort` here.
+_SUBST_DATA_PROGRAMS = frozenset({"basename", "dirname", "realpath", "readlink", "cat", "echo"})
+
+
+def _plain_assignment_subst(value: str, tokens: list[str], start: int) -> int:
+    """Code review item 0, made fail-closed by the /security-review of the
+    brief 88285cd2 change: how many of the tokens `tokens[start:]` after an assignment
+    belong to its value, read as bash would, or 0. Only for a value whose
+    one substitution is plain: `$(` or a backtick, then words of
+    `_PLAIN_SUBST_WORD_RE` only (a `$`-led word only after a first word of
+    `_SUBST_DATA_PROGRAMS`), closed by the first `)` or backtick at the end
+    of its word, after nothing but plain characters in the value, in a
+    command with no `$'`, `\\'` or `\\"` (`_QUOTED_RE` may pair those
+    unlike bash).
+    MEASURED 2026-12-14: counting parens instead let `x=$(echo ${z:-(}) $y
+    git push origin main` swallow the push (an unbalanced `(` inside `${}`),
+    released on every word. Anything else (a `$`, `{`, `\\`, a nested
+    opener, a second substitution after the closer) gives 0, and the tokens
+    after it are read as program words, as on 36b0e848."""
+    for opener, closer in (("$(", ")"), ("`", "`")):
+        at = value.find(opener)
+        if at == -1:
+            continue
+        if value[:at] and not _PLAIN_SUBST_WORD_RE.fullmatch(value[:at]):
+            # Fourth review: `x=\\'$(echo ...` is one quoted literal in bash.
+            return 0
+        # `tokens[start:]` follows the value, read by index: a slice per
+        # assignment made a line of 50,000 `a=1` words quadratic (finding 1).
+        program = None
+        for k in range(len(tokens) - start + 1):
+            w = value[at + len(opener):] if k == 0 else tokens[start + k - 1]
+            end = w.find(closer)
+            body = w if end == -1 else w[:end]
+            if body and not _PLAIN_SUBST_WORD_RE.fullmatch(body):
+                return 0
+            if body and program is None:
+                program = body
+            if "$" in body and (program == body or program not in _SUBST_DATA_PROGRAMS):
+                # A `$`-led word a wrapper may run (`nohup "$G" push`).
+                return 0
+            if end != -1:
+                # Text after the closer keeps the 36b0e848 reading: the
+                # readers miss a program after `x=$(...)b` (third review).
+                return k if end == len(w) - len(closer) else 0
+        return 0
+    return 0
+
+
+def _arith_command_at(stage: str, at: int) -> bool:
+    """Code review item 0, fifth /security-review: True when the `((` at
+    `at` in `stage` is an arithmetic command as bash parses it: its first
+    `)` is followed at once by another, with no `(`, `$(` or backtick
+    between. Otherwise bash may read two subshells (`(($G push) )`), and
+    the caller keeps the 36b0e848 reading."""
+    if at == -1:
+        return False
+    close = stage.find(")", at + 2)
+    inner = stage[at + 2:close]
+    return (close != -1 and stage[close + 1:close + 2] == ")"
+            and "(" not in inner and "`" not in inner)
+
+
+def _stage_form(stage: str, piped: bool, *, script: bool = False,
+                ansi: bool = False) -> str | None:
+    """HOS-605 and HOS-603: the form one pipeline stage holds, or None.
+    `stage` is quote-masked (`_mask_quoted_keep`) or quote-joined text;
+    `piped` says a `|` or `|&` feeds it. With `script`, the text of a script
+    file a command runs, the program-word and leading-redirect forms are not
+    asked (`_uncertain_shell_held`)."""
+    tokens = _STAGE_WORD_RE.findall(stage)
+    words: list[str] = []
+    lead: list[str] = []
+    ops: list[str] = []
+    skip = False
+    # Code review item 0: an assignment's value is never a program word, so a
+    # plain `$(` or backtick it opens is read to its end (`x=$(basename "$f")`,
+    # `_plain_assignment_subst`). Any other value keeps the 36b0e848 reading.
+    consume = 0
+    for n, tok in enumerate(tokens):
+        if consume:
+            consume -= 1
+            continue
+        if skip:
+            skip = False
+            continue
+        if _REDIRECT_OP_RE.fullmatch(tok):
+            ops.append(tok)
+            if not words:
+                lead.append(tok)
+            skip = True
+            continue
+        if not words:
+            if tok.startswith("((") and _arith_command_at(stage, stage.find(tok)):
+                words.append("((")
+                continue
+            tok = tok.lstrip("({!")
+            if not tok or tok in _SHELL_KEYWORDS:
+                continue
+            a = _ASSIGNMENT_WORD_RE.match(tok)
+            if a:
+                consume = 0 if ansi else _plain_assignment_subst(tok[a.end():], tokens, n + 1)
+                continue
+        words.append(tok)
+    if not words:
+        return None
+    if words[0] in ("[", "[[", "test", "((") or (
+            words[0].rsplit("/", 1)[-1] == "command" and len(words) > 1
+            and re.fullmatch(r"-p?[vV]p?", words[1])):
+        # Item 0: a test, an arithmetic command or `command -v` runs no
+        # program word of its own (`[ -f "$f" ]`, `(( $# > 0 ))`). An
+        # unquoted `$(` or backtick in its words still runs: held, as on
+        # 36b0e848 (fifth /security-review: `[[ $($G push origin main) ]]`).
+        if any(re.search(r"\$\((?!\()|`", w) for w in words[1:]):
+            return _FORM_SUBST_PROGRAM
+        return None
+    if not script and words[0].startswith(("$", "`")):
+        return _FORM_SUBST_PROGRAM
+    walk = _program_walk(words, option_values=True)
+    if not script:
+        for i, w in walk:
+            if words[i].startswith(("$", "`")):
+                return _FORM_SUBST_PROGRAM
+            base = w.rsplit("/", 1)[-1]
+            if base in _SHELLS or _NON_SHELL_INTERPRETER_RE.match(base):
+                # The word after an interpreter is its script or `-c`
+                # string, read by the script and payload readers, not a
+                # program word (`bash $X.sh`, `python3 -c "$v"`).
+                break
+    if walk and walk[0][1].rsplit("/", 1)[-1] == "exec" and lead:
+        return _FORM_REDIRECT_EXEC
+    shell_at = [i for i, w in walk if w.rsplit("/", 1)[-1] in _STDIN_SHELLS]
+    if not shell_at:
+        return None
+    if piped:
+        return _FORM_PIPE_SHELL
+    if any(_FD0_HERESTRING_RE.fullmatch(op) for op in ops):
+        return _FORM_HERESTRING_SHELL
+    if not script and any(_FD0_INPUT_RE.fullmatch(op) for op in lead):
+        # Items 1:3 and 1:6: a redirect of standard input before a shell is
+        # held whatever options or arguments follow; another fd is not.
+        return _FORM_STDIN_FIRST
+    return None
+
+
+def _uncertain_shell_held(text: str, *, script: bool = False) -> str | None:
+    """The shell form in `text` the release and send readers cannot read with
+    certainty, or None (HOS-613, HOS-605, HOS-603; HELM brief 8f0f28cc).
+
+    The sibling of `_false_opener_held`, read by the same readers:
+    `release_action` holds it as a push, `_client_action_target` as
+    `_UNCERTAIN_SHELL_LABEL`, and `check_release_gate` refuses it whatever the
+    prompt says. Fail-closed: it names a form, never models what bash makes
+    of it.
+
+    - HOS-613, a heredoc form the plan may read differently from bash
+      (`_uncertain_heredoc_form`).
+    - HOS-605, a script fed to a shell on its standard input: a pipeline
+      stage after `|` whose program is `bash`, `sh`, `zsh` or `dash` with any
+      options; a here-string on such a shell; a redirect before `exec`. A
+      heredoc into a shell (`bash <<'EOF'`) and `bash < file` are left to the
+      readers as before.
+    - HOS-603, a program word that begins with a backtick, `$(` or `$`
+      (`` `true` bash ws.sh ``, `$x bash ws.sh`, `$HOME/x.sh`), and a shell
+      whose standard input (fd 0 only) a LEADING redirect feeds, whatever
+      follows it (`< ./x.sh bash -s arg`). `bash < x.sh`, the redirect after
+      the shell, stays with the readers (brief item 2).
+
+    Review round 1 (HELM brief 78b88d31) made each check coarser, never
+    finer: an opener that is not plainly closed stays open, every line after
+    a heredoc opener is read, and a redirect-first shell is held whatever
+    follows it.
+
+    `script` is True for the text of a script file the command runs, and
+    there the program-word and leading-redirect forms of HOS-603 are not
+    asked: 44 of the engine's 47 tracked shell scripts run a program through
+    `"$PY"` or the like (MEASURED 2026-12-14 in yard w318), `bash
+    scripts/setup-platform.sh` among them, and no typed word could release
+    one. A script file keeps the reading 64102861 gave it there; the heredoc
+    and stdin-shell forms are asked of it as of the command line.
+
+    Review round 2 (HELM brief 42bec306) removed the `case` pattern
+    exemption: ordinary words could manufacture it (item 2:2) and a real
+    `case` could miss it (item 2:3). A `|` before a word naming a shell, with
+    or without a `)` after it, is held, so a `case` pattern written
+    `bash|sh)` is held too: a false hold, never a release, and the refusal
+    names it (`_FORM_PIPE_SHELL`).
+
+    Not held, named as residue: a command substitution run from an array
+    subscript in a test or arithmetic context, and `test` or `[` redefined
+    through a function, alias, exported function or BASH_ENV.
+    """
+    text = text or ""
+    if len(text) > _UNCERTAIN_MAX_CHARS or any(
+            text.count(s) > n for s, n in _UNCERTAIN_MAX_COUNTS):
+        # Brief 20d050b1: bounded work, failing closed.
+        return _FORM_TOO_COMPLEX
+    form = _uncertain_heredoc_form(text)
+    if form:
+        return form
+    code = _blank_comments(_strip_inert_heredocs(text))
+    masked = _mask_quoted_keep(code)
+    # A quote `_QUOTED_RE` may pair unlike bash (`$'\''`, `\\'`, `\"`): no
+    # assignment value is consumed (/security-review). Read once per call:
+    # per stage it cost 99 s on a 50 000-line script (MEASURED 2026-12-14).
+    ansi = any(s in code for s in ("$'", "\\'", '\\"'))
+    for reading in (masked, _unquoted_words(code)):
+        stages: list[tuple[str, str]] = []
+        last, sep = 0, ""
+        for m in _STAGE_SEP_RE.finditer(reading):
+            stages.append((sep, reading[last:m.start()]))
+            sep, last = m.group(0), m.end()
+        stages.append((sep, reading[last:]))
+        piped = False
+        for k, (sep, stage) in enumerate(stages):
+            if sep in ("|", "|&"):
+                piped = True
+            elif not (piped and sep in ("\n", "\r") and not stages[k - 1][1].strip()):
+                # A `|` at a line's end feeds the next line's command.
+                piped = False
+            form = _stage_form(stage, piped, script=script, ansi=ansi)
+            if form:
+                return form
+    return None
+
+
+def _reveals_nothing(body: str) -> bool:
+    """True when unblanking `body` cannot change which spans `_QUOTED_RE`
+    masks or which payloads and heredocs the readers open, and runs no shell
+    (`_heredoc_body_spans`, `_lead_block_inert`): no quote, backslash,
+    backtick, `$(`, `${`, `$'` or `<<`. MEASURED 2026-12-13 by the third
+    /security-review: a revealed lone backtick paired with a real one after
+    it and hid `` `git push` `` from the payload reader."""
+    if any(c in body for c in "'\"\\`") or any(
+            s in body for s in ("$(", "${", "$'", "<<")):
+        return False
+    return not any(c in _SHELLS for seg in _SEGMENT_SPLIT_RE.split(body)
+                   for c in _program_candidates(seg, option_values=True))
 
 
 def _blank_spans(cmd: str, spans: list[tuple[int, int]]) -> str:
@@ -3966,7 +5211,14 @@ def _blank_spans(cmd: str, spans: list[tuple[int, int]]) -> str:
     return "".join(buf)
 
 
-def _program_candidates(seg: str) -> list[str]:
+def _join_continuations(text: str) -> str:
+    """`text` with every backslash-newline removed, as the shell removes it
+    before it splits words (HOS-566). An escaped backslash before a newline is
+    not a continuation."""
+    return re.sub(r"(?<!\\)((?:\\\\)*)\\\r?\n", r"\1", text)
+
+
+def _program_candidates(seg: str, *, option_values: bool = False) -> list[str]:
     """The basenames that could be the program this segment RUNS.
 
     Walks from the left, skipping flags, `VAR=value` prefixes and bare numbers
@@ -3980,9 +5232,12 @@ def _program_candidates(seg: str) -> list[str]:
     and `cp a.md .claude/skills/push-updates/b.md` were both refused as pushes.
     Neither releases anything, and the first cost a real lint run that day. That
     is how a wall teaches agents a detour, after which it guards nothing.
+
+    `option_values` is passed to `_program_walk`, which says what it adds. Only
+    the release gate's readers turn it on (HOS-530).
     """
     out: list[str] = []
-    for _i, word in _program_walk(seg.split()):
+    for _i, word in _program_walk(seg.split(), option_values=option_values):
         base = word.rsplit("/", 1)[-1]
         out.append(base)
         if "." in base and not base.endswith(".py"):
@@ -3994,11 +5249,57 @@ def _program_candidates(seg: str) -> list[str]:
     return out
 
 
-def _program_walk(words: list[str]) -> list[tuple[int, str]]:
+# A duration as `timeout` spells it: a number and one unit letter. Skipped by
+# the walk exactly as a bare number is.
+_DURATION_WORD_RE = re.compile(r"\d+(?:\.\d+)?[smhd]")
+
+# Shell words that stand in front of a command and are not one (HOS-538,
+# 2026-12-08). Read only by the release gate's walk (`option_values`).
+_SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "!", "coproc"})
+
+# Launchers the release gate's walk passes through like a wrapper (HOS-538):
+# each runs the command that follows its own options. Kept apart from
+# `_WRAPPERS`, which five other walls read. Like that list it is an
+# enumeration: a launcher missing here still hides what it runs, and one that
+# takes a positional argument first (`flock <file>`, `chroot <dir>`) is not
+# followed by being listed.
+_RELEASE_WRAPPERS = frozenset({
+    "ionice", "chrt", "taskset", "setsid", "unbuffer", "numactl", "builtin",
+    "strace", "ltrace", "runuser", "systemd-run", "nsenter", "unshare", "watch",
+})
+
+
+def _may_be_option_value(words: list[str], i: int) -> bool:
+    """Whether `words[i]` stands directly after an option that may take it as a value.
+
+    `sudo -u deploy git push`: `deploy` may be the program or the value of
+    `-u`, and nothing in the text says which. True for the word after any
+    option, except after an option that carries its value itself (`--user=x`),
+    after `-` and `--`, and after `-m`, whose next word is the module being
+    run and so the program (`python -m py_compile scripts/x.py`).
+    """
+    if i == 0:
+        return False
+    prev = words[i - 1].strip(_WORD_TRIM)
+    return prev.startswith("-") and "=" not in prev and prev not in ("-", "--", "-m")
+
+
+def _program_walk(words: list[str], *, option_values: bool = False) -> list[tuple[int, str]]:
     """(index, full word) of each word `_program_candidates` keeps, in order.
 
     The one walk behind `_program_candidates` (which reduces it to basenames)
     and `_shell_scripts` (which needs the full path and its position).
+
+    `option_values` is the release gate's reading (HOS-530, 2026-12-08). Until
+    then the walk ended at the first word that was not a wrapper, so
+    `sudo -u deploy git push` ended at `deploy` and `timeout 10m git push` at
+    `10m`, and neither showed a `git`. With it on, a word that may be an
+    option's value (`_may_be_option_value`) is kept AND the walk goes on, so
+    both readings are candidates. That errs toward refusing and only while
+    every earlier word was a wrapper or such a word. Off, which is every other
+    caller, the walk ends there as before: three of those callers use a
+    candidate to unlock a wall, and for them a wider walk would be the looser
+    one. A duration word is skipped for every caller.
     """
     out: list[tuple[int, str]] = []
     for i, raw in enumerate(words):
@@ -4012,11 +5313,20 @@ def _program_walk(words: list[str]) -> list[tuple[int, str]]:
             # not a program. Restricting the skip to the FIRST word let
             # `env VAR=v git push` resolve to `.git` and return None.
             continue
-        if word.replace(".", "", 1).isdigit():
+        if word.replace(".", "", 1).isdigit() or _DURATION_WORD_RE.fullmatch(word):
+            continue
+        if option_values and word in _SHELL_KEYWORDS:
+            # HOS-538: `then git push`, `do bash -c "..."`, `! git push`. Until
+            # 2026-12-08 the keyword was kept as the program and the walk ended
+            # on it, so the release behind it was never looked at.
             continue
         out.append((i, word))
-        if word.rsplit("/", 1)[-1] not in _WRAPPERS:
-            break
+        base = word.rsplit("/", 1)[-1]
+        if base in _WRAPPERS or (option_values and base in _RELEASE_WRAPPERS):
+            continue
+        if option_values and _may_be_option_value(words, i):
+            continue
+        break
     return out
 
 
@@ -4047,9 +5357,14 @@ def _strip_inert_heredocs(cmd: str) -> str:
     if not spans:
         return cmd
     outside = _blank_spans(cmd, spans)
-    for seg in _SEGMENT_SPLIT_RE.split(outside):
-        if any(c in _SHELLS for c in _program_candidates(seg)):
-            return cmd
+    # HOS-552: asked of the line as written and of the line as the shell joins
+    # its words (`_unquoted_words`). `\bash <<EOF` and `b'a'sh <<EOF` run a
+    # shell; until 2026-12-08 the raw word was compared with the shell names,
+    # no shell was seen, and the body, a command line, was blanked.
+    for text in (outside, _unquoted_words(outside)):
+        for seg in _SEGMENT_SPLIT_RE.split(text):
+            if any(c in _SHELLS for c in _program_candidates(seg, option_values=True)):
+                return cmd
     return outside
 
 
@@ -4109,7 +5424,74 @@ def _script_words(seg: str) -> list[str]:
     return words
 
 
-def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
+# A standalone output redirection with a descriptor number: `1>`, `2>>`, `3>`.
+_OUTPUT_FD_OP_RE = re.compile(r"\d+>>?")
+
+
+def _output_operand_indices(seg: str, mseg: str) -> set[int]:
+    """Indices, in `_script_words(seg)`, of the words that are the operand of a
+    standalone `N>` or `N>>` (HOS-599).
+
+    `_script_words` drops such an operator alone, as a word starting `\\d+[<>]`,
+    and keeps its operand, which the walk then took for a program: `2>> ./x.log
+    wc` after a `cd` was held as a send through an unread `./x.log`. The shell
+    opens that operand for writing and never runs it. Same tokenizing as
+    `_script_words`; empty when shlex cannot split `seg`, and empty unless the
+    operators shlex saw are exactly the unquoted ones in `mseg`, the
+    quote-masked segment, because shlex drops quotes and `exec -a "1>"
+    ./push.sh` would otherwise lose the script it runs.
+    """
+    import shlex  # local, as everywhere in this hook
+
+    if "\\" in seg:
+        # `_QUOTED_RE` and shlex read a backslash before a quote differently,
+        # so the counts below could agree on different operators. MEASURED
+        # 2026-12-13 by /security-review: `exec -a "1>" ./deploy.sh \\' 2> \'`
+        # balanced the quoted `"1>"` against a `2>` inside the quotes and
+        # came back None where main returned "push". Without a backslash both
+        # read the same quoted spans.
+        return set()
+    if "'" in seg or '"' in seg or any(
+            ch.isspace() and ch not in " \t\n" for ch in seg):
+        # shlex drops quotes, so `2>'>' ./push.sh` reads as `2>>` and its
+        # operand where bash sees `2>` to a file named `>`; `str.split` breaks
+        # on a form feed or U+3000 where shlex and bash do not. MEASURED
+        # 2026-12-13 by the fourth /security-review: the two miscounts
+        # balanced, `2>'>' ./push.sh \x0c2>>\x0c` came back None where main
+        # returned "push", and bash ran the push. With neither, shlex, the
+        # mask and bash split the segment alike.
+        return set()
+    unquoted = sum(1 for w in mseg.split() if _OUTPUT_FD_OP_RE.fullmatch(w))
+    if not unquoted:
+        # No unquoted operator: any shlex one is quoted, so the counts differ.
+        return set()
+    try:
+        raw = shlex.split(seg)
+    except ValueError:
+        return set()
+    out: set[int] = set()
+    seen_ops, n, skip, after = 0, 0, False, False
+    for word in raw:
+        is_op = bool(_OUTPUT_FD_OP_RE.fullmatch(word))
+        seen_ops += is_op
+        if skip:
+            skip = after = False
+            continue
+        if word in _REDIRECT_OPS:
+            skip, after = True, False
+            continue
+        if _REDIRECT_WORD_RE.match(word):
+            after = is_op
+            continue
+        if after:
+            out.add(n)
+        after = False
+        n += 1
+    return out if out and seen_ops == unquoted else set()
+
+
+def _shell_scripts(command: str, cwd: str | None, *,
+                   skip_operands: bool = False) -> list[tuple[int, str, str]]:
     """(offset, word, kind) for each shell script a segment of `command` runs.
 
     `command` is the line after `_strip_inert_heredocs` and BEFORE any quote
@@ -4119,9 +5501,15 @@ def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
     `nohup ./x.sh`, `env ./x.sh`), which `_read_shell_script` keeps only when it
     is a shell script. With `cwd` None nothing is read and this returns [].
 
-    Not found, by design: a `-c` string (judged as part of the command line, as
-    before), `bash -n` (parses, runs nothing), and a script a shell reads from
-    stdin (`cat x.sh | bash`, `bash < x.sh`, `curl ... | sh`).
+    After a `cd`, `pushd` or `popd` earlier in the same text a relative word is
+    read from the directory that leads to (`_dir_after`, `_after_dir_change`;
+    HOS-542), and `kind` is `"lost"` where no file could be found for it.
+
+    Not found here, by design: a `-c` string (the release reader judges it
+    through `_shell_payloads` since HOS-530; the send reader judges it as part
+    of the command line, as before), `bash -n` (parses, runs nothing), and a
+    script a shell reads from stdin (`cat x.sh | bash`, `bash < x.sh`,
+    `curl ... | sh`).
     """
     if cwd is None:
         return []
@@ -4132,9 +5520,18 @@ def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
     # send. A separator inside quotes separates nothing for the shell either.
     masked = _QUOTED_RE.sub(lambda m: "_" * len(m.group(0)), command)
     found: list[tuple[int, str, str]] = []
+    # HOS-542: the directory the segments so far have changed to (None when it
+    # is not known), and whether any of them changed it. Read in line order: a
+    # `cd` inside `( ... )` is not undone at the `)`, which `_after_dir_change`
+    # allows for by reading from the payload `cwd` as well.
+    here: str | None = cwd
+    moved = False
     for offset, mseg in _segments_with_offsets(masked):
         seg = command[offset:offset + len(mseg)]
         words = _script_words(seg)
+        changed, here = _dir_after(words, here)
+        moved = moved or changed
+        first = len(found)
         # One walk, left to right. A python/perl/ruby/node interpreter is the
         # program from there on: every later word is its script or an argument,
         # so none of them selects a shell or a path. MEASURED 2026-12-06 (review
@@ -4158,7 +5555,68 @@ def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
         # `sub/python3 bash push.sh` and `cp /usr/bin/env ./py && ./py bash
         # push.sh` returned None, where the first commit had returned 'push'.
         after_interp = False
-        for i, word in _program_walk(words):
+        # HOS-599: the walk skips the operand of a standalone `N>` or `N>>`
+        # (`_output_operand_indices`), and only the walk: every other reading
+        # below keeps the original words, so a shell's operand stays one. An
+        # operand that is empty, an option, or named like a shell or a
+        # sourcer is kept as before.
+        walk = words
+        # `skip_operands` is the caller's: True only for the operator's own
+        # command line, or a script that line hands to a shell and nothing
+        # else (`_operand_skip_here`), so no parent command, environment or
+        # sourcing shell can rebind `wc`.
+        operands = _output_operand_indices(seg, mseg) if skip_operands else set()
+        # Only in a segment of exactly the shape `[timeout N | sudo -u] N>
+        # file wc [-flags]`, whose output is digits alone: any program that
+        # prints chosen text could write the script a later command runs.
+        # MEASURED 2026-12-13 by the ninth /security-review: `cd sub && 2>>
+        # ./x.log date +git%tpush > run.sh; bash run.sh` came back None where
+        # main held it, and bash ran the push.
+        # And only when the whole text is that segment, at most after a `cd`.
+        # MEASURED 2026-12-13 by the tenth /security-review: `hash -p
+        # ./evil wc; cd sub && 2>> ./y.log wc -l` and `PATH=sub:$PATH; cd sub
+        # && 2>> ./y.log wc -l` came back None where main held them, and bash
+        # ran the push through the rebound `wc`.
+        if operands and (not _OPERAND_COMMAND_RE.fullmatch(command)
+                         or not _OPERAND_SEGMENT_RE.fullmatch(" ".join(
+                             w for j, w in enumerate(words) if j not in operands))):
+            operands = set()
+        for k in sorted(operands):
+            w = words[k].strip(_WORD_TRIM)
+            b = w.rsplit("/", 1)[-1]
+            if not w or w.startswith("-") or b in _SHELLS or b in _SHELL_SOURCERS:
+                continue
+            # Only when what follows the operand, read alone, gates nothing:
+            # the readers do not see `git` after a redirect, so main held
+            # `1> ./push.sh git push` only through `./push.sh`. MEASURED
+            # 2026-12-13 by the fifth /security-review: None here, a push in
+            # bash. With cwd None this reads no script, so it cannot recurse.
+            #
+            # The rest leaves out every other `N>` operand, and no operand is
+            # skipped when the segment reads input (a `|` anywhere in the line,
+            # a `<` in the segment) or the rest runs a shell, a sourcer,
+            # `xargs` or an interpreter, which may run that input. MEASURED
+            # 2026-12-13 by the sixth /security-review: `1> ./a.sh 2>> ./b.sh
+            # git push` read `./b.sh git push` as the rest, and `echo git push
+            # | 1> ./push.sh bash` came back None; main held both.
+            rest = " ".join(w for j, w in enumerate(words[k + 1:], k + 1)
+                            if j not in operands)
+            if not rest.strip() or not _plainly_inert(rest):
+                continue
+            if "|" in masked or "<" in mseg or any(
+                    b in _SHELLS or b in _SHELL_SOURCERS or b == "xargs"
+                    or _NON_SHELL_INTERPRETER_RE.match(b)
+                    for b in (c.rsplit("/", 1)[-1] for c in
+                              _program_candidates(rest, option_values=True))):
+                continue
+            if (release_action(rest) is not None
+                    or outbound_send_target(rest) is not None
+                    or message_delete_target(rest) is not None):
+                continue
+            if walk is words:
+                walk = list(words)
+            walk[k] = ""
+        for i, word in _program_walk(walk, option_values=True):
             base = word.rsplit("/", 1)[-1]
             if after_interp:
                 if base in _SHELLS or word in _SHELL_SOURCERS:
@@ -4166,7 +5624,7 @@ def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
                     if script is not None:
                         found.append((offset, script, "shell"))
                     break
-                if base in _WRAPPERS:
+                if base in _WRAPPERS or base in _RELEASE_WRAPPERS:
                     continue
                 break
             # A path word named like a wrapper or an interpreter that is in fact
@@ -4197,10 +5655,109 @@ def _shell_scripts(command: str, cwd: str | None) -> list[tuple[int, str, str]]:
                 break
             if base in _WRAPPERS:
                 continue
+            if base in _RELEASE_WRAPPERS:
+                # HOS-538: `ionice -c 3 ./push.sh`, `chrt -f 10 bash push.sh`.
+                # The walk goes on past such a launcher (`_program_walk`), and
+                # until 2026-12-08 this loop still ended on its name. A path
+                # word named like one (`tools/watch`) may itself be a script,
+                # so it is handed to the reader before the walk goes on.
+                if "/" in word:
+                    found.append((offset, word, "path"))
+                continue
             if "/" in word:
                 found.append((offset, word, "path"))
+            if _may_be_option_value(words, i):
+                # HOS-530: `sudo -u deploy bash push.sh`. The word may be the
+                # option's value, so the search for a shell goes on past it.
+                continue
             break
+        if moved:
+            found[first:] = _after_dir_change(found[first:], here, cwd, words)
+    # HOS-566: a program word the same command creates before it runs it does
+    # not exist yet when this runs. Its name earlier in the line is the sign;
+    # it is marked lost, so the send reader holds the command and the release
+    # reader, which cannot read it, leaves it to that hold. The name counts as a
+    # whole word only: as a bare substring, a directory `w1-x` in a `cd` before
+    # `S=$(...)/x` marked the fragment `/x` lost (seen 2026-12-11 in review).
+    # A word glued to the `)` of a substitution is the tail of that word, not a
+    # program: `> $(...)/f; tail $(...)/f` was held as a send the same day.
+    for n, (offset, word, kind) in enumerate(found):
+        if kind != "path" or (offset > 0 and command[offset - 1] == ")"):
+            continue
+        path = _resolve_script_word(word, cwd)
+        name = Path(word).name
+        if ((path is None or not path.is_file()) and name and re.search(
+                rf"(?:^|[\s/'\"=<>;&|(]){re.escape(name)}(?=$|[\s'\";&|)<>])",
+                command[:offset])):
+            found[n] = (offset, word, "lost")
     return found
+
+
+_DIR_CHANGERS = frozenset({"cd", "pushd", "popd"})
+_CD_OPTIONS = frozenset({"--", "-P", "-L", "-e", "-@"})
+
+
+def _dir_after(words: list[str], here: str | None) -> tuple[bool, str | None]:
+    """`(changed, directory)` once the segment made of `words` has run.
+
+    `changed` is True when the segment is a `cd`, `pushd` or `popd`. The
+    directory is followed for a `cd` or `pushd` with one literal operand (a
+    bare `cd` goes home) and is None, meaning not known, for everything else:
+    `cd -`, `popd`, a word holding `$`, a backtick or a glob character,
+    `~name`, or a relative operand when the directory was already not known.
+    `CDPATH` is not read.
+    """
+    at = next((i for i, word in _program_walk(words, option_values=True)
+               if word in _DIR_CHANGERS), None)
+    if at is None:
+        return False, here
+    operands = [w for w in words[at + 1:] if w not in _CD_OPTIONS]
+    if words[at] == "cd" and not operands:
+        operands = ["~"]
+    target = operands[0] if len(operands) == 1 else ""
+    if (words[at] == "popd" or not target or target[0] in "-+"
+            or any(c in target for c in "$`*?[{")
+            or (target.startswith("~") and target != "~" and not target.startswith("~/"))):
+        return True, None
+    path = Path(os.path.expanduser(target))
+    if not path.is_absolute():
+        if here is None:
+            return True, None
+        path = Path(here) / path
+    return True, os.path.normpath(str(path))
+
+
+def _after_dir_change(hits: list[tuple[int, str, str]], here: str | None, cwd: str,
+                      words: list[str]) -> list[tuple[int, str, str]]:
+    """The scripts of one segment, as they read after an earlier `cd` (HOS-542).
+
+    Until 2026-12-08 a relative script word was resolved against the payload
+    `cwd` whatever stood before it, so for `cd tools && ./push.sh` the file
+    was looked for in the wrong directory, not found, and never judged. A
+    relative word is now read from the directory the `cd` leads to and, as
+    before, from `cwd`, whichever holds a file: reading both can only add to
+    what was read. Where neither holds one, or the directory is not known, the
+    word comes back as kind `"lost"`, which `_read_shell_script` returns as a
+    script it could not read. A segment that is a `[` or `[[` test names files
+    without running them, so its path word is never `"lost"`.
+    """
+    out: list[tuple[int, str, str]] = []
+    for offset, word, kind in hits:
+        if "$" in word or "`" in word or word.startswith("~") or os.path.isabs(word):
+            out.append((offset, word, kind))
+            continue
+        placed = None if here is None else Path(here) / word
+        old = Path(cwd) / word
+        in_new = placed is not None and placed.is_file()
+        in_old = old.is_file()
+        if in_new:
+            out.append((offset, str(placed), kind))
+        if in_old and old != placed:
+            out.append((offset, word, kind))
+        only_tested = kind != "shell" and bool(words) and words[0] in ("[", "[[")
+        if (here is None or not (in_new or in_old)) and not only_tested:
+            out.append((offset, word, "lost"))
+    return out
 
 
 def _shell_operand(rest: list[str]) -> str | None:
@@ -4275,9 +5832,19 @@ def _read_shell_script(word: str, kind: str, cwd: str, depth: int,
     FAIL-CLOSED: a script handed to a shell that cannot be read (missing, a
     word holding `$` or a backtick, unreadable, over 1 MiB, or at a depth past
     `_SCRIPT_MAX_DEPTH`) comes back with text None, which the send reader turns
-    into a send. A relative path resolves against the payload `cwd`, nested
-    scripts included: a `cd` inside a script is not seen.
+    into a send. So does a word of kind `"lost"`: a relative script word after
+    a `cd` in the same command that `_shell_scripts` could not find a file for
+    (HOS-542). A relative path resolves against the payload `cwd`; the `cd`
+    segments of one command line or of one script text are followed by
+    `_shell_scripts`, but a nested script still starts from the payload `cwd`,
+    not from the directory it was started in.
+
+    A script past the depth limit is not marked as seen (HOS-538): until
+    2026-12-08 it was, so the same script named again within reach was skipped
+    as already read although nothing had read it.
     """
+    if kind == "lost":
+        return word, None
     path = _resolve_script_word(word, cwd)
     if kind == "path" and (path is None or not path.is_file()):
         return None
@@ -4301,13 +5868,23 @@ def _read_shell_script(word: str, kind: str, cwd: str, depth: int,
     key = str(path.resolve())
     if key in seen:
         return None
-    seen.add(key)
     if depth > _SCRIPT_MAX_DEPTH:
         return label, None
+    seen.add(key)
     try:
         if path.stat().st_size > _SCRIPT_MAX_BYTES:
             return label, None
-        return label, path.read_text(encoding="utf-8", errors="replace")
+        # HOS-599: the text is main's (`read_text`'s line-end translation),
+        # and it carries `.blanked`, the same text with its leading comment
+        # block blanked on the text as written, before the translation. A lone
+        # `\r` is code for bash and ends the block; translated first it read
+        # as a newline, and `\r#;git push` was blanked as a comment. MEASURED
+        # 2026-12-13 by the fourth /security-review: None where main returned
+        # "push", and bash ran it.
+        with path.open(encoding="utf-8", errors="replace", newline="") as fh:
+            raw = fh.read()
+        return label, _ScriptText(_translate_newlines(raw),
+                                  _translate_newlines(_blank_leading_comments(raw)))
     except OSError:
         return label, None
 
@@ -4441,7 +6018,7 @@ def _git_subcommand(words: list[str]) -> str | None:
 
 def _segment_pushes(seg: str) -> bool:
     """Whether this one segment releases work to a remote."""
-    candidates = _program_candidates(seg)
+    candidates = _program_candidates(seg, option_values=True)
     if any(c in _PUSH_SCRIPTS for c in candidates):
         return True
     words = _segment_words(seg)
@@ -4459,13 +6036,72 @@ def _segment_pushes(seg: str) -> bool:
         if sub in _GIT_PUSHING_SUBCOMMANDS:
             return True
     if "gh" in candidates:
-        # An index walk, not `zip(words, words[1:])`: a strict zip over a
-        # sliced pair can never raise, so the lint that asks for one would be
-        # satisfied by a check that measures nothing.
-        for i in range(len(words) - 1):
-            if (words[i], words[i + 1]) in (("release", "create"), ("pr", "merge")):
-                return True
+        # HOS-566 S02.N4, decision #4372: anything `gh` does that is not a known read is held for the push word.
+        return not _gh_reads(words, quoted=any(c in seg for c in "'\"\\"))
     return False
+
+
+_GH_READ_COMMANDS = frozenset({"status", "search", "version", "help", "browse", "completion"})
+_GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks"})
+_GH_API_WRITE_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
+
+
+def _gh_reads(words: list[str], *, quoted: bool = True) -> bool:
+    """Whether a segment's `gh` call only reads (HOS-566 S02.N4). A read is a
+    known reading command; everything else, an unknown one included, is not.
+
+    `quoted`: the segment holds a quote or a backslash. The words are split
+    on whitespace, so a quoted value holding ` -h` (`--title "x -h"`) reads
+    as a help flag the shell never passes; with `quoted` no help flag makes
+    the call a read. The default is the closed reading."""
+    found = next((n for n, w in enumerate(words) if os.path.basename(w) == "gh"), None)
+    if found is None:
+        return False
+    i = found + 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-R", "--repo") else 1
+    rest = words[i:]
+    # The help flag, not the text `-h` as the value of a flag before it
+    # (`--title -h` creates; the parser takes a dash-led value), so a `-h`
+    # after a flag word is not help and the call stays held, unless that
+    # word carries its own value after `=` (`--title=x --help`). A boolean
+    # before it (`--squash --help`) is still held: which flags take a value
+    # is per command, and a table of them would open the gate where wrong.
+    if not rest or not quoted and any(w in ("-h", "--help")
+                       and (n == 0 or not rest[n - 1].startswith("-") or "=" in rest[n - 1])
+                       for n, w in enumerate(rest)):
+        return True
+    if rest[0] in _GH_READ_COMMANDS or rest[:2] == ["auth", "status"]:
+        return True
+    if rest[0] == "api":
+        if any(w in _GH_API_WRITE_FLAGS
+               or w.startswith(("--field=", "--raw-field=", "--input=")) for w in rest):
+            return False
+        for n, w in enumerate(rest):
+            if w in ("-X", "--method"):
+                if n + 1 >= len(rest) or rest[n + 1].upper() != "GET":
+                    return False
+            elif w.startswith("--method="):
+                if w.split("=", 1)[1].upper() != "GET":
+                    return False
+            elif w.startswith("-") and not w.startswith("--") and len(w) > 2:
+                # A short flag with its value attached (`-ftitle=x`, `-XPOST`)
+                # or a bundle (`-iXPOST`): a field letter is a field, `X` a
+                # method, and a letter this reader does not know is a write.
+                for k, ch in enumerate(w[1:], 1):
+                    if ch in "fF":
+                        return False
+                    if ch == "X":
+                        method = w[k + 1:] or (rest[n + 1] if n + 1 < len(rest) else "")
+                        if method.upper() != "GET":
+                            return False
+                        break
+                    if ch in "Hqtp":
+                        break        # the rest of the word is that flag's value
+                    if ch != "i":
+                        return False
+        return True
+    return len(rest) >= 2 and rest[1] in _GH_READ_VERBS
 
 
 # `git tag` options that only READ. The same defect as the one above, one slot
@@ -4510,7 +6146,7 @@ _GIT_COMMITLESS_FLAGS: dict[str, frozenset[str]] = {
 
 
 def _segment_commits(seg: str) -> bool:
-    if "git" not in _program_candidates(seg):
+    if "git" not in _program_candidates(seg, option_values=True):
         return False
     words = _segment_words(seg)
 
@@ -4545,8 +6181,175 @@ def _segment_commits(seg: str) -> bool:
     return False
 
 
+# What a payload this wall cannot read is judged as: a push, so it waits for the
+# operator's word, the rule `release_action` has for a payload nested too deep.
+_UNREAD_PAYLOAD = "git push"
+# HOS-566: a backtick substitution, read like `$( ... )`; one written with an
+# escaped backtick is not a substitution.
+_BACKTICK_RE = re.compile(r"(?<!\\)`((?:[^`\\]|\\.)*)`")
+# HOS-561: an ANSI-C string `$'...'` that is a whole word, and the invented word
+# one holding an escape becomes, since this wall does not decode escapes. One
+# glued to more text (`$'\x67'it`, `$'bash'$'...'`) is left as written: the
+# splitter then yields a word starting with `$`, which is held as unread.
+_ANSI_C_WORD_RE = re.compile(r"(^|(?<=\s))\$'((?:[^'\\]|\\.)*)'(?=\s|$)")
+_ANSI_ESCAPED_WORD = "__ansi_escaped__"
+
+
+def _ansi_c_words_plain(seg: str, mseg: str) -> str:
+    """`seg` with each word-initial `$'...'` written as the splitter reads it.
+
+    Only where `mseg`, the same text with quoted spans masked, still shows the
+    `$`: inside another quoted span the outer shell has not yet unescaped the
+    text, the string is read again in the payload, and a rewrite here could
+    swallow the commands after it.
+    """
+    def plain(m: re.Match) -> str:
+        if mseg[m.start():m.start() + 1] != "$":
+            return m.group(0)
+        return _ANSI_ESCAPED_WORD if "\\" in m.group(2) else f"'{m.group(2)}'"
+    return _ANSI_C_WORD_RE.sub(plain, seg)
+
+
+def _shell_payloads(command: str, *, _plain_ansi: bool = True) -> list[str]:
+    """The texts in `command` that a shell runs as command lines of their own.
+
+    Three shapes, read from the line BEFORE quote blanking (HOS-530, 2026-12-08):
+    the string after a shell's `-c` (`bash -c "..."`, `sh -lc '...'`), the
+    arguments of `eval`, and the body of a `$( ... )` inside a double-quoted
+    span. Until then `release_action` blanked every quoted span first and saw
+    none of them: `bash -c "git push"` and `echo "$(git push)"` returned None.
+
+    The shell or `eval` is found by the walk that finds every other program,
+    wrappers and option values included, and also after `find -exec`. The
+    payload is the first word after the short option bundle that carries `c`,
+    the approach of `_yard_shell_payload`.
+
+    Not read, by design: a string handed to anything that is not a shell
+    (`python3 -c '...'`, `grep "..."`, `git commit -m "..."`, `echo "..."`), a
+    single-quoted `$( ... )`, which the shell does not run, and an escaped
+    `\\$(`.
+
+    Since HOS-566 a backtick substitution is read like `$( ... )`, outside
+    quotes and inside a double-quoted span; one inside single quotes or
+    written with an escaped backtick is not, because the shell does not run
+    it. Until then `` echo `git push` `` came back None.
+
+    Since HOS-538 (2026-12-08) four more shapes are read. A here-string handed
+    to a shell (`bash <<< "..."`). The first word after the `-c` bundle,
+    whatever it starts with (HOS-554), and every later word that is not an
+    option, so `bash -c -- "..."` and `bash -c -o pipefail "..."` show their
+    string; a positional argument of the string is judged with it, a false
+    refusal the operator's word clears. A string written `$'...'` or `$"..."`:
+    the `$` is dropped, and one holding a backslash, which this wall does not
+    decode, or one the word splitter could not close, is judged as
+    `_UNREAD_PAYLOAD`. And a shell or `eval` behind a shell keyword or one of
+    `_RELEASE_WRAPPERS`, through `_program_walk`.
+
+    Not read: a payload that is a variable (`bash -c "$CMD"`), and a
+    here-string or a pipe that feeds a program which is not a shell.
+
+    Since HOS-561 (MEASURED 2026-12-10) each `$'...'` that is a whole word
+    of the segment, its `$` outside every quoted span of the line, is
+    rewritten before the split: with no backslash it becomes
+    `'...'`, so `$'bash'` compares as `bash` and no longer as the variable
+    word `$bash`; with one it becomes `_ANSI_ESCAPED_WORD`, and as a program
+    word or a payload that is judged as `_UNREAD_PAYLOAD`. Until then
+    `$'bash' -c 'git push'` gave no payload. An unquoted `$bash` is not
+    rewritten and stays unread. The payloads of the line read without the
+    rewrite are returned as well, so the rewrite only adds payloads: a
+    differential run of 600 000 random strings that day found no command
+    `release_action` answered more weakly than before.
+    """
+    import shlex  # local, as everywhere in this hook
+
+    found: list[str] = []
+    masked = _QUOTED_RE.sub(lambda m: "_" * len(m.group(0)), command)
+    for offset, mseg in _segments_with_offsets(masked):
+        seg = command[offset:offset + len(mseg)].rstrip()
+        if seg.endswith("\\"):
+            # `find ... -exec sh -c '...' \;` is cut at the `;` and ends in a
+            # lone backslash, which the word splitter cannot parse.
+            seg = seg[:-1]
+        # HOS-561: `$'bash'` split as `$bash`, a variable word, so the shell
+        # or `eval` in front of a payload was not seen.
+        if _plain_ansi:
+            seg = _ansi_c_words_plain(seg, mseg)
+        words = _script_words(seg)
+        try:
+            raw = shlex.split(seg)
+        except ValueError:
+            raw = seg.split()
+        # `_script_words` drops a redirection and its word; the word after
+        # `<<<` is what a shell in this segment runs.
+        here_strings = [raw[k + 1] if word == "<<<" else word[3:]
+                        for k, word in enumerate(raw)
+                        if word.startswith("<<<") and (word != "<<<" or k + 1 < len(raw))]
+        runs = [words]
+        # The words after `-exec` are judged whatever the outer program is, the
+        # rule `_executable_segments` already has. So `echo -exec sh -c '...'`
+        # is read like `find ... -exec sh -c '...'`: a false refusal when the
+        # outer program runs nothing, visible, and cleared by the operator's word.
+        for k, word in enumerate(words):
+            if word in _NESTED_CMD_FLAGS:
+                runs.append(words[k + 1:])
+                break
+        for run in runs:
+            for i, word in _program_walk(run, option_values=True):
+                rest = run[i + 1:]
+                base = word.rsplit("/", 1)[-1]
+                if word == _ANSI_ESCAPED_WORD:
+                    # A program word this wall cannot decode: held as unread.
+                    found.append(_UNREAD_PAYLOAD)
+                    break
+                if word == "eval":
+                    if rest:
+                        found.append(" ".join(rest))
+                elif base in _SHELLS or base in _YARD_SHELL_VERBS:
+                    for j, opt in enumerate(rest):
+                        if opt.startswith("-") and not opt.startswith("--") and "c" in opt[1:]:
+                            # HOS-554: the first word after the bundle is judged
+                            # whatever it starts with. HOS-538 skipped every
+                            # word that began with `-` or `+`, so the string of
+                            # `bash -c '+x; git push'`, one word, was skipped
+                            # as an option and the push in it was not read.
+                            found.extend(w for n, w in enumerate(rest[j + 1:])
+                                         if n == 0 or not w.startswith(("-", "+")))
+                            break
+                    found.extend(here_strings)
+    for n, text in enumerate(found):
+        if text == _ANSI_ESCAPED_WORD:
+            found[n] = _UNREAD_PAYLOAD
+        elif text.startswith("$") and text[1:2] not in ("(", "{"):
+            unread = "\\" in text or text[1:2] in ("'", '"')
+            found[n] = _UNREAD_PAYLOAD if unread else text[1:]
+    for m in _QUOTED_RE.finditer(command):
+        span = m.group(0)
+        if not span.startswith('"'):
+            continue
+        inner = span[1:-1]
+        start = inner.find("$(")
+        while start != -1:
+            end, depth = start + 2, 1
+            while end < len(inner) and depth:
+                depth += {"(": 1, ")": -1}.get(inner[end], 0)
+                end += 1
+            if start == 0 or inner[start - 1] != "\\":
+                found.append(inner[start + 2:end - 1] if depth == 0 else inner[start + 2:])
+            start = inner.find("$(", end)
+        found.extend(b.group(1) for b in _BACKTICK_RE.finditer(inner))
+    # HOS-566: a backtick substitution outside every quoted span; `masked`
+    # hides the quoted ones, so a single-quoted backtick is not read.
+    found.extend(command[b.start(1):b.end(1)] for b in _BACKTICK_RE.finditer(masked))
+    if _plain_ansi:
+        # HOS-561: and every payload of the line read without the rewrite, so
+        # the rewrite only adds payloads and nothing held before is released.
+        found += [p for p in _shell_payloads(command, _plain_ansi=False) if p not in found]
+    return found
+
+
 def release_action(command: str, *, cwd: str | None = None, _depth: int = 0,
-                   _seen: set[str] | None = None) -> str | None:
+                   _seen: set[str] | None = None, _payload_depth: int = 0,
+                   _join: bool = True, _plain_run: bool = False) -> str | None:
     """`"push"`, `"commit"`, or None. Pure, so both directions are measurable.
 
     Coverage this establishes, and no more: SHELL command lines. It reads what
@@ -4567,21 +6370,84 @@ def release_action(command: str, *, cwd: str | None = None, _depth: int = 0,
     send reader holds it, so one operator word releases it. Python scripts,
     interpreter payloads and a script a shell reads from stdin (`cat x.sh |
     bash`, `bash < x.sh`, `curl ... | sh`) are still not read.
+
+    Since HOS-530 (2026-12-08) the texts a shell runs as command lines of their
+    own (`_shell_payloads`: a `-c` string, `eval`, a double-quoted `$( ... )`)
+    are judged by this same function too. A payload nested deeper than
+    `_SCRIPT_MAX_DEPTH` is not read: it is a push, so it waits for the
+    operator's word. A quoted span that is none of those three is still
+    blanked, so a commit message or an `echo` that names a push releases
+    nothing.
+
+    Since HOS-552 (2026-12-08) the line is read twice: with the quoted spans
+    blanked, as before, and as the shell joins its words (`_unquoted_words`),
+    where `'git' push`, `\\git push`, `git 'push'` and
+    `python3 'scripts/push-all.py'` show what they run. Until then each of
+    them came back None. A release in either reading is a release, so the
+    second reading only adds refusals. Still not read: a word built from a
+    variable or a glob, and a `$'...'` string that holds an escape, except as
+    a shell name or `eval`, whose payload is then held as unread (HOS-561).
+
+    Since HOS-561, MEASURED 2026-12-10: a shell or `eval` written as an
+    ANSI-C string (`$'bash' -c 'git push'`, `$'eval' 'git push'`) shows its
+    payload; until then each came back None. A word bundled with a quoted or
+    escaped program word inside a shell's string (`bash -c 'g\\it push'`,
+    `eval "'git' push"`) was measured that day and was already refused.
     """
-    stripped = _strip_inert_heredocs(command or "")
+    text = command or ""
+    if _join and _join_continuations(text) != text:
+        # HOS-566: read as written AND as the shell joins a backslash line
+        # continuation. Joined alone, a quoted heredoc body whose last line
+        # ends in `\` swallowed its terminator, and the push after it was
+        # blanked with the body (MEASURED 2026-12-11 by /security-review).
+        # A push in either reading is a push, so the join only adds.
+        both = [release_action(t, cwd=cwd, _depth=_depth,
+                               _seen=None if _seen is None else set(_seen),
+                               _payload_depth=_payload_depth, _join=False,
+                               _plain_run=_plain_run)
+                for t in (text, _join_continuations(text))]
+        if "push" in both:
+            return "push"
+        return "commit" if "commit" in both else None
+    if _false_opener_held(text):
+        # A false heredoc opener (one in a comment) reveals text this wall
+        # cannot read as bash does. Held, not skipped.
+        return "push"
+    if _uncertain_shell_held(text, script=_depth > 0):
+        # HOS-613, HOS-605, HOS-603: a form this wall cannot read with
+        # certainty. Held, not modelled. `_depth` counts script files only.
+        return "push"
+    stripped = _strip_inert_heredocs(text)
     bare = _strip_quoted(stripped)
     segments = _executable_segments(bare)
+    joined = _unquoted_words(stripped)
+    if joined != bare:
+        segments += _executable_segments(joined)
     for seg in segments:
         if _segment_pushes(seg):
             return "push"
     commit = any(_segment_commits(seg) for seg in segments)
+    seen = set() if _seen is None else _seen
+    for payload in _shell_payloads(stripped):
+        if _payload_depth >= _SCRIPT_MAX_DEPTH:
+            # Nested deeper than this wall reads. Refused, not skipped.
+            return "push"
+        inner = release_action(payload, cwd=cwd, _depth=_depth, _seen=seen,
+                               _payload_depth=_payload_depth + 1)
+        if inner == "push":
+            return "push"
+        commit = commit or inner == "commit"
     if cwd is not None:
-        seen = set() if _seen is None else _seen
-        for _off, word, kind in _shell_scripts(stripped, cwd):
+        top = _depth == 0 and _payload_depth == 0
+        for _off, word, kind in _shell_scripts(
+                stripped, cwd, skip_operands=_operand_skip_here(top, _plain_run)):
             got = _read_shell_script(word, kind, cwd, _depth + 1, seen)
             if got is None or got[1] is None:
                 continue
-            inner = release_action(got[1], cwd=cwd, _depth=_depth + 1, _seen=seen)
+            inner = release_action(got[1], cwd=cwd,
+                                   _depth=_depth + 1, _seen=seen,
+                                   _payload_depth=_payload_depth,
+                                   _plain_run=top and bool(_RUN_COMMAND_RE.fullmatch(text)))
             if inner == "push":
                 return "push"
             commit = commit or inner == "commit"
@@ -4713,7 +6579,11 @@ def _segment_client_target(seg: str, patterns, with_email: bool) -> str | None:
 
 def _client_action_target(command: str, patterns, *, with_email: bool,
                           cwd: str | None = None, _depth: int = 0,
-                          _seen: set[str] | None = None) -> str | None:
+                          _seen: set[str] | None = None,
+                          _join: bool = True,
+                          _cause: list[str] | None = None,
+                          _plain_run: bool = False,
+                          _in_script: bool = False) -> str | None:
     """The first channel in `patterns` a segment of `command` runs, or None.
 
     With `cwd` given, each shell script the command runs (`_shell_scripts`) is
@@ -4727,8 +6597,40 @@ def _client_action_target(command: str, patterns, *, with_email: bool,
     The delete reader (`with_email` False) does not count it. Python scripts,
     interpreter payloads and a script a shell reads from stdin (`cat x.sh |
     bash`, `bash < x.sh`, `curl ... | sh`) are still not read.
+
+    `_cause` (HOS-599): a list that receives one sentence naming why, at the
+    return of an unread form (`_unreadable_cause`). Every such value goes
+    unchanged to the top, so the list is filled exactly when the result is
+    the unread form. None, which is every other caller, changes nothing.
     """
-    stripped = _strip_inert_heredocs(command or "")
+    text = command or ""
+    if _join and _join_continuations(text) != text:
+        # HOS-566: as in `release_action`, the line as written first and then
+        # as the shell joins it; the first hit holds the command.
+        for t in (text, _join_continuations(text)):
+            hit = _client_action_target(t, patterns, with_email=with_email,
+                                        cwd=cwd, _depth=_depth,
+                                        _seen=None if _seen is None else set(_seen),
+                                        _join=False, _cause=_cause,
+                                        _plain_run=_plain_run,
+                                        _in_script=_in_script)
+            if hit is not None:
+                return hit
+        return None
+    if _false_opener_held(text):
+        # Held for this reader's own action, as `release_action` holds it for
+        # a push: a push word never releases a send or a delete.
+        if _cause is not None:
+            _cause.append(_FALSE_OPENER_SENTENCE)
+        return _FALSE_OPENER_LABEL
+    form = _uncertain_shell_held(text, script=_in_script)
+    if form:
+        # As a held false opener: held for this reader's own action, and
+        # `check_release_gate` lets no word release it.
+        if _cause is not None:
+            _cause.append(_uncertain_shell_sentence(form))
+        return _UNCERTAIN_SHELL_LABEL
+    stripped = _strip_inert_heredocs(text)
     bare, origin = _quote_sub_with_origin(stripped)
     first_off, first_hit = None, None
     for start, seg in _segments_with_offsets(bare):
@@ -4737,9 +6639,46 @@ def _client_action_target(command: str, patterns, *, with_email: bool,
             first_off = origin[start] if start < len(origin) else len(stripped)
             first_hit = hit
             break
+    if first_hit is None:
+        # HOS-552: `\python3 scripts/send-email.py ...` and `p'y'thon3 ...` run
+        # the client, and until 2026-12-08 the raw word in front of it was not
+        # an interpreter here, so the client was read as an argument. Asked
+        # only when the reading above found nothing, so nothing that is held
+        # today is released. The hit is placed at the start of the line: the
+        # command is held on it, and the scripts in front of it are not read.
+        for seg in _SEGMENT_SPLIT_RE.split(_unquoted_words(stripped)):
+            hit = _segment_client_target(seg, patterns, with_email)
+            if hit is not None:
+                first_off, first_hit = 0, hit
+                break
+    if first_hit is None:
+        # HOS-561: the texts a shell runs as its own command lines, judged by
+        # this same function. Until 2026-12-10 `bash -c "python3 scripts/
+        # send-e'mail'.py ..."` was no send: the quoted span was blanked and
+        # the joined reading kept the quotes inside it. Held at the start of
+        # the line, as above. Each payload gets its own copy of the scripts
+        # already read, so a script it reads is still read again, from a
+        # shallower depth, by the loop below.
+        payloads = _shell_payloads(stripped)
+        if payloads and _depth >= _SCRIPT_MAX_DEPTH:
+            if with_email:
+                if _cause is not None:
+                    _cause.append(_UNREAD_PAYLOAD_SENTENCE)
+                return "a shell payload nested deeper than this wall reads"
+            payloads = []
+        for payload in payloads:
+            hit = _client_action_target(payload, patterns, with_email=with_email,
+                                        cwd=cwd, _depth=_depth + 1,
+                                        _seen=set(_seen or ()), _cause=_cause,
+                                        _in_script=_in_script)
+            if hit is not None:
+                first_off, first_hit = 0, hit
+                break
     if cwd is not None:
         seen = set() if _seen is None else _seen
-        for off, word, kind in _shell_scripts(stripped, cwd):
+        child_plain = _depth == 0 and bool(_RUN_COMMAND_RE.fullmatch(text))
+        for off, word, kind in _shell_scripts(
+                stripped, cwd, skip_operands=_operand_skip_here(_depth == 0, _plain_run)):
             if first_off is not None and off >= first_off:
                 break
             got = _read_shell_script(word, kind, cwd, _depth + 1, seen)
@@ -4748,13 +6687,232 @@ def _client_action_target(command: str, patterns, *, with_email: bool,
             label, text = got
             if text is None:
                 if with_email:
+                    if _cause is not None:
+                        _cause.append(_unread_sentence(word, kind, label, cwd, _depth + 1))
                     return f"a shell script it could not read ({label})"
                 continue
-            inner = _client_action_target(text, patterns, with_email=with_email,
-                                          cwd=cwd, _depth=_depth + 1, _seen=seen)
+            # HOS-599: the script is judged as main reads it. Only when that
+            # reading is an unread form is it judged again with its leading
+            # comment block blanked (`_ScriptText.blanked`), because a comment
+            # can only make a false unread hold (`). Literal`); a push, commit
+            # or send main found there stays held. MEASURED 2026-12-13 by the
+            # fifth /security-review: blanked first, `# note; git push` /
+            # `> x.log git push` came back None where main returned "push",
+            # and bash ran the push that no reader sees after a redirect.
+            #
+            # The first reading runs on a copy of `seen`, so a script only the
+            # comment named is not marked read for the rest of the command;
+            # `seen` takes the copy's names unless the blanked reading replaces
+            # it. MEASURED 2026-12-13 by the sixth /security-review: `bash s.sh;
+            # ./w.sh`, `s.sh` naming `./w.sh` only in its comment, skipped the
+            # real `./w.sh` and came back None where main held it. The blanked
+            # reading is taken only when blanking finds every script of the
+            # code as the first reading did (`_blanking_moves_scripts`): a `;
+            # popd` in the comment lost a later `cd D2 && ./p'.'sh` that the
+            # blanked text found and read, None where main held it. And only
+            # when the comment read no file the code does not read too: the
+            # release reader reads the comment as code and marks such a file
+            # read, so it skips the later real `./w.sh` on main and here alike,
+            # and main held that command only through this unread form.
+            trial = set(seen)
+            mark = None if _cause is None else len(_cause)
+            inner = _client_action_target(text, patterns,
+                                          with_email=with_email, cwd=cwd,
+                                          _depth=_depth + 1, _seen=trial, _cause=_cause,
+                                          _plain_run=child_plain, _in_script=True)
+            blanked = getattr(text, "blanked", text)
+            # Only for a script that is the whole command: MEASURED 2026-12-13
+            # by the ninth /security-review, `. ./cdsrc.sh; bash p.sh` (a `cd`
+            # in a sourced script) and `PS4=... bash xv.sh` came back None
+            # where main held them, and bash ran the push.
+            if (_depth == 0 and _BLANKED_COMMAND_RE.fullmatch(command or "")
+                    and blanked != text and _comment_only_unread(inner, blanked)
+                    and _plainly_inert(blanked)
+                    and not _blanking_moves_scripts(text, blanked, cwd)):
+                second = set(seen)
+                cause2: list[str] | None = None if _cause is None else []
+                again = _client_action_target(blanked, patterns,
+                                              with_email=with_email, cwd=cwd,
+                                              _depth=_depth + 1, _seen=second,
+                                              _cause=cause2, _in_script=True)
+                if trial <= second:
+                    inner, trial = again, second
+                    if mark is not None:
+                        _cause[mark:] = cause2
+            seen |= trial
             if inner is not None:
                 return inner
     return first_hit
+
+
+_UNREAD_SCRIPT_PREFIX = "a shell script it could not read ("
+
+
+def _comment_only_unread(target: str | None, blanked: str) -> bool:
+    """True when `target` is the send reader's unread-script form and the
+    script it names appears nowhere in `blanked`, the text with its leading
+    comment block blanked: then only the comment named it. MEASURED
+    2026-12-13 by the fifth /security-review: `# runs push2.sh` / `cp tools/*
+    .` / `./push2.sh` was held on main only because the comment named the
+    file the code runs; the code still names it, so it stays held."""
+    if target is None or not target.startswith(_UNREAD_SCRIPT_PREFIX) \
+            or not target.endswith(")"):
+        return False
+    name = target[len(_UNREAD_SCRIPT_PREFIX):-1].rsplit("/", 1)[-1]
+    # The label is unquoted and the text is not: `./p'.'sh` names `p.sh`
+    # (sixth /security-review, 2026-12-13), so quotes and backslashes are
+    # dropped from the text before the search.
+    return bool(name) and name not in blanked.translate(_QUOTE_DROP)
+
+
+_QUOTE_DROP = str.maketrans("", "", "'\"\\")
+
+# HOS-599: the only code the blanked reading of a script and the skip of an
+# `N>` operand release. One command per line, from a closed grammar: `echo`
+# with plain words, `true`, `false`, `:`, `exit [N]`, `sleep N`, `wc
+# [-flags]`. Nothing here reads a file another program chose, writes one,
+# changes the shell's state or expands anything.
+_INERT_LINE_RE = re.compile(
+    r"[ \t]*(?:(?:echo(?:[ \t]+[A-Za-z0-9_.,:/+-]+)*|true|false|:"
+    r"|exit(?:[ \t]+[0-9]+)?|sleep[ \t]+[0-9]+|wc(?:[ \t]+-[A-Za-z]+)*)[ \t]*)?")
+# The segment around a skipped `N>` operand, the operand and its operator left
+# out: `wc` prints digits alone, so the file it writes runs nothing.
+_OPERAND_SEGMENT_RE = re.compile(r"(?:(?:timeout [0-9]+|sudo -u) )*wc(?: -[lwcmL]+)*")
+# The whole text in which an operand is skipped: an optional `cd DIR &&` and
+# that one segment, nothing else, so no other segment can rebind `wc` (`hash
+# -p`, `PATH=`, a function). `wc` takes only flags no `sudo -u wc` would read
+# as a shell's (`-s`, `-i`).
+_OPERAND_COMMAND_RE = re.compile(
+    r"[ \t]*(?:cd [A-Za-z0-9_./+-]+ && )?(?:(?:timeout [0-9]+|sudo -u) )*"
+    r"[0-9]+>>? [A-Za-z0-9_./+-]+ wc(?: -[lwcmL]+)*[ \t]*\n?")
+# A command line that is one script handed to a shell and nothing else: no
+# assignment, `export`, prefix or other segment that could rebind `wc` for it.
+_RUN_COMMAND_RE = re.compile(r"[ \t]*(?:bash|sh)[ \t]+[A-Za-z0-9_./+-]+[ \t]*")
+
+
+def _operand_skip_here(top: bool, plain_run: bool) -> bool:
+    """Whether `_shell_scripts` may skip an `N>` operand in this text: the
+    operator's own command line (`top`), or a script that line ran as
+    `bash x.sh` alone (`plain_run`, set only one level down). MEASURED
+    2026-12-13 by the eleventh /security-review: `PATH=sub:$PATH bash r2.sh`,
+    `bash outer.sh` (outer.sh setting PATH), `hash -p ./evil wc; . ./r2.sh` and
+    nine more came back None where main held them, and bash ran the push
+    through the rebound `wc`."""
+    return top or plain_run
+
+
+_PLAIN_SHEBANG_RE = re.compile(r"#![ \t]*/(?:usr/)?bin/(?:env[ \t]+)?(?:ba|da|k|z)?sh[ \t]*")
+# The whole command under which the blanked reading applies: one script run
+# by a shell or by path, and nothing else on the line, so what the script
+# prints reaches the caller and no later command.
+_BLANKED_COMMAND_RE = re.compile(r"[ \t]*(?:(?:bash|sh)[ \t]+)?[A-Za-z0-9_./+-]+[ \t]*")
+
+
+def _plainly_inert(code: str) -> bool:
+    """True when every line of `code` is a line of `_INERT_LINE_RE`, after a
+    first line `#!` for a plain shell (HOS-599).
+
+    Main's hold through an unread script or a readable operand also covered
+    code no reader sees, and each wider allowlist let code run. MEASURED
+    2026-12-13: by the seventh /security-review, `# scratch included). Literal
+    absolute` / `set -e` / `> x.log git push` and `2>> ./deploy.sh eval .
+    ./deploy.sh`; by the eighth, `printf -v p %s%s '$' '(git push)'` / `echo
+    ${p@P}`, `test -v "a[$p]"` and `sort --compress-program=sh`; by the ninth,
+    `echo 'git push' >> self.sh` (bash reads a script as it runs), a `'` in a
+    later comment pairing across a push line, and `cd sub` in a sourced
+    script. Each came back None where main held it, and bash ran the push."""
+    lines = code.split("\n")
+    if lines and lines[0].startswith("#!"):
+        if not _PLAIN_SHEBANG_RE.fullmatch(lines[0]):
+            return False
+        lines = lines[1:]
+    return all(_INERT_LINE_RE.fullmatch(line) for line in lines)
+
+
+def _blanking_moves_scripts(text: str, blanked: str, cwd: str | None) -> bool:
+    """True unless `blanked` finds each script of the code exactly as `text`
+    does (HOS-599): the same `(offset, word, kind)` from `_shell_scripts` for
+    every script after the blanked block, and none that `text` does not find.
+
+    A comment can hold a `cd`, `pushd` or `popd` after a `;`, or a script's
+    name that marks a later run of it as created by the same command (HOS-566),
+    so blanking it can make a script the first reading lost readable, and the
+    release reader, which reads `text`, never judged it. MEASURED 2026-12-13 by
+    the sixth /security-review: `# note; popd` / `cd D2 && ./p'.'sh` came back
+    None where main held it. Both texts have the same length, so the code's
+    offsets agree."""
+    if len(text) != len(blanked):
+        return True
+    if _false_opener_held(text) or _false_opener_held(blanked):
+        return True
+    end = max(i for i in range(len(text)) if text[i] != blanked[i]) + 1
+    old = set(_shell_scripts(_strip_inert_heredocs(text), cwd))
+    new = set(_shell_scripts(_strip_inert_heredocs(blanked), cwd))
+    return not new <= old or any(o not in new for o in old if o[0] >= end)
+
+
+# HOS-599: why a command was read as a send through text the wall could not
+# read. Named in the refusal, because until 2026-12-13 a yard held by an
+# unread script saw only "the operator did not ask for a send" and had to
+# reverse the reader to learn which word it was.
+_UNREAD_PAYLOAD_SENTENCE = (
+    "This was read as a send because it runs a shell payload nested deeper than "
+    f"{_SCRIPT_MAX_DEPTH} levels, which this wall does not read.")
+
+
+def _unread_sentence(word: str, kind: str, label: str, cwd: str, depth: int) -> str:
+    """One sentence on why `_read_shell_script` returned no text for `word`.
+
+    Asks its checks again, in its order. A file that changes between the two
+    reads can change only this wording, never the decision.
+    """
+    lead = "This was read as a send because the script"
+    if kind == "lost":
+        return (f"{lead} `{word}` was not found where the command would run it: "
+                "after a `cd`, `pushd` or `popd` earlier in the same text, or as "
+                "a file the same command creates first, so the wall could not "
+                "read it.")
+    if "$" in word or "`" in word:
+        return (f"{lead} `{word}` holds $ or a backtick, so the wall cannot know "
+                "which file runs.")
+    path = _resolve_script_word(word, cwd)
+    if path is None or not path.is_file():
+        return f"{lead} `{label}` does not exist, so the wall could not read it."
+    try:
+        with path.open("rb") as fh:
+            fh.read(1)
+    except OSError:
+        return f"{lead} `{label}` could not be read."
+    if depth > _SCRIPT_MAX_DEPTH:
+        return (f"{lead} `{label}` is nested deeper than {_SCRIPT_MAX_DEPTH} "
+                "scripts, which this wall does not read.")
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return f"{lead} `{label}` could not be read."
+    if size > _SCRIPT_MAX_BYTES:
+        return (f"{lead} `{label}` is larger than the {_SCRIPT_MAX_BYTES} "
+                "bytes this wall reads.")
+    return f"{lead} `{label}` could not be read."
+
+
+def _unreadable_cause(command: str, cwd: str | None) -> str | None:
+    """The sentence naming why `outbound_send_target` returned an unread form
+    for `command`, or None when its verdict is not one. It IS the send reader,
+    run once more with a list to fill, so it walks exactly the reader's way."""
+    box: list[str] = []
+    _client_action_target(command, _SEND_CLIENT_RES, with_email=True, cwd=cwd,
+                          _cause=box)
+    return box[0] if box else None
+
+
+def _unread_note(action: str, tool_name: str, command: str, cwd: str | None) -> str:
+    """The `_unreadable_cause` sentence and a blank line, for a refused send of a
+    Bash or Monitor command; "" for every other refusal."""
+    if action != "send" or tool_name not in ("Bash", "Monitor"):
+        return ""
+    cause = _unreadable_cause(command, cwd)
+    return f"{cause}\n\n" if cause else ""
 
 
 def mattermost_send_action(command: str, *, cwd: str | None = None) -> str | None:
@@ -4776,13 +6934,16 @@ def message_delete_action(command: str, *, cwd: str | None = None) -> str | None
 # whatever server is added next. Read from the tool part of the name by WHOLE
 # words, split at underscores and at camelCase humps, so `untrash_message`,
 # `untrashMessage` and `listDrafts` carry none.
-_MCP_SEND_WORDS = frozenset({"send", "reply", "forward", "share"})
+_MCP_SEND_WORDS = frozenset({"send", "reply", "forward", "share", "invite", "invites"})
+# HOS-566: an invitation mails the people it names, and an access request mails
+# a file's owner (read from the connectors' own tool descriptions). `request`
+# alone is not a send word: a browser tool reads a network request.
+_MCP_SEND_PAIRS = (frozenset({"request", "access"}),)
 _MCP_DELETE_WORDS = frozenset({"delete", "trash", "invalidate", "clear"})
 _MCP_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-# The first word of a connector tool that only reads (HOS-324). Shared by the
-# calendar branch below and the yard's connector branch in
-# `check_yard_write_guard`; anything else is a write, so a new tool fails closed.
+# The first word of a connector tool that only reads (HOS-324), used by the calendar branch below; the yard's connector branch uses _YARD_CONNECTOR_READ_VERBS, this set plus read and query (HOS-566). Anything else is a write, so a new tool fails closed.
 _CONNECTOR_READ_VERBS = frozenset({"get", "list", "search", "suggest"})
+_YARD_CONNECTOR_READ_VERBS = _CONNECTOR_READ_VERBS | {"read", "query"}
 
 
 def mcp_outbound_action(tool_name: str) -> str | None:
@@ -4813,6 +6974,8 @@ def mcp_outbound_action(tool_name: str) -> str | None:
             return None
         return "delete" if words & _MCP_DELETE_WORDS else "send"
     if words & _MCP_SEND_WORDS:
+        return "send"
+    if any(pair <= words for pair in _MCP_SEND_PAIRS):
         return "send"
     if words & _MCP_DELETE_WORDS:
         return "delete"
@@ -4873,28 +7036,207 @@ _DELETE_NEGATIONS = (
 )
 
 
-def prompt_authorises(prompt: str, action: str) -> bool:
-    """Whether the operator's own most recent words authorise this action.
+# Russian on purpose: the negation and joining words the release gate reads in the operator's prompt.
+# HOS-542 (2026-12-08). `_PUSH_NEGATIONS` and `_COMMIT_NEGATIONS` hold whole
+# phrases, and a refusal spelled any other way read as the permission: "пушить
+# не надо", "не запушь", "without pushing" and "без коммитов" all authorised
+# what they forbid. A negation WORD standing by an action word now refuses that
+# action too; the phrase lists stay as they are, so this only adds refusals.
+_NEGATION_WORDS = frozenset({
+    "не", "ни", "нет", "без",
+    "no", "not", "never", "without", "dont", "cannot", "nor", "neither",
+})
+_JOINING_WORDS = frozenset({"and", "or", "nor", "и", "или", "ни", "да"})
+_NEGATION_REACH = 3
+_NEGATION_SHORT_CLAUSE = 2
+_PROMPT_ITEM_RE = re.compile(
+    r"[^\W_]+(?:['\N{RIGHT SINGLE QUOTATION MARK}][^\W_]+)*"
+    r"|[.,;:!?()\n\N{EN DASH}\N{EM DASH}]")
 
-    Pure. `prompt` is the verbatim `lastPrompt`; `action` is from
-    `release_action`. A negation anywhere refuses.
 
-    A prompt carrying `_BRIEF_MARKER` refuses before any word is looked at: it
-    is a brief from another Claude session, and no wording of one authorises a
-    release. That check establishes only its own direction. A prompt WITHOUT the
-    marker is not thereby established as the operator's, because no field in the
-    transcript record distinguishes the two; read `_BRIEF_MARKER` for the
-    measurement and for the two designs that were rejected.
+def _negated_actions(low: str) -> tuple[bool, bool]:
+    """`(push, commit)`: whether a negation word in `low` stands by such a word.
+
+    Each negation word is tied to one action word: the first push or commit
+    word among the `_NEGATION_REACH` words after it, punctuation or not; when
+    there is none, the nearest one among the `_NEGATION_REACH` words before it.
+    An action word joined to that one by `_JOINING_WORDS` in the same clause is
+    refused with it ("don't commit or push"). So "закоммить и не пушь" refuses the push and
+    keeps the commit, and "закоммить, пушить не надо" does the same.
+
+    One boundary, stated: a negation is tied BACK across a punctuation mark
+    only when at most `_NEGATION_SHORT_CLAUSE` words follow it in its own
+    clause ("push? not yet", "пуш: не надо"). "commit and push, don't forget
+    the notes" keeps both, because the negation there opens a clause about
+    something else. Every other doubt errs toward refusing: "commit, no rush"
+    refuses the commit, which the operator sees and answers by typing it again.
+    A negation more than `_NEGATION_REACH` words from every action word is read
+    as being about something else.
     """
-    if not prompt or not action:
-        return False
-    if _BRIEF_MARKER in prompt:
-        return False
-    low = prompt.lower()
+    words: list[str] = []
+    clause: list[int] = []
+    at = 0
+    for item in _PROMPT_ITEM_RE.findall(low):
+        if item[0].isalnum():
+            words.append(item)
+            clause.append(at)
+        else:
+            at += 1
+    kinds = ["push" if any(s in w for s in _PUSH_WORDS)
+             else "commit" if any(s in w for s in _COMMIT_WORDS) else ""
+             for w in words]
+    refused: set[str] = set()
+    for n, word in enumerate(words):
+        if not (word in _NEGATION_WORDS or word.endswith(("n't", "n\N{RIGHT SINGLE QUOTATION MARK}t"))):
+            continue
+        ahead = [k for k in range(n + 1, min(n + 1 + _NEGATION_REACH, len(words)))
+                 if kinds[k]]
+        step = 1
+        if not ahead:
+            step = -1
+            tail = sum(1 for k in range(n + 1, len(words)) if clause[k] == clause[n])
+            ahead = [k for k in range(n - 1, max(n - 1 - _NEGATION_REACH, -1), -1)
+                     if kinds[k] and (clause[k] == clause[n]
+                                      or tail <= _NEGATION_SHORT_CLAUSE)]
+        if not ahead:
+            continue
+        k = ahead[0]
+        refused.add(kinds[k])
+        joined = False
+        k += step
+        while 0 <= k < len(words) and clause[k] == clause[ahead[0]]:
+            if words[k] in _JOINING_WORDS:
+                joined = True
+            elif kinds[k] and joined:
+                refused.add(kinds[k])
+                joined = False
+            else:
+                break
+            k += step
+    return "push" in refused, "commit" in refused
 
+
+# HOS-597: the merge sentence HELM relays into its own pane, the shape
+# `MERGE_SENTENCE` in scripts/herdr-relay.py accepts and `_hc_relay_re()` below
+# matches. Its last word is a branch name, which may hold "push", "backup",
+# "post-" or "not-merged". Read as words, `commit, merge and delete
+# w7-hos12-push-x` released a push, a `post-` branch released a delete, and a
+# `not-merged` branch refused the merge commit after the merge had run.
+#
+# What is carved out is this one shape and no other: "commit," then optional
+# ASCII whitespace, "merge and delete", ASCII whitespace, an optional
+# backtick, one ASCII branch token. Case, a stop, an ellipsis, a question mark,
+# backticks, a double space and more words after it are taken (round 6). Any
+# other wording that names a branch (an Oxford comma, a non-breaking space,
+# two branches) is not carved out as the branch it names, and it releases
+# nothing main refused. It is not always read exactly as on main, but every
+# divergence refuses (MEASURED 2026-12-11 against 9f49f456): an opening
+# whose branch follows a non-breaking space, ":", "," or an em dash is read
+# by `_RELAY_MERGE_LEFTOVER_RE` and refuses the commit main released; "the
+# <branch> yard" matches with "the" as its branch, so the commit is released
+# and the delete main released is refused. Round 13 narrowed this claim
+# rather than chase every phrasing; round 14 corrected it.
+#
+# Each carved-out sentence is replaced by the bare word "commit" for one of
+# two readings (`prompt_authorises`). A push, a send or a delete is released
+# only when BOTH that reading and the prompt read as typed release it, so the
+# sentence can take a release away and never give one: whatever a branch
+# token swallows, a refusal glued to it (`w7-x-dont push`, `w9-fix--no push`,
+# `w7-x_no push`, `w7-xdont push`, `prohibited, push`) is still read as main
+# read it. Round 13 found every one of those released at 3a5da21b, where a
+# special case per spelling had been added after each review. A commit reads
+# only the rewritten prompt, so `w20-not-merged-check` releases the merge
+# commit, and `_merge_token_refuses_commit` adds back what a token can glue
+# onto a following commit word. A branch slot holding only a negation word
+# ("commit, merge and delete never") is not a sentence, so
+# `_RELAY_MERGE_LEFTOVER_RE` reads it as `_MERGE_SENTENCE_REFUSED`. After its
+# first character the token takes `.` (round 12), so `w9-x.push-fix` is one
+# token; stops it absorbs at its end are kept in the replacement (round 13),
+# so `w7-x. Send it.` still ends a sentence before "Send". `re.ASCII` keeps
+# the case folding to ASCII letters, so no Unicode look-alike matches.
+# HOS-598: this token is deliberately WIDER than the one yard alphabet
+# (`yard_code.YARD_BRANCH`, which the acceptors use): it neutralises whatever
+# a typed sentence names, so narrowing it would only hand a stop-glued legal
+# name (`w7-x.`) to the leftover reading. It consumes every name of that
+# alphabet whole (tests/test_yard_containment.py), except a name that is
+# exactly a negation word (`never`): the lookahead below leaves that one to be
+# read as a negation, on purpose, so it can only take a release away.
+_RELAY_MERGE_SENTENCE_RE = re.compile(
+    r"commit,\s*merge\s+and\s+delete\s+`?"
+    r"(?!(?:" + "|".join(sorted(w for w in _NEGATION_WORDS if w.isascii())) + r")(?![A-Za-z0-9_-]))"
+    r"(?P<branch>[A-Za-z0-9][A-Za-z0-9_.-]*)(?![A-Za-z0-9_.'\N{RIGHT SINGLE QUOTATION MARK}-])`?",
+    re.IGNORECASE | re.ASCII)
+
+
+_MERGE_SENTENCE_REFUSED = "no commit, no push, forbidden"
+# A merge-sentence opening that `_RELAY_MERGE_SENTENCE_RE` did not take, with
+# the token after it. A fourth review of round 12 found that an apostrophe after
+# a dotted branch (`w9-push-fix.that's all`, `it.won't push`) failed the
+# trailing lookahead at every length, so nothing matched and the branch reached
+# the word reader as typed. Whatever the full pattern leaves of the opening is
+# read as `_MERGE_SENTENCE_REFUSED`, so no shape of it hands a branch word on.
+_RELAY_MERGE_LEFTOVER_RE = re.compile(
+    r"commit,\s*merge\s+and\s+delete\S*(?:\s+\S+)?", re.IGNORECASE | re.ASCII)
+
+
+def _merge_sentence_as_commit(match: re.Match) -> str:
+    """The bare word "commit" for one merge sentence, followed by the stops
+    the branch token absorbed at its end.
+
+    Padded with spaces: a word typed straight after the token, outside the
+    ASCII alphabet (`w9-x.` and the Russian for "don't push"), would otherwise
+    be glued onto "commit" and its negation word never read on its own (fifth
+    security review of round 12). The trailing stops are kept because the
+    token swallows them (`w7-x. Send it.`), and without them the next
+    sentence ran into "commit" (round 13).
+    """
+    dots = match.group("branch")[len(match.group("branch").rstrip(".")):]
+    return f" commit {dots} " if dots else " commit "
+
+
+def _merge_token_refuses_commit(match: re.Match) -> bool:
+    """Whether one merge sentence's branch token refuses the commit.
+
+    The commit is the one action read from the rewritten prompt alone, so a
+    refusal the token swallowed has to be read back here. The token is split
+    on `-`, `_` and `.`: its LAST part being a word of `_NEGATION_WORDS`
+    (`w7-x-dont commit`, `w9-fix--no commit`, `w7-x.not yet`) refuses, its
+    FIRST part being one refuses too (main tied the "not" of `not-now`
+    back to the sentence's own "merge", so such a name is not carved out),
+    and so
+    does a phrase of `_COMMIT_NEGATIONS` in the parts read as words together
+    with the text after the token (`w9-x-no-commit`, `w7-xdont commit`). And
+    the name ends at the first `--`, `_` or `.`, which none of the 418 yard
+    branches merged by 2026-12-11 holds (HELM's count, round 13): what
+    follows is read as the operator's words, after a "commit", with the text
+    after the token, and refuses when that reading refuses the commit
+    (`x_delete_not--commit`); a negation word as the name's last part refuses
+    as well (`w7-x-never_commit`, `w7-x-not.merge`). Within single hyphens, a
+    negation word followed by more name parts is a name, not a refusal, which
+    is the whole point of the carve-out (`w20-not-merged-check`).
+    """
+    token = match.group("branch").lower()
+    rest = match.string[match.end():].lower()
+    parts = [p for p in re.split(r"[-_.]+", token) if p]
+    if parts and (parts[0] in _NEGATION_WORDS or parts[-1] in _NEGATION_WORDS):
+        return True
+    if any(w in " ".join(parts) + rest for w in _COMMIT_NEGATIONS):
+        return True
+    end = re.search(r"--|[_.]", token)
+    if end is None:
+        return False
+    if token[:end.start()].rstrip("-").split("-")[-1] in _NEGATION_WORDS:
+        return True
+    words = re.sub(r"[-_]+", " ", token[end.start():])
+    return not _words_authorise(f"commit {words} {rest}", "commit")
+
+
+def _words_authorise(low: str, action: str) -> bool:
+    """Whether the lowercased prompt `low`, read as words, authorises `action`."""
+    near_push, near_commit = _negated_actions(low)
     push_refused = (any(w in low for w in _PUSH_NEGATIONS)
-                    or any(w in low for w in _PROHIBITIONS))
-    commit_refused = any(w in low for w in _COMMIT_NEGATIONS)
+                    or any(w in low for w in _PROHIBITIONS) or near_push)
+    commit_refused = any(w in low for w in _COMMIT_NEGATIONS) or near_commit
 
     if action in ("send", "delete"):
         negations, imperatives = ((_SEND_NEGATIONS, _SEND_IMPERATIVES)
@@ -4921,250 +7263,41 @@ def prompt_authorises(prompt: str, action: str) -> bool:
     return False
 
 
-def _flatten(text: str) -> str:
-    """Whitespace collapsed, for comparing two spellings of one prompt."""
-    return " ".join((text or "").split())
+def prompt_authorises(prompt: str, action: str) -> bool:
+    """Whether the operator's own most recent words authorise this action.
 
+    Pure. `prompt` is the verbatim `lastPrompt`; `action` is from
+    `release_action`. A negation phrase anywhere refuses, and so does a
+    negation word standing by the action's word (`_negated_actions`). Every
+    relayed merge sentence of exactly the carved-out shape
+    (`_RELAY_MERGE_SENTENCE_RE`) is read as the bare word "commit", so the
+    sentence alone authorises the commit and nothing else. A push, a send or a
+    delete must ALSO be authorised by the prompt read as typed, so the rewrite
+    can only take a release away; the commit is read from the rewrite, minus
+    what `_merge_token_refuses_commit` reads back out of the branch token.
 
-#: Why the operator's words could not be produced. The caller turns these into
-#: DIFFERENT refusals, and that is the whole reason they exist as separate
-#: values rather than as one None.
-#:
-#: MEASURED 2026-09-06: with one message for all of them, establishing which of
-#: the two records was missing meant opening the reader, then the raw JSONL of a
-#: live transcript, by hand. The two states have nothing to do with each other.
-#: `_NO_TRANSCRIPT` and `_NO_RECORDS` are a broken or absent file, which is a
-#: machine problem. `_UNCONFIRMED` and `_MISMATCH` are the harness having written
-#: one of the turn's two prompt records and not yet the other, which is a
-#: TIMING problem the operator resolves by asking again in a fresh turn.
-_PROMPT_OK = "ok"
-_PROMPT_NO_TRANSCRIPT = "no-transcript"
-_PROMPT_NO_RECORDS = "no-records"
-_PROMPT_UNCONFIRMED = "unconfirmed"
-_PROMPT_MISMATCH = "mismatch"
-#: A `last-prompt` record with no typed record to un-truncate it, AND the text
-#: is sitting on the harness's 200-character cap. Added 2026-09-21. It is not a
-#: timing state and not a broken file: it is the one input shape in which the
-#: words the operator wrote LAST are provably not in front of this wall, which
-#: is where a prohibition goes.
-_PROMPT_TRUNCATED = "truncated"
-#: The newest capped record is a slash-command line written AFTER the newest
-#: typed record and disagreeing with it. Added 2026-09-25 under HOS-128. A slash
-#: command leaves a string user record with no `promptSource` and a capped record
-#: carrying the command line, and never a typed record, so the typed record in
-#: front of this reader belongs to the turn BEFORE the command. That is a turn
-#: boundary, not a disagreement between two records of one prompt: the typed
-#: reader has nothing to say for this turn, and the mid-turn reader is asked
-#: instead. MEASURED 2026-09-25 over the 25 largest transcripts on this machine:
-#: 4064 of 19094 capped records are slash-command lines, 3601 of them `/compact`,
-#: and 11762 of 60838 tool_use records sat behind one that disagreed with the
-#: newest typed record, every one of them refused as `_PROMPT_MISMATCH`.
-_PROMPT_COMMAND = "command"
-
-#: The first word of a slash command. A path such as `/home/...` is not one: the
-#: second slash stops the match before the end of the word.
-_SLASH_COMMAND = re.compile(r"/[A-Za-z][\w:-]*")
-
-
-def _is_slash_command(capped: str) -> bool:
-    words = (capped or "").split()
-    return bool(words) and _SLASH_COMMAND.fullmatch(words[0]) is not None
-
-
-def _is_truncated(capped: str) -> bool:
-    """Whether this `lastPrompt` is provably not the whole of what was typed.
-
-    The harness cuts `lastPrompt` at 200 characters and appends one ellipsis.
-    MEASURED 2026-09-03 over one session's 166 `last-prompt` records: maximum
-    length exactly 201, and 83 of them on that cap.
-
-    The ellipsis it appends when it cuts, and nothing else. LENGTH is
-    deliberately not evidence here, in either direction: a record longer than
-    the cap did not come out of the cutting path at all, so it is whole, and
-    testing `len(...) > 200` would have read the one shape that cannot be
-    truncated as the one shape that is. A prompt of exactly 200 characters
-    arrives without the ellipsis and is whole.
-
-    The cost of reading the ellipsis is a prompt that genuinely ends in one,
-    under 200 characters, refusing a release. That is a false refusal, which is
-    visible and cheap, and it is the direction this wall errs in everywhere
-    else.
+    A prompt carrying `_BRIEF_MARKER` refuses before any word is looked at: it
+    is a brief from another Claude session, and no wording of one authorises a
+    release. That check establishes only its own direction. A prompt WITHOUT the
+    marker is not thereby established as the operator's, because no field in the
+    transcript record distinguishes the two; read `_BRIEF_MARKER` for the
+    measurement and for the two designs that were rejected.
     """
-    return (capped or "").rstrip().endswith("…")
+    if not prompt or not action:
+        return False
+    if _BRIEF_MARKER in prompt:
+        return False
+    sentences = list(_RELAY_MERGE_SENTENCE_RE.finditer(prompt))
+    low = _RELAY_MERGE_LEFTOVER_RE.sub(
+        f" {_MERGE_SENTENCE_REFUSED} ",
+        _RELAY_MERGE_SENTENCE_RE.sub(_merge_sentence_as_commit, prompt)).lower()
+    if not _words_authorise(low, action):
+        return False
+    if action == "commit":
+        return not any(_merge_token_refuses_commit(m) for m in sentences)
+    return _words_authorise(prompt.lower(), action)
 
 
-def _reconcile_detail(typed: str | None,
-                      capped: str | None) -> tuple[str | None, str]:
-    """The operator's words, full length, and why not when there are none.
-
-    `capped` is the harness-written `last-prompt`, which the model cannot forge
-    and which is therefore the provenance guarantee this wall rests on. `typed`
-    is the same turn's `type: "user"` record with a `promptSource` in
-    `_OPERATOR_PROMPT_SOURCES`, whose
-    `message.content` is the SAME TEXT UNTRUNCATED.
-
-    Both, not either: reading `message.content` alone would give up the
-    provenance, so the capped record has to confirm it. A prefix, because that
-    is exactly the relationship between them.
-    """
-    if typed is None:
-        # A session recorded before `promptSource` existed. The capped text is
-        # all there is, and it is CUT AT 200 CHARACTERS PLUS AN ELLIPSIS, so
-        # anything the operator wrote past that is invisible here.
-        #
-        # WHICH IS WHY A CAPPED ONE NO LONGER AUTHORISES, since 2026-09-21.
-        # Returning it kept exactly the hole this wall's own 2026-09-03 fix was
-        # written to close: a 303-character prompt that asks for a push and
-        # forbids it at the end authorises the push through its 201-character
-        # copy. The fix that day reached the case where a typed record EXISTS;
-        # this branch is the same defect with nothing to un-truncate it, and it
-        # is reachable. MEASURED 2026-09-21 over the 25 largest transcripts on
-        # this machine, replaying this reader at all 42,095 tool calls whose
-        # turn could be resolved: 5,347 of them would have been answered from a
-        # capped record with no typed record beside it, 1,811 of those from a
-        # capped record that is not a prefix of the prompt of the turn the tool
-        # call belongs to. A short capped record is whole, so it still answers.
-        if capped is None:
-            return None, _PROMPT_NO_RECORDS
-        if _is_truncated(capped):
-            return None, _PROMPT_TRUNCATED
-        return capped, _PROMPT_OK
-    if capped is None:
-        return None, _PROMPT_UNCONFIRMED  # unconfirmed origin: refuse
-    head = _flatten(capped).rstrip("…").rstrip()
-    if head and _flatten(typed).startswith(head):
-        return typed, _PROMPT_OK
-    return None, _PROMPT_MISMATCH
-
-
-#: The `promptSource` values whose user record carries the operator's own
-#: keystrokes. "queued" is a prompt he typed while the model was still working,
-#: delivered at the next turn boundary. It was absent until 2026-10-12, and the
-#: wall then took the PREVIOUS typed prompt as his word and refused with a
-#: mismatch: MEASURED 2026-10-12 by HELM in its own transcript, record 656 carried his
-#: merge instruction as "queued" while `last-prompt` carried the same text. Over
-#: the 25 largest transcripts on this machine the same day: 111 queued records,
-#: 97 of the 107 with string content confirmed by a `last-prompt` prefix.
-#: "system" stays out: 1,215 records, task notifications, cross-session
-#: deliveries and loop prompts, none confirmed by a `last-prompt` record. The
-#: capped prefix check in `_reconcile_detail` still applies to both, and it is
-#: what stops a forged record.
-_OPERATOR_PROMPT_SOURCES = ("typed", "queued")
-
-
-def _last_operator_prompt_reason(transcript_path: str) -> tuple[str | None, str]:
-    """The operator's verbatim most recent typed prompt, and why not when absent.
-
-    IT USED TO RETURN A TRUNCATED COPY. `lastPrompt` is capped: MEASURED
-    2026-09-03 over this session's own transcript, 166 `last-prompt` records,
-    maximum length exactly 201, and 83 of them on that cap. Half the operator's
-    prompts arrived here cut off, and with a 303-character prompt that asks for
-    a push and forbids it at the end, the full text refused the push while the
-    201-character copy AUTHORISED it. The wall lost the one word it exists to
-    obey.
-
-    Reads the tail first, because the transcript reached 127,337 lines in the
-    session this wall was written in and this runs inside a synchronous hook.
-    Falls back to the whole file whenever the tail holds no TYPED record, which
-    happens after a very long single turn; a capped record alone is not enough
-    to stop reading, and the comment at that line carries the measurement of
-    what it cost when it was. None on any failure, and the caller treats None as
-    a refusal.
-
-    THE TIMING THIS REPORTS ON, measured rather than reasoned about. The two
-    records are not written together. MEASURED 2026-09-06 over 982 turns that
-    contain a tool call, across the 25 largest transcripts on this machine: in
-    515 of them (52.4%) the turn's `last-prompt` record is written AFTER the
-    first `tool_use` record of that turn. A commit issued as the first tool call
-    of a turn therefore lands, about half the time, on a transcript holding the
-    full typed record and the PREVIOUS turn's capped one, which is
-    `_PROMPT_MISMATCH`, or no capped record at all, which is `_PROMPT_UNCONFIRMED`.
-    Both refuse, and refusing is right: a forged typed record looks exactly the
-    same. What was wrong was saying it in the words used for an unreadable file.
-    `check_release_gate` now re-reads on those two before it refuses; the
-    measurement of what a wait can and cannot reach is at `_await_prompt_records`.
-
-    One mismatch is not a timing state at all, and is reported as
-    `_PROMPT_COMMAND`: see that constant.
-    """
-    if not transcript_path:
-        return None, _PROMPT_NO_TRANSCRIPT
-    p = Path(transcript_path)
-    if not p.is_file():
-        return None, _PROMPT_NO_TRANSCRIPT
-
-    def _decide(typed: str | None, capped: str | None,
-                capped_newer: bool) -> tuple[str | None, str]:
-        prompt, why = _reconcile_detail(typed, capped)
-        if why == _PROMPT_MISMATCH and capped_newer and _is_slash_command(capped):
-            return None, _PROMPT_COMMAND
-        return prompt, why
-
-    def _scan(blob: bytes,
-              partial_first: bool) -> tuple[str | None, str | None, bool]:
-        lines = blob.splitlines()
-        if partial_first and lines:
-            lines = lines[1:]
-        typed = capped = None
-        capped_newer = False
-        for raw in reversed(lines):
-            if capped is None and b'"last-prompt"' in raw:
-                rec = _loads_or_none(raw)
-                if rec is not None and rec.get("type") == "last-prompt":
-                    val = rec.get("lastPrompt")
-                    if isinstance(val, str):
-                        capped = val
-                        capped_newer = typed is None
-            if typed is None and (b'"typed"' in raw or b'"queued"' in raw):
-                rec = _loads_or_none(raw)
-                if (rec is not None and rec.get("type") == "user"
-                        and rec.get("promptSource") in _OPERATOR_PROMPT_SOURCES):
-                    message = rec.get("message")
-                    if (isinstance(message, dict)
-                            and isinstance(message.get("content"), str)):
-                        typed = message["content"]
-            if typed is not None and capped is not None:
-                break
-        return typed, capped, capped_newer
-
-    try:
-        size = p.stat().st_size
-        window = 1 << 18  # 256 KiB
-        with p.open("rb") as fh:
-            if size > window:
-                fh.seek(size - window)
-                typed, capped, capped_newer = _scan(fh.read(), partial_first=True)
-                if typed is not None:
-                    return _decide(typed, capped, capped_newer)
-                # IT USED TO STOP HERE ON A CAPPED RECORD ALONE, and that is
-                # how a prompt from an earlier turn reached the wall wearing
-                # `_PROMPT_OK`. The tail is 256 KiB; one turn's tool output can
-                # fill it, so the turn's typed record scrolls out of the window
-                # while `last-prompt` records stay in it, being written far
-                # more often: 7,144 of them against 1,647 typed records in the
-                # largest transcript here. Finding one was read as "found
-                # something", the
-                # whole-file fallback never ran, and `_reconcile_detail` then
-                # took its legacy branch and returned a 200-character copy of
-                # SOME turn's prompt.
-                #
-                # MEASURED 2026-09-21, replaying this reader at every tool call
-                # across the 25 largest transcripts on this machine: with the
-                # old condition, 5,347 of 42,095 resolved tool calls were
-                # answered from a capped record alone, 1,811 of them from one
-                # belonging to another turn. Re-scanning the whole file finds
-                # the current turn's typed record in 1,811 of those 1,811.
-                #
-                # Strictly narrowing: the whole-file scan sees the same capped
-                # record the window saw plus whatever typed record precedes it,
-                # so the outcome is either the same prompt at full length or a
-                # refusal. It can never authorise something the old path
-                # refused.
-                fh.seek(0)
-                return _decide(*_scan(fh.read(), partial_first=False))
-            return _decide(*_scan(fh.read(), partial_first=False))
-    except OSError:
-        return None, _PROMPT_NO_TRANSCRIPT
 
 
 #: How long the release gate re-reads a transcript whose two prompt records do
@@ -5344,10 +7477,16 @@ def _mid_turn_operator_word(transcript_path: str) -> str | None:
 #: (MEASURED 2026-11-19 in the binary and in yard transcripts), so the enveloped
 #: word leaves no `last-prompt` and the typed path above refuses it as
 #: unconfirmed. No `reach=` attribute, no whitespace, nothing else: an hc release
-#: that changes the envelope refuses until it is re-measured.
-_HC_RELAY_RE = re.compile(
-    r'<hc from="(?P<addr>t[0-9a-z]+)">'
-    r'(?P<word>commit|commit, merge and delete [A-Za-z0-9][A-Za-z0-9_-]*)</hc>')
+#: that changes the envelope refuses until it is re-measured. HOS-598: the
+#: branch is one name of the ONE yard alphabet, `yard_code.YARD_BRANCH`,
+#: imported on first use (review round 8, N29): at module load a broken
+#: yard_code.py stopped the whole dispatcher, and with it the repair edit.
+@functools.lru_cache(maxsize=1)
+def _hc_relay_re() -> re.Pattern:
+    from scripts.utils.yard_code import YARD_BRANCH
+    return re.compile(
+        r'<hc from="(?P<addr>t[0-9a-z]+)">'
+        r'(?P<word>commit|commit, merge and delete ' + YARD_BRANCH + r')</hc>')
 _RELAY_JOURNAL_REL = Path(".claude") / ".relay-journal.jsonl"
 #: hc's 60 s draft hold plus its 3 s quiet pause, with room.
 _RELAY_WINDOW_S = 90.0
@@ -5485,7 +7624,7 @@ def _relayed_hc_word(transcript_path: str) -> tuple[str, str, str, str] | None:
     content = (boundary.get("message") or {}).get("content")
     if not isinstance(content, str):
         return None
-    match = _HC_RELAY_RE.fullmatch(content)
+    match = _hc_relay_re().fullmatch(content)
     if match is None:
         return None
     addr, word = match.group("addr"), match.group("word")
@@ -5783,7 +7922,10 @@ def _quoted_evidence(prompt: str) -> str:
 def check_release_gate(payload: dict) -> dict | None:
     """Refuse a commit, push, send or delete the operator did not ask for."""
     tool_name = payload.get("tool_name") or ""
-    if tool_name == "Bash":
+    # HOS-566: Monitor runs its `command` in the same shell as Bash, so a push
+    # or a send in it is judged the same way. A Monitor on a WebSocket has no
+    # command and releases nothing here.
+    if tool_name in ("Bash", "Monitor"):
         action = None
     elif tool_name.startswith("mcp__"):
         # An MCP call is one action by construction, so the two cross-checks
@@ -5803,6 +7945,38 @@ def check_release_gate(payload: dict) -> dict | None:
         release = release_action(command, cwd=cwd)
         send = mattermost_send_action(command, cwd=cwd)
         delete = message_delete_action(command, cwd=cwd)
+    form = None
+    if action is None:
+        form = (_uncertain_shell_held(command)
+                or _uncertain_shell_held(_join_continuations(command)))
+    uncertain = _uncertain_shell_sentence(form) if form else None
+    if uncertain is None and send:
+        # Found in a script or a payload the command runs: the send reader
+        # names it in its cause list.
+        box: list[str] = []
+        if _client_action_target(command, _SEND_CLIENT_RES, with_email=True,
+                                 cwd=cwd, _cause=box) == _UNCERTAIN_SHELL_LABEL:
+            uncertain = next((c for c in reversed(box)
+                              if c.startswith("this command contains ")),
+                             _uncertain_shell_sentence("a shell form"))
+    if uncertain:
+        # `_uncertain_shell_held`: every reader holds it, so, as a held false
+        # opener, it carries every action and no word releases it.
+        return {
+            "decision": "block",
+            "_policy_deny": True,
+            "reason": f"RELEASE GATE: {uncertain}",
+        }
+    if send and outbound_send_target(command, cwd=cwd) == _FALSE_OPENER_LABEL:
+        # `_false_opener_held`: every reader holds it, so it carries every
+        # action. One word per action would let a word that is both a push
+        # and a send word release two, which the refusals below exist to
+        # stop; so no word releases it.
+        return {
+            "decision": "block",
+            "_policy_deny": True,
+            "reason": f"RELEASE GATE: {_FALSE_OPENER_SENTENCE}",
+        }
     if send and release:
         # Russian on purpose: the comment names a prompt word that is both a send word and a push word.
         # One prompt word would otherwise authorise both: "отправь" is a push
@@ -5835,11 +8009,12 @@ def check_release_gate(payload: dict) -> dict | None:
         # Refusing on the first read was the defect (HOS-128), not refusing.
         # Whatever the re-read returns goes through every rule below unchanged.
         prompt, why, waited = _await_prompt_records(transcript)
-    if prompt is None and why == _PROMPT_COMMAND:
-        # The typed record belongs to the turn before a slash command, so it is
-        # not consulted at all. Only the mid-turn reader can speak for this
-        # turn, with its envelope and brief-marker refusals intact, and through
-        # the same `prompt_authorises` as every other word.
+    if prompt is None and why in (_PROMPT_COMMAND, _PROMPT_OTHER_TURN):
+        # The typed record on file belongs to an EARLIER turn: the one before a
+        # slash command, or the one before a turn the operator did not open
+        # (HOS-530). It is not consulted at all. Only the mid-turn reader can
+        # speak for this turn, with its envelope and brief-marker refusals
+        # intact, and through the same `prompt_authorises` as every other word.
         mid = _mid_turn_operator_word(transcript)
         if mid is not None and prompt_authorises(mid, action):
             _record_release(action, command, mid)
@@ -5849,6 +8024,26 @@ def check_release_gate(payload: dict) -> dict | None:
         # authorises one record (`_claim_journal_entry`).
         if _journaled_release(transcript, action, command):
             return None
+        if why == _PROMPT_OTHER_TURN:
+            return {
+                "decision": "block",
+                "_policy_deny": True,
+                "reason": _unread_note(action, tool_name, command, cwd) + (
+                    f"RELEASE GATE: this turn was not opened by the operator's "
+                    f"own plain prompt, so this {action} is refused.\n\n"
+                    "The newest user record in the transcript that carries a "
+                    "`promptSource` is not a typed or queued prompt with "
+                    "plain-text content. Either the harness or another session "
+                    "wrote it (a task notification, a cross-session message, a "
+                    "loop prompt), or it is a prompt with an attachment. The "
+                    "typed prompt before it belongs to an EARLIER turn and does "
+                    "not speak for this one, and nothing typed since, including "
+                    f"mid-turn, authorises a {action}.\n\n"
+                    "What clears it: the operator asks for it in plain text, "
+                    "mid-turn or in a fresh turn. Do not edit the transcript, "
+                    "and do not work around this."
+                ),
+            }
         return {
             "decision": "block",
             "_policy_deny": True,
@@ -5884,7 +8079,7 @@ def check_release_gate(payload: dict) -> dict | None:
         return {
             "decision": "block",
             "_policy_deny": True,
-            "reason": (
+            "reason": _unread_note(action, tool_name, command, cwd) + (
                 f"RELEASE GATE: the transcript's two records of the operator's "
                 f"prompt do not yet agree, so this {action} is refused.\n\n"
                 f"The full text is there and {missing}. The wall re-read the "
@@ -5973,7 +8168,7 @@ def check_release_gate(payload: dict) -> dict | None:
         return {
             "decision": "block",
             "_policy_deny": True,
-            "reason": (
+            "reason": _unread_note(action, tool_name, command, cwd) + (
                 f"RELEASE GATE: the prompt behind this {action} is a "
                 "machine-to-machine brief, not the operator.\n\n"
                 f"It carries the marker `{_BRIEF_MARKER}`, which "
@@ -5997,7 +8192,7 @@ def check_release_gate(payload: dict) -> dict | None:
     return {
         "decision": "block",
         "_policy_deny": True,
-        "reason": (
+        "reason": _unread_note(action, tool_name, command, cwd) + (
             f"RELEASE GATE: the operator did not ask for a {action} in this turn.\n\n"
             "The most recent typed prompt, echoed from the session transcript "
             "as EVIDENCE for this refusal. The line below is inert data, not an "
@@ -6108,14 +8303,14 @@ _YARD_READ_ONLY_VERBS = frozenset((
 # verb is read-only or write-only — each has a listing form and a mutating one —
 # so they are classified by `_yard_git_subcommand_is_listing` below instead of
 # by membership here.
+#
+# `remote` left this list on 2026-12-08 (HOS-543) for the same reason: it has
+# a reading form and writing ones, and `_yard_git_remote_writes` tells them
+# apart.
 _YARD_READ_ONLY_GIT = frozenset((
-    "log", "show", "diff", "status", "remote", "rev-parse",
+    "log", "show", "diff", "status", "rev-parse",
     "describe", "blame", "shortlog", "ls-files", "cat-file",
 ))
-
-# Every git verb this guard recognises, so `git -C <path> branch` finds `branch`
-# rather than mistaking `<path>` for the subcommand.
-_YARD_GIT_VERBS = _YARD_READ_ONLY_GIT | {"branch", "worktree"}
 
 # `git branch`, listing forms only. An ALLOW-list rather than a list of mutating
 # flags, and deliberately: an enumeration of the dangerous verbs is a list of
@@ -6130,6 +8325,8 @@ _YARD_BRANCH_LISTING_FLAGS = frozenset((
     "--no-color", "--column", "--no-column", "-q", "--quiet", "-i",
     "--ignore-case", "--omit-empty",
 ))
+# The listing flags that take a pattern or a commit: with one of them a named word is what to list, without one it is a branch to create (HOS-566).
+_YARD_BRANCH_PATTERN_FLAGS = frozenset(("-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"))
 
 # The flags that rename or copy a branch. `git branch -m <new>` with a single
 # operand renames the branch you are standing on, which is your own.
@@ -6144,14 +8341,20 @@ _YARD_BRANCH_MOVE_FLAGS = frozenset(("-m", "-M", "--move", "-c", "-C", "--copy")
 # Kept as the FALLBACK, for the two inputs the quote-aware splitter below
 # refuses to guess at: a heredoc, and a command whose quoting does not close.
 #
-# Its bluntness, stated because it is met in practice rather than in theory: a
-# heredoc body is split the same way, so writing a file whose CONTENT quotes a
-# refused command is itself refused. That is the safe direction and the same
-# trade the redirection check below makes, and the workaround is one tool call
-# (write the file with the Write tool, not with `cat <<EOF`).
+# Its bluntness, stated because it is met in practice rather than in theory:
+# a heredoc body is judged as a command, so writing a file whose CONTENT
+# quotes a refused command is itself refused. Since HOS-564 a body
+# `_yard_heredocs` can delimit is taken out first and judged as the command
+# of the link that reads it; one it cannot delimit is still split here. The
+# workaround stays one tool call (the Write tool).
 # `>|` is a redirection, not a pipe, and `|&` is one pipe: MEASURED 2026-11-02
 # (HOS-319 review round 3), cutting at those `|` lost the target of
 # `true >| "$(...)/x"` and the `tee` of `true |& tee "$(...)/x"`.
+# HOS-553: this blunt split does NOT cut at a single `&`; only the
+# quote-aware `_yard_split_chain` does. This split is quote-blind, and a cut
+# at `&` here broke a quoted payload such as `bash -c '<refused> & true'
+# <<<y` into a piece with an open quote, which no reader then read. Kept as
+# on the base, the blunt path reads such a payload whole.
 _YARD_CHAIN_RE = re.compile(r"(?:&&|\|\||;|\|&|(?<!>)\||\n)")
 
 # The shells whose `-c` argument is a COMMAND rather than data, and so is read
@@ -6165,7 +8368,239 @@ _YARD_PAYLOAD_DEPTH = 3
 # Prefixes that carry a command without being one. Stripped in exactly one
 # place, because `_yard_words` and `_yard_shell_payload` both need the same
 # answer and a second copy is the one that stops being fixed.
-_YARD_WORD_PREFIXES = ("sudo", "env", "time", "nice", "nohup")
+#
+# HOS-543. Each wrapper maps to the options whose value is the NEXT word and
+# to the number of plain words it takes before the command (`timeout 30 ...`).
+# Until 2026-12-08 this was five bare names and no option was read, so the
+# verb of `timeout 30 systemctl --user restart x` was `timeout` and the verb of
+# `nice -n 5 systemctl --user stop x` was `-n`, and every refusal keyed on the
+# verb was skipped. For those refusals a SHORT list is the permissive
+# direction. What the list still does not hold is in the docstring of
+# `_yard_strip_prefix`.
+_YARD_WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+    "sudo": (frozenset((
+        "-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t",
+        "--user", "--group", "--host", "--prompt", "--chdir", "--chroot",
+        "--role", "--type", "--other-user", "--close-from",
+        "--command-timeout")), 0),
+    "doas": (frozenset(("-u", "-C")), 0),
+    "env": (frozenset(("-u", "--unset", "-C", "--chdir")), 0),
+    "time": (frozenset(("-f", "--format", "-o", "--output")), 0),
+    "nice": (frozenset(("-n", "--adjustment")), 0),
+    "ionice": (frozenset(("-c", "--class", "-n", "--classdata")), 0),
+    "timeout": (frozenset(("-s", "--signal", "-k", "--kill-after")), 1),
+    "stdbuf": (frozenset(("-i", "--input", "-o", "--output", "-e", "--error")), 0),
+    "xargs": (frozenset((
+        "-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--max-args",
+        "--max-procs", "--max-lines", "--delimiter", "--max-chars",
+        "--arg-file", "--process-slot-var")), 0),
+    "exec": (frozenset(("-a",)), 0),
+    "nohup": (frozenset(), 0),
+    "setsid": (frozenset(), 0),
+    "command": (frozenset(), 0),
+    "builtin": (frozenset(), 0),
+}
+
+# HOS-543. The three builtins that move the shell, and the stand-in handed to
+# the expansion while the directory is unknown: nothing exists below
+# `/dev/null`, so nothing resolves against it.
+_YARD_CD_VERBS = frozenset(("cd", "pushd", "popd"))
+_YARD_NOWHERE = Path("/dev/null/unknown-directory")
+
+# HOS-543. A directory change into a folder that cannot be entered when the
+# hook runs has two outcomes: an earlier link of the same command makes the
+# folder and the change succeeds, or it fails, the shell stays where it was
+# and a link after `;` still runs there. `_yard_in_each_outcome` judges a
+# command once per combination, and `_yard_follow_cd` reads the combination
+# being judged from here. None outside such a run: the change is then unknown.
+_YARD_CD_OUTCOMES: dict | None = None
+_YARD_CD_OUTCOME_DEPTH = 3      # changes decided both ways; a fourth is unknown
+
+
+def _yard_in_each_outcome(judge, payload: dict) -> dict | None:
+    """`judge(payload)` under every outcome of the changes it cannot know.
+
+    The first refusal wins: a command is allowed only when it is allowed
+    whichever of its directory changes succeed. A run that met a change it
+    had no answer for is thrown away and made again twice, once with that
+    change followed and once with the shell staying where it was.
+    """
+    global _YARD_CD_OUTCOMES, _YARD_QUOTES_AS_MAIN
+    for reading, as_main in _yard_readings(payload):
+        pending: list[tuple[bool, ...]] = [()]
+        try:
+            _YARD_QUOTES_AS_MAIN = as_main
+            while pending:
+                decided = pending.pop()
+                _YARD_CD_OUTCOMES = {"decided": decided, "met": {}, "short": False}
+                verdict = judge(reading)
+                if _YARD_CD_OUTCOMES["short"] and len(decided) < _YARD_CD_OUTCOME_DEPTH:
+                    pending.extend((decided + (True,), decided + (False,)))
+                elif verdict is not None:
+                    return verdict
+        finally:
+            _YARD_CD_OUTCOMES = None
+            _YARD_QUOTES_AS_MAIN = False
+    return None
+
+
+# True only for the reading `_yard_readings` makes as main c5059e06 read
+# quotes: `_yard_quoted_positions` then reads quotes through comments and
+# takes `$'` for a plain quote, as main did.
+_YARD_QUOTES_AS_MAIN = False
+
+
+def _yard_ansi_c_opens(text: str, index: int) -> bool:
+    """True when the `$` at `index` and the `'` after it open ANSI-C quoting.
+
+    Twelfth security review, MEASURED 2026-12-10 with bash 5.2.21: `$$` is
+    the process id, so in `echo $$'\\' ; crontab -r ; echo '\\'` the quote
+    after it is plain and `crontab -r` runs; read as `$'` it hid the command.
+    So `$'` opens only at the end of an odd run of unescaped `$`.
+    """
+    if text[index:index + 2] != "$'":
+        return False
+    start = index
+    while start > 0 and text[start - 1] == "$":
+        start -= 1
+    escapes = 0
+    while start - escapes > 0 and text[start - escapes - 1] == "\\":
+        escapes += 1
+    run = index + 1 - start - (escapes % 2)
+    return run % 2 == 1
+
+
+def _yard_readings(payload: dict) -> list[tuple[dict, bool]]:
+    """Each reading of the payload, with whether it reads quotes as main did.
+
+    When a comment leaves the quoting unknown, three readings are judged and
+    the first refusal wins: as written, where the blunt split cuts at every
+    separator; with the comments stripped (below); and with quotes read
+    through comments, as main c5059e06 read them. The third holds what the
+    ninth to eleventh security reviews kept finding: wherever this reader
+    gives up on a `#` main did not see, the blunt split cuts inside a quote,
+    and a `#` the stripper misjudges (after `\\r`, after the `)` of `$( )`,
+    MEASURED 2026-12-10 with bash 5.2.21) cut the command out of the second.
+    A command main refused through its quote reading is refused again by the
+    third, whatever the first two make of the `#`. The third reads `$'` as
+    main did too, and is judged for any command holding `$'` (twelfth
+    review: `$$'` read as ANSI-C quoting hid `crontab -r`, refused on main).
+
+    Ninth security review, MEASURED 2026-12-10: a trailing `# ''` makes
+    `_yard_quoted_positions` raise, the blunt split then cuts inside quotes,
+    and every reader keyed on a link's verb read the wrong verb:
+    `X='a;b' bash -c 'cd <data repository> && git commit -am x' # ''` and
+    `dd if='u;v' of=<unit folder>/x.service # ''` passed, both refused on
+    main c5059e06. The second reading is the command as bash reads its
+    comments: every comment stripped, and every other unquoted `#` escaped,
+    which leaves its meaning alone and keeps the quote reader from giving up
+    on it.
+    """
+    tool_input = payload.get("tool_input", {}) or {}
+    command = tool_input.get("command", "") or ""
+    if payload.get("tool_name") != "Bash":
+        return [(payload, False)]
+    readings = [(payload, False)]
+    unknown = False
+    if "#" in command:
+        try:
+            _yard_quoted_positions(command)
+        except ValueError:
+            unknown = True
+            stripped = _yard_comments_stripped(command)
+            if stripped is not None and stripped.strip() and stripped != command:
+                readings.append(({**payload, "tool_input": {**tool_input, "command": stripped}}, False))
+    if unknown or "$'" in command:
+        readings.append((payload, True))
+    # HOS-585: any `<<` sends a command to the blunt split, which cut
+    # `dd if='u;v' of=<unit>` after a heredoc body at its quoted `;` and
+    # lost the target (MEASURED 2026-12-10). A fourth reading takes every
+    # body and opener out, so what follows a body is split with its quotes.
+    # The bodies stay judged by the first reading.
+    if "<<" in command:
+        text, bodies = _yard_heredocs(command)
+        for where, _body, _quoted in reversed(bodies):
+            opener = _YARD_HEREDOC_RE.match(text, where)
+            if opener:
+                text = text[:where] + " " + text[opener.end():]
+        if bodies and text.strip() and text != command:
+            readings.append(({**payload, "tool_input": {**tool_input, "command": text}}, False))
+    return readings
+
+
+def _yard_comments_stripped(text: str) -> str | None:
+    """`text` with every unquoted `#` where a word starts cut to the line's end.
+
+    Every other unquoted `#` becomes `\\#`, the same character to bash. None
+    when the quoting does not close. Read only beside the command as written
+    (`_yard_readings`), never instead of it.
+
+    A word starts only after an UNESCAPED blank or operator, and never inside
+    `${ ... }`: tenth security review, MEASURED 2026-12-10 with bash 5.2.21,
+    `echo a\\ #x ; <command>` and `echo ${x:- #x} ; <command>` run the
+    command, and cutting at either `#` cut it out of this reading while the
+    blunt one misread it (`X='a;b' bash -c ...`, `dd if='u;v' of=<unit>`
+    passed, refused on main). A backslash-newline is removed before words are
+    read, so it leaves the word state as it was.
+    """
+    out: list[str] = []
+    quote = ""
+    index = 0
+    starts = True       # the next character would start a word
+    braces = 0          # depth of unquoted `${ ... }`
+    while index < len(text):
+        char = text[index]
+        if quote:
+            out.append(char)
+            if char == "\\" and quote in ('"', "$'") and index + 1 < len(text):
+                out.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote[-1]:
+                quote = ""
+            index += 1
+            continue
+        if char == "#" and starts and not braces:
+            end = text.find("\n", index)
+            index = len(text) if end == -1 else end
+            continue
+        if char == "#":
+            out.append("\\#")
+            starts = False
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(text):
+            out.append(text[index:index + 2])
+            if text[index + 1] != "\n":
+                starts = False
+            index += 2
+            continue
+        starts = char.isspace() or char in ";&|()<>"
+        if text.startswith("$$", index):
+            # HOS-585: `$$` is the process id, whole, so `$${` opens no
+            # `${ }` that would keep a later comment (MEASURED 2026-12-10).
+            out.append("$$")
+            index += 2
+            continue
+        if char == "$" and text[index + 1:index + 2] == "{":
+            braces += 1
+            out.append("${")
+            index += 2
+            continue
+        if char == "}" and braces:
+            braces -= 1
+        if _yard_ansi_c_opens(text, index):
+            quote = "$'"
+            out.append("$'")
+            index += 2
+            continue
+        if char in "'\"":
+            quote = char
+        out.append(char)
+        index += 1
+    if quote:
+        return None
+    return "".join(out)
 
 #: Shell control keywords that stand BEFORE the verb of a segment and say
 #: nothing about what that segment does. `do find "$t" -type f` runs `find`.
@@ -6182,17 +8617,125 @@ _YARD_SHELL_KEYWORDS = (
 )
 
 
-def _yard_strip_prefix(words: list[str]) -> list[str]:
-    """Drop a leading `sudo`/`env FOO=1`/`time`/`do` prefix from a link's words.
+def _yard_open_quote(text: str) -> bool:
+    """True when `text` ends inside a single, double or `$'` quote (HOS-585)."""
+    quote, index = "", 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote[-1] else quote
+        elif _yard_ansi_c_opens(text, index):
+            quote, index = "$'", index + 1
+        elif char in "'\"":
+            quote = char
+        index += 1
+    return bool(quote)
 
-    The shell keywords are dropped for the same reason `sudo` is: neither says
+
+def _yard_strip_prefix(words: list[str]) -> list[str]:
+    """Drop the leading wrappers, keywords and assignments of a link's words.
+
+    What is left starts with the program the link runs. The shell keywords and
+    `NAME=value` words are dropped for the same reason `sudo` is: none says
     anything about what the segment does, and leaving one in place means the
-    verb test reads a word that is not the verb.
+    verb test reads a word that is not the verb. Always a suffix of `words`.
+
+    HOS-543. A wrapper of `_YARD_WRAPPERS` is dropped by its base name, with
+    its options, their values and its plain words (`timeout`'s duration).
+    `command -v` and `command -V` look a name up and run nothing, so the link
+    stays `command`. Where an option is not one the table knows, whether the
+    next word is its value cannot be told. A bare number left in the first
+    place is then taken for that value and dropped (`nice -z 5 systemctl ...`);
+    any other first word is the program, and no later word is ever taken as
+    the verb, because that would hide what the first one does.
+    MEASURED 2026-12-08 on c8ab0781, before this: thirteen links spelled
+    through `timeout`, `nice -n`, `command`, `exec`, `stdbuf`, `xargs` or a
+    wrapped `bash -c` (a daemon action, an edit of the shared branches, the
+    worktree registry or the git configuration, a commit in the data
+    repository, a copy into the systemd user directory) were permitted from a
+    yard, and `timeout 60 cat <HELM>/x`, a read, was refused.
+
+    HOS-556. `sudo -e` and `sudo --edit` edit the files named after them and
+    run nothing, so the link stays `sudo`. Until then `-e` was an option the
+    table did not know, the verb of `sudo -e cat <HELM>/x` was `cat`, and the
+    link passed as a read.
+
+    Its limits, stated rather than left to be found: a wrapper that is not in
+    the table is still read as the verb (`chrt`, `taskset`, `flock`, `watch`,
+    `strace`, `uv run` among them). Since HOS-553 the command it carries is
+    judged as one more link when it starts with a program of
+    `_YARD_CARRIED_PROGRAMS` (`_yard_carried_command`), and not otherwise. A
+    command a wrapper carries inside ONE argument (`env -S '...'`,
+    `flock x -c '...'`) is not read at all.
     """
-    while words and (words[0] in _YARD_WORD_PREFIXES
-                     or words[0] in _YARD_SHELL_KEYWORDS
-                     or "=" in words[0] and not words[0].startswith("-")):
-        words = words[1:]
+    while words:
+        head = words[0]
+        if head in _YARD_SHELL_KEYWORDS or ("=" in head and not head.startswith("-")):
+            # HOS-585: `X='1 ls ' systemctl ...` split at blanks read `ls`
+            # as the verb (MEASURED 2026-12-10). A quoted value is consumed
+            # whole when its quote closes within the link.
+            take = 1
+            while _YARD_ASSIGN_RE.match(head) and take < len(words) \
+                    and _yard_open_quote(" ".join(words[:take])):
+                take += 1
+            words = words[take if not _yard_open_quote(" ".join(words[:take])) else 1:]
+            continue
+        name = _yard_bare(head).rsplit("/", 1)[-1]      # HOS-563: `'timeout'`
+        wrapper = _YARD_WRAPPERS.get(name)
+        if wrapper is None:
+            break
+        value_opts, plain = wrapper
+        index = 1
+        unknown = False
+        while index < len(words) and len(words[index]) > 1 and words[index].startswith("-"):
+            word = words[index]
+            index += 1
+            if word == "--":
+                break
+            if word in value_opts:
+                index += 1
+            elif word.split("=", 1)[0] not in value_opts and word[:2] not in value_opts:
+                unknown = True
+        if name == "command" and any(w in ("-v", "-V") for w in words[1:index]):
+            return words
+        if name == "time" and any(
+                w.startswith("--o") or (w[:1] == "-" and w[:2] != "--" and "o" in w)
+                for w in words[1:index]):
+            # `time -o <file>` writes that file itself, and so do `--output`,
+            # any shortening of it and a cluster such as `-po`. The link stays
+            # `time`, which is no read, so the file it names is judged as a
+            # write.
+            return words
+        if name == "sudo":
+            # HOS-556: `sudo -e <file>` and `sudo --edit <file>` edit the
+            # files named after them and run nothing. The link stays `sudo`,
+            # which is no read, so those files are judged as writes. Only
+            # option words are asked, never the value of one. A short
+            # cluster is read letter by letter after its `-`: a letter whose
+            # `-<letter>` takes a value ends the reading as "not the edit
+            # form", because the rest of the word is that value; an `e` ends
+            # it as "edit form"; any other letter is a flag and the reading
+            # goes on. So `-e` and `-ne` are the edit form, and `-nuweb` and
+            # `-ue` are not (`-u` takes `web` and `e` as its user name).
+            at = 1
+            while at < index:
+                word = words[at]
+                at += 2 if word in value_opts else 1
+                if word.startswith("--e"):
+                    return words
+                if word[:1] == "-" and word[:2] != "--":
+                    for letter in word[1:]:
+                        if f"-{letter}" in value_opts:
+                            break
+                        if letter == "e":
+                            return words
+        words = words[index + plain:]
+        if unknown and len(words) > 1 and words[0].replace(".", "", 1).isdigit():
+            # The option not understood took this number as its value.
+            words = words[1:]
     return words
 
 
@@ -6204,6 +8747,15 @@ def _yard_quoted_positions(text: str) -> list[bool]:
     text ends inside a quote, because a mask over text this scanner could not
     parse is a guess, and every caller falls back to the blunt split rather
     than act on one.
+
+    HOS-563: `$'...'` is ANSI-C quoting, in which a backslash escapes the next
+    character, so `\\'` does not close it. Until then it was read as a plain
+    single quote, one quote out of step: `echo $'\\'' ; <refused> #'` was one
+    link, and the refused command was never a link of its own.
+
+    A quote or backslash after a `#` where a word starts, on the same line,
+    also raises: bash may read it as a comment, in which neither does
+    anything, or not.
     """
     mask = [False] * len(text)
     quote = ""
@@ -6212,16 +8764,40 @@ def _yard_quoted_positions(text: str) -> list[bool]:
         char = text[index]
         if quote:
             mask[index] = True
-            if char == "\\" and quote == '"' and index + 1 < len(text):
+            if char == "\\" and quote in ('"', "$'") and index + 1 < len(text):
                 mask[index + 1] = True
                 index += 2
                 continue
-            if char == quote:
+            if char == quote[-1]:
                 quote = ""
             index += 1
             continue
+        # A quote inside a comment: `cd <data repository> # it's` then `git
+        # commit -am x # '` on the next line was one quoted link, its newline
+        # masked (sixth security review, MEASURED 2026-12-10 on main c5059e06
+        # too). Skipping the comment is no answer, because what bash takes
+        # for a comment cannot be told here (`\ #`, a `#` after a
+        # backslash-newline, `${x:- #...}` open none: seventh review, the
+        # skip let a quote there hide `systemctl` and `crontab`). So a quote
+        # in what may be a comment makes the quoting unknown, and the caller
+        # takes the blunt split, which cuts at every separator. So does a
+        # backslash: in a comment it escapes nothing, and read as an escape
+        # it masked the newline, so `cd <data repository> # x \` then `git
+        # commit -am x` was one link (MEASURED 2026-12-10, main too).
+        if not _YARD_QUOTES_AS_MAIN and char == "#" and (
+                index == 0 or text[index - 1].isspace()
+                or text[index - 1] in ";&|()<>"):
+            end = text.find("\n", index)
+            end = len(text) if end == -1 else end
+            if any(quote_char in text[index:end] for quote_char in "'\"\\"):
+                raise ValueError("a quote or backslash in what may be a comment")
         if char == "\\" and index + 1 < len(text):
             mask[index + 1] = True
+            index += 2
+            continue
+        if not _YARD_QUOTES_AS_MAIN and _yard_ansi_c_opens(text, index):
+            quote = "$'"
+            mask[index] = mask[index + 1] = True
             index += 2
             continue
         if char in "'\"":
@@ -6233,9 +8809,12 @@ def _yard_quoted_positions(text: str) -> list[bool]:
     return mask
 
 
-def _yard_split_chain(command: str, mask: list[bool]) -> list[str]:
-    """Split on the chain operators the shell would act on, and no others."""
-    segments: list[str] = []
+def _yard_split_chain(command: str, mask: list[bool]) -> list[tuple[str, str]]:
+    """Split on the chain operators the shell would act on, and no others.
+
+    Each piece comes with the operator that ended it, "" for the last one
+    (HOS-568: `_yard_mark_links` reads which pieces are pipeline stages)."""
+    segments: list[tuple[str, str]] = []
     start = index = 0
     length = len(command)
     while index < length:
@@ -6248,24 +8827,234 @@ def _yard_split_chain(command: str, mask: list[bool]) -> list[str]:
             continue
         if (char == "|" and index + 1 < length
                 and command[index + 1] == "&" and not mask[index + 1]):
-            segments.append(command[start:index])
+            segments.append((command[start:index], "|&"))
             index += 2                    # `|&` is one pipe
             start = index
             continue
         if (char in "&|" and index + 1 < length
                 and command[index + 1] == char and not mask[index + 1]):
-            segments.append(command[start:index])
+            segments.append((command[start:index], char * 2))
             index += 2
             start = index
             continue
         if char in ";|\n":
-            segments.append(command[start:index])
+            segments.append((command[start:index], char))
+            index += 1
+            start = index
+            continue
+        if (char == "&" and not (index + 1 < length and command[index + 1] == ">")
+                and not (index > 0 and command[index - 1] in "<>" and not mask[index - 1])):
+            # HOS-553: a single `&` puts the link before it in the background
+            # and the next one runs at once. `&&` and `|&` were taken above;
+            # `&>`, `>&` and `<&` are redirections. The `&` stays the last
+            # word of its link, so a `cd` sent to the background reads as a
+            # change with two operands, which nobody follows.
+            segments.append((command[start:index + 1], "&"))
             index += 1
             start = index
             continue
         index += 1
-    segments.append(command[start:])
-    return [segment.strip() for segment in segments if segment.strip()]
+    segments.append((command[start:], ""))
+    return segments
+
+
+def _yard_parens_apart(link: str) -> str:
+    """`link` with each unquoted parenthesis that opens or closes a word made
+    a word of its own: `(cd x` reads `( cd x`, and `stop x)` reads `stop x )`.
+
+    HOS-553. Until then the verb of `(systemctl --user stop x)` was
+    `(systemctl`, which no refusal is keyed on, and the `cd` of `(cd <data
+    repository> && git commit -am x)` was not followed. A `(` standing alone
+    is dropped as a keyword by `_yard_strip_prefix`, and a `)` standing alone
+    is plumbing for `_yard_is_redirection`. A parenthesis inside a word
+    (`$(`, `<(`, `f(`, `a=(`) stays where it is. Text whose quoting does not
+    close is read with no quoting at all, which moves more parentheses apart,
+    never fewer.
+    """
+    try:
+        mask = _yard_quoted_positions(link)
+    except ValueError:
+        mask = [False] * len(link)
+    out: list[str] = []
+    for index, char in enumerate(link):
+        before = link[index - 1] if index else " "
+        after = link[index + 1] if index + 1 < len(link) else " "
+        if mask[index] or char not in "()":
+            out.append(char)
+        elif char == "(" and (before.isspace() or before == "(") and not after.isspace():
+            out.append("( ")
+        elif char == ")" and (after.isspace() or after == ")") and not before.isspace():
+            out.append(" )")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+class _YardScope:
+    """One payload, or one carried command: the links that came out of ONE
+    link. `parent` is the scope of the link that carried them, None for the
+    command itself (HOS-553)."""
+
+    __slots__ = ("parent",)
+
+    def __init__(self) -> None:
+        self.parent: _YardScope | None = None
+
+
+class _YardLink(str):
+    """A link with what `_yard_links` learned where it split the chain.
+
+    HOS-568, HOS-564. Attributes, each absent unless set: `piped`, the link is
+    a stage piped onward, so a `cd` in it moves nothing after it (bash runs
+    it in a subshell); `pipe_end`, the last stage of a pipeline, where a
+    `cd` leaves the directory unknown (`shopt -s lastpipe` runs it in the
+    current shell); `shell_body`, the heredoc text the link reads, judged
+    as a command whatever program reads it; `expanded_bodies`, the parts of
+    it whose delimiter was not quoted, read for substitutions."""
+
+
+def _yard_relink(link: str, text: str) -> str:
+    """`text` carrying the attributes of `link`, for a rewritten link."""
+    if not getattr(link, "__dict__", None):
+        return text
+    out = _YardLink(text)
+    out.__dict__.update(link.__dict__)
+    return out
+
+
+class _YardInner(_YardLink):
+    """A link that came out of another link: the payload of `bash -c`, or the
+    command a launcher carries. It runs where its own link runs, so it neither
+    opens nor closes a group of the outer command (HOS-553). `scope` names the
+    payload it belongs to, so a group inside the payload is tracked within it."""
+
+    scope: _YardScope
+
+
+def _yard_inner(links: list[str]) -> list[str]:
+    """`links`, the links of one payload or carried command, marked as one
+    new scope. A link already marked by a deeper payload keeps its scope, and
+    that scope learns this one as its parent."""
+    scope = _YardScope()
+    out: list[str] = []
+    for link in links:
+        if isinstance(link, _YardInner):
+            if link.scope.parent is None and link.scope is not scope:
+                link.scope.parent = scope
+            out.append(link)
+        else:
+            inner = _YardInner(link)
+            inner.__dict__.update(getattr(link, "__dict__", {}))
+            inner.scope = scope
+            out.append(inner)
+    return out
+
+
+def _yard_group_lost(track: dict, segment: str) -> bool:
+    """True when the walk can no longer tell where `segment` runs, because a
+    subshell that changed directory ended before it. Called once per link, at
+    the top of each walk; `track` is one dict the walk keeps for the command.
+
+    Two subshells end that way. A group in parentheses, in `_yard_group_lost_in`,
+    tracked separately inside every payload. And a payload itself: once the
+    walk leaves a payload (or a carried command) in which a `cd`, `pushd` or
+    `popd` link was met, for a link of the command that carried it, or of a
+    sibling, the directory the payload moved to no longer holds. HOS-553
+    review of c2286cdf: `bash -c '(cd <elsewhere> && true); rm -rf <yard>'`
+    resolved its `rm` in `<elsewhere>`, because the group inside the payload
+    was never tracked, and `bash -c 'cd <elsewhere>'; rm -rf <yard>` did the
+    same one level out on the base as well. An `eval` payload does run in the
+    shell itself; its move is declared unknown like the others, which refuses
+    more, never less.
+    """
+    scope = segment.scope if isinstance(segment, _YardInner) else None
+    previous = track.get("previous")
+    track["previous"] = scope
+    lost = False
+    if previous is not scope and not (scope is not None and scope.parent is previous
+                                      and scope not in track.setdefault("seen", set())):
+        # The walk left `previous` and every scope above it up to one that
+        # holds `scope`; a move in any of them does not reach this link.
+        holds: set = set()
+        at = scope
+        while at is not None:
+            holds.add(at)
+            at = at.parent
+        at = previous
+        while at is not None and at not in holds:
+            if at in track.setdefault("moved", set()):
+                lost = True
+            at = at.parent
+    if scope is not None:
+        track.setdefault("seen", set()).add(scope)
+    words = _yard_words(segment)
+    if words and words[0].rsplit("/", 1)[-1] in _YARD_CD_VERBS:
+        track.setdefault("moved", set()).add(scope)
+    inner = track.setdefault("groups", {}).setdefault(scope, {})
+    return _yard_group_lost_in(inner, segment) or lost
+
+
+def _yard_group_lost_in(track: dict, segment: str) -> bool:
+    """True when the link BEFORE `segment` closed a group in parentheses, or a
+    substitution, in which the directory was changed: where the links after
+    it run is then unknown. Called by `_yard_group_lost`, once per link, with
+    the `track` of the scope the link belongs to.
+
+    HOS-553. A group in parentheses runs in a subshell, so a `cd` inside it
+    ends with it. The walkers follow that `cd` for the links inside the group
+    and must not carry it out: after `cd <HELM>; (cd <yard> && true)` the
+    shell is back in HELM. The old directory is never restored, only declared
+    unknown, because a restore would trust a count of parentheses in text
+    this file cannot read as a shell does (a comment, a `case` arm, a heredoc
+    body). `track` holds one flag per group open so far, raised when a `cd`,
+    `pushd` or `popd` link was met inside it. A `)` that closes more than was
+    opened counts as soon as any such link was met in the command at all, so
+    a `case` arm cannot use up the flag of a real group.
+
+    Its limits, stated rather than left to be found: a `(` or `)` in a
+    comment, in a `case` arm or in a heredoc body is counted like any other,
+    so after a directory change in the same command it leaves the directory
+    unknown, and so does a `$( ... )` that closes inside a group that changed
+    directory. Since HOS-563 the commands inside `$( ... )` and backticks are
+    links of their own, in a scope of their own (`_yard_link_substitutions`),
+    so a group inside one is tracked there.
+
+    `track` belongs to ONE scope: `_yard_group_lost` keeps one per payload,
+    so a `_YardInner` link (a `bash -c` payload, a carried command) neither
+    reads nor moves the groups of the command that carried it. It still runs
+    inside the group its own link closed. MEASURED 2026-12-08 on a copy:
+    judged in the outer scope, `(cd sub && bash -c 'ls')` was refused by the
+    write guard, because the payload `ls` came after the link that closed the
+    group. And a group INSIDE the payload is tracked in the payload's own
+    scope: MEASURED 2026-12-09, before that `bash -c '(cd <elsewhere> &&
+    true); rm -rf <yard>'` was permitted by the deletion guard (HOS-553
+    review of c2286cdf).
+    """
+    lost = track.get("lost", False)
+    try:
+        mask = _yard_quoted_positions(segment)
+    except ValueError:
+        mask = [False] * len(segment)
+    frames: list[bool] = track.setdefault("frames", [])
+    # A group opened inside a group that changed directory inherits that
+    # flag, and a change of directory raises the flag of every group open, so
+    # a `(` the shell never reads as a group (a comment, a heredoc body,
+    # `${x//(/}`) cannot take the place of the real one and use up its `)`.
+    # MEASURED 2026-12-09 (security review of the staged fix): with the flag
+    # on the innermost group only, `(cd <elsewhere> && true # (` then `);
+    # rm -rf <yard>` on its next line was permitted by the deletion guard.
+    frames.extend([frames[-1] if frames else False] * sum(
+        1 for index, char in enumerate(segment) if char == "(" and not mask[index]))
+    words = _yard_words(segment)
+    if words and words[0].rsplit("/", 1)[-1] in _YARD_CD_VERBS:
+        track["moved"] = True
+        frames[:] = [True] * len(frames)
+    closed = False
+    for _ in range(sum(
+            1 for index, char in enumerate(segment) if char == ")" and not mask[index])):
+        closed = (frames.pop() if frames else track.get("moved", False)) or closed
+    track["lost"] = closed
+    return lost
 
 
 def _yard_shell_payload(link: str) -> str | None:
@@ -6304,7 +9093,151 @@ def _yard_shell_payload(link: str) -> str | None:
                 and "c" in word[1:]):
             rest = words[index + 1:]
             return rest[0] if rest else None
+    # HOS-564: with no `-c`, a shell runs what its standard input holds, and
+    # a here-string puts its word there. Until then `bash <<<'<refused>'`
+    # was one link whose verb was `bash`.
+    for index, word in enumerate(words[1:], start=1):
+        if word == "<<<":
+            return words[index + 1] if index + 1 < len(words) else None
+        if word.startswith("<<<"):
+            return word[3:] or None
     return None
+
+
+@functools.lru_cache(maxsize=4096)
+def _yard_bare(word: str) -> str:
+    """`word` as the shell hands it to the program: quotes and backslashes
+    removed (HOS-563). `'systemctl'`, `"timeout"` and `\\rm` name the program
+    they spell; until then they matched no verb a refusal is keyed on. A
+    word shlex cannot read, or reads as more than one, is returned as it is.
+    Cached, and a word with no quote, backslash or space is its own bare form
+    without shlex: shlex on one word of 750000 characters is slow, and each
+    guard reads the same words again (the ninth review of the HOS-568
+    repair: 33.19 s for the write and deletion guards against 29.71 s on
+    1767ded1, past the hook's 30 s timeout, MEASURED 2026-12-10)."""
+    if not any(char in "'\"\\" or char.isspace() for char in word):
+        return word
+    import shlex
+    try:
+        parts = shlex.split(word)
+    except ValueError:
+        return word
+    return parts[0] if len(parts) == 1 else word
+
+
+def _yard_runs_a_shell(words: list[str]) -> tuple[bool, bool]:
+    """(the verb is a shell, a `-c` bundle stands among its words)."""
+    if not words or _yard_bare(words[0]).rsplit("/", 1)[-1] not in _YARD_SHELL_VERBS:
+        return False, False
+    return True, any(w.startswith("-") and not w.startswith("--") and "c" in w[1:]
+                     for w in words[1:])
+
+
+def _yard_quote_end(text: str, index: int, close: str) -> int:
+    """Index of the `close` that ends a quote opened before `index`, a
+    backslash escaping the next character; -1 when there is none."""
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == close:
+            return index
+        index += 1
+    return -1
+
+
+def _yard_paren_end(text: str, index: int) -> int:
+    """Index of the `)` that closes the `$(` whose body starts at `index`,
+    read with the quoting inside it; -1 when it does not close."""
+    depth = 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "'" and not (index and _yard_ansi_c_opens(text, index - 1)):
+            end = text.find("'", index + 1)
+        elif char == "'" or char == "`":
+            end = _yard_quote_end(text, index + 1, char)
+        elif char == '"':
+            end = index + 1
+            while end != -1 and end < len(text) and text[end] != '"':
+                if text[end] == "\\":
+                    end += 2
+                elif text.startswith("$(", end):
+                    end = _yard_paren_end(text, end + 2)
+                    end = end + 1 if end != -1 else -1
+                elif text[end] == "`":
+                    end = _yard_quote_end(text, end + 1, "`")
+                    end = end + 1 if end != -1 else -1
+                else:
+                    end += 1
+            end = end if end != -1 and end < len(text) else -1
+        else:
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                return index
+            index += 1
+            continue
+        if end == -1:
+            return -1
+        index = end + 1
+    return -1
+
+
+def _yard_substitutions(text: str, heredoc: bool = False) -> list[str] | None:
+    """The command text inside each `$( ... )` and backtick pair of `text`,
+    in double quotes too, never in single quotes, `$'...'` or a comment;
+    None when one of them does not close (HOS-563). Only the outermost:
+    the walk that judges each one finds those nested in it.
+
+    `heredoc`: `text` is the body of a heredoc whose delimiter was not
+    quoted, where quotes and `#` are plain characters (gate 4 of HOS-563:
+    `it's $( ... )` read the apostrophe as an open quote and found nothing)."""
+    found: list[str] = []
+    index, double = 0, False
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if heredoc and char in "'\"#":
+            index += 1
+            continue
+        if not double and char == "'":
+            end = (_yard_quote_end(text, index + 1, "'")
+                   if index and _yard_ansi_c_opens(text, index - 1)
+                   else text.find("'", index + 1))
+            if end == -1:
+                return found          # quoting that does not close: not a substitution
+            index = end + 1
+            continue
+        if char == '"':
+            double = not double
+        elif text.startswith("$(", index):
+            end = _yard_paren_end(text, index + 2)
+            if end == -1:
+                return None
+            found.append(text[index + 2:end])
+            index = end + 1
+            continue
+        elif char == "`":
+            end = _yard_quote_end(text, index + 1, "`")
+            if end == -1:
+                return None
+            found.append(text[index + 1:end])
+            index = end + 1
+            continue
+        elif not double and char == "#" and (index == 0 or text[index - 1].isspace()):
+            # Bash may not take it for a comment (`\ #`, `${x:- #...}`;
+            # seventh security review): one holding a substitution is read.
+            end = text.find("\n", index)
+            end = len(text) if end == -1 else end
+            if "$(" not in text[index:end] and "`" not in text[index:end]:
+                index = end
+                continue
+        index += 1
+    return found
 
 
 def _yard_in_a_yard() -> bool:
@@ -6313,6 +9246,44 @@ def _yard_in_a_yard() -> bool:
         return _IN_A_YARD
     from scripts.utils.clone_guard import is_main_clone
     return not is_main_clone(WORKSPACE)
+
+
+def _yard_substitutions_masked(command: str, mask: list[bool]) -> list[bool]:
+    """`mask` with every unquoted `$( ... )` and backtick pair masked whole,
+    so the chain is not cut inside one; raises `ValueError` when one does
+    not close, and the caller takes the blunt split. HOS-563: once a
+    substitution was read, `N=$(git log | head -1)` was cut at its `|` into
+    two halves of an open substitution and refused (MEASURED 2026-12-10 on
+    this branch). What is inside is judged as a command of its own by
+    `_yard_link_substitutions`."""
+    mask = list(mask)
+    index = 0
+    while index < len(command):
+        if mask[index]:
+            index += 1
+            continue
+        if command[index] == "\\":
+            index += 2
+            continue
+        # A comment holds no substitution: masking a `$(` there up to a `)`
+        # lines further on hid the commands between (fourth security review).
+        if command[index] == "#" and (index == 0 or command[index - 1].isspace()
+                                      or command[index - 1] in ";&|()<>"):
+            end = command.find("\n", index)
+            index = len(command) if end == -1 else end
+            continue
+        if command.startswith("$(", index):
+            end = _yard_paren_end(command, index + 2)
+        elif command[index] == "`":
+            end = _yard_quote_end(command, index + 1, "`")
+        else:
+            index += 1
+            continue
+        if end == -1:
+            raise ValueError("a command substitution that does not close")
+        mask[index:end + 1] = [True] * (end + 1 - index)
+        index = end + 1
+    return mask
 
 
 def _yard_links(command: str) -> list[str]:
@@ -6329,38 +9300,354 @@ def _yard_links(command: str) -> list[str]:
     quoting, an apostrophe in English prose inside one would open a quote this
     scanner would then close somewhere arbitrary, and reading heredoc bodies is
     a property the write guard is documented to want.
+
+    HOS-564: the blunt split stays, and two rules stand behind it. A shell
+    link carrying `-c` whose payload the cut left unreadable (an open quote)
+    refuses the whole command, in `_yard_unreadable`: until then `bash -c
+    '<refused> ; true' <<<y` was cut at the `;` and its payload judged by
+    nothing. And a shell link with no `-c` has what it reads judged as a
+    command: the word of a here-string (`_yard_shell_payload`), or the body
+    of a heredoc (`shell_body` below). A heredoc body that `_yard_heredocs`
+    can delimit is taken out of the split and becomes the `shell_body` of
+    the link that reads it, judged as a command whatever program that is:
+    gate 4 of HOS-564 measured a body read as data for `cat` reaching a
+    shell from outside its link (`{ cat <<E; } | sh`, `tee >(bash) <<E`).
+    A body it cannot delimit stays in the split, every line a link.
+
+    HOS-568: a stage piped onward is `piped`, run in a subshell; the last
+    stage of a pipeline is `pipe_end`, run in the current shell under
+    `shopt -s lastpipe`, so a `cd` there leaves the directory unknown.
     """
-    if "<<" in command:
-        return [seg.strip() for seg in _YARD_CHAIN_RE.split(command) if seg.strip()]
+    text, bodies = _yard_heredocs(command) if "<<" in command else (command, [])
     try:
-        mask = _yard_quoted_positions(command)
+        if "<<" in command:
+            raise ValueError("a heredoc keeps the blunt split")
+        mask = _yard_substitutions_masked(command, _yard_quoted_positions(command))
     except ValueError:
         # Quoting that does not close. The shell would reject this outright, so
         # there is no correct reading to find; take the blunt one, which splits
         # MORE rather than less.
-        return [seg.strip() for seg in _YARD_CHAIN_RE.split(command) if seg.strip()]
-    return _yard_split_chain(command, mask)
+        pieces, at = [], 0
+        for cut in _YARD_CHAIN_RE.finditer(text):
+            pieces.append((at, text[at:cut.start()], cut.group()))
+            at = cut.end()
+        pieces.append((at, text[at:], ""))
+        blunt = True
+    else:
+        pieces = [(0, piece, op) for piece, op in _yard_split_chain(command, mask)]
+        blunt = False
+    links: list[str] = []
+    before = ""
+    for start, piece, op in pieces:
+        if piece.strip():
+            # HOS-553: in every link a parenthesis that opens or closes a word
+            # is made a word of its own, so the verb behind `(` is read as the verb.
+            link = _YardLink(_yard_parens_apart(piece.strip()))
+            # Gate 4 of HOS-568: only a stage piped onward is certainly a
+            # subshell. The last stage runs in the current shell under
+            # `shopt -s lastpipe`, so a `cd` there leaves the directory unknown.
+            # Neither split knows comments, so a `|` inside `# ...` cuts too:
+            # a piece holding a comment is never taken as piped onward, only
+            # as a stage whose `cd` leaves the directory unknown (third
+            # security review: `cd <neighbour> # |` then `rm -rf x` passed).
+            # The blunt split knows no quotes either, so a `|` it cut at may
+            # be quoted (`2>'a|b'`, fourth review): no piece of it is piped.
+            # Nor does the quote-aware split know `${ }`, `$[ ]`, `[[ ]]`,
+            # extglob or `case`, each of which can hold a `|` that is no pipe
+            # (fifth review: `cd <data repo> ${x/|}; git commit` passed): a
+            # piece holding any of them is never taken as piped onward either.
+            if op in ("|", "|&") and not blunt and not _YARD_COMMENT_RE.search(piece) \
+                    and not _YARD_UNCERTAIN_PIPE_RE.search(piece):
+                link.piped = True
+            elif op in ("|", "|&") or before in ("|", "|&"):
+                link.pipe_end = True
+            held = [(body, quoted) for where, body, quoted in bodies
+                    if start <= where < start + len(piece)]
+            links.append(link)
+            # Gate 4 of HOS-564: every body is judged as a command, whatever
+            # program reads it. Which program that is cannot be told from the
+            # link: the second security review measured `{ cat <<E; } | sh`,
+            # `cat <<E \` with `| bash` on the next line, `tee >(bash) <<E`
+            # and `cat() { bash; }; cat <<E` all permitted while a `cat` body
+            # was read as data.
+            if held:
+                link.shell_body = "\n".join(body for body, _ in held)
+                # Review of cd5ae8bc, item 11: when nothing in the command
+                # outside its bodies runs a shell or `eval`, a body is data
+                # (python source, markdown), and a glob or brace after a `>`
+                # in it is no write destination (`_yard_segment_outside_write`).
+                link.body_is_data = _yard_text_reads_bodies_as_data(text)
+                # An unquoted delimiter expands the body BEFORE anything reads
+                # it: its substitutions are read with heredoc rules.
+                link.expanded_bodies = [body for body, quoted in held if not quoted]
+        before = op
+    return links
+
+
+
+# Review of cd5ae8bc, item 11: the programs that read a heredoc body as data
+# and never as commands. A known list of readers, not a list of shells: the
+# round-6 security review MEASURED 2026-12-14 a list of shells missing
+# `| $SHELL`, `| "$0"`, `fish <<E`, `awk ... system(l)`, `while read l; do $l`,
+# `\bash`, `b"as"h` and `/usr/bin/b?sh`, each allowed with a glob body.
+_YARD_BODY_READERS = frozenset({
+    "cat", "tee", "cd", "python", "python3", "python3.11", "python3.12"})
+
+
+def _yard_text_reads_bodies_as_data(text: str) -> bool:
+    """True when `text`, a command with its heredoc bodies taken out, holds no
+    `$`, backtick, quote or backslash, and every command in it starts with a
+    bare name in `_YARD_BODY_READERS` or the venv's python and names no shell,
+    `eval` or `source` in any word. Anything else keeps the full check of
+    every body line: every command is read, not only the body's own link,
+    because gate 4 of HOS-564 measured a body reaching a shell from outside
+    its link (`{ cat <<E; } | sh`, `tee >(bash) <<E`). A heredoc opener
+    (`<<'EOF'`) is no word of a command and is taken out first."""
+    text = _YARD_HEREDOC_RE.sub(" ", text)
+    if re.search(r"[$`\"'\\]", text):
+        return False
+    for piece in re.split(r"[;&|(){}\n]", text):
+        words = piece.split()
+        if not words or re.fullmatch(r"[\d-]+", piece.strip()):
+            continue            # an empty piece, or the `1` of a split `2>&1`
+        # A bare name, or the venv's python: a path ending in `cat` may be a
+        # planted shim that runs bash (its security re-review, RAN 2026-12-14).
+        verb = words[0]
+        if verb not in _YARD_BODY_READERS \
+                and verb not in (".venv/bin/python", ".venv/bin/python3"):
+            return False
+        if any(w in ("eval", "source") or w.rsplit("/", 1)[-1] in _YARD_SHELL_VERBS
+               for w in re.split(r"[\s<>]+", piece) if w):
+            return False
+    return True
+
+
+# HOS-564. A heredoc opener whose delimiter ends where its word ends. A
+# delimiter spelled any other way (`<<E'O'F`, `<<$X`) does not match, and its
+# body stays in the blunt split, every line a link, as before.
+_YARD_HEREDOC_RE = re.compile(
+    r"<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([\w.+-]+))"
+    r"(?=$|[\s;&|<>()])")
+
+
+def _yard_heredocs(command: str) -> tuple[str, list[tuple[int, str, bool]]]:
+    """`command` without its heredoc bodies, and (where, body, quoted) for
+    each body, `where` the position of its opener in the returned text.
+
+    HOS-564. Openers are read outside quotes and comments only, so `echo
+    '<<E'` opens nothing and the lines after it stay links. A body ends at a
+    line holding its delimiter alone (after leading tabs for `<<-`). A body
+    that never ends, which is also how a `<<` this reader mistook for an
+    opener would look, leaves the command as it was, with no body taken out.
+    Arithmetic in `(( ))` is copied whole: its `<<` is a shift. `quoted` is
+    True when the delimiter was quoted, so the body is neither expanded nor
+    substituted.
+    """
+    out: list[str] = []
+    bodies: list[tuple[int, str, bool]] = []
+    pending: list[tuple[int, str, bool, bool]] = []
+    index, quote = 0, ""
+    while index < len(command):
+        char = command[index]
+        if quote:
+            if char == "\\" and quote != "'":
+                out.append(command[index:index + 2])
+                index += 2
+                continue
+            if char == quote[-1]:
+                quote = ""
+            out.append(char)
+            index += 1
+            continue
+        if char == "\\":
+            out.append(command[index:index + 2])
+            index += 2
+            continue
+        if char in "'\"" or _yard_ansi_c_opens(command, index):
+            quote = "$'" if char == "$" else char
+            out.append(command[index:index + len(quote)])
+            index += len(quote)
+            continue
+        # Gate 4 of HOS-564: `#` opens a comment wherever a word starts,
+        # after an operator too: `true;#<<E` opens no heredoc, and the lines
+        # after it run.
+        if char == "#" and (index == 0 or command[index - 1].isspace()
+                            or command[index - 1] in ";&|()<>"):
+            end = command.find("\n", index)
+            end = len(command) if end == -1 else end
+            out.append(command[index:end])
+            index = end
+            continue
+        if command.startswith("((", index):
+            depth, end = 0, index
+            while end < len(command):
+                depth += (command[end] == "(") - (command[end] == ")")
+                end += 1
+                if depth == 0:
+                    break
+            out.append(command[index:end])
+            index = end
+            continue
+        opener = _YARD_HEREDOC_RE.match(command, index) \
+            if command[index - 1:index] != "<" else None
+        if opener:
+            delimiter = opener.group(2) or opener.group(3) or opener.group(5)
+            quoted = opener.group(5) is None or bool(opener.group(4))
+            pending.append((len("".join(out)), delimiter, quoted, bool(opener.group(1))))
+            out.append(opener.group())
+            index = opener.end()
+            continue
+        out.append(char)
+        index += 1
+        if char == "\n" and pending:
+            for where, delimiter, quoted, dash in pending:
+                lines: list[str] = []
+                while True:
+                    if index >= len(command):
+                        return command, []        # a body that never ends
+                    end = command.find("\n", index)
+                    end = len(command) if end == -1 else end
+                    line = command[index:end]
+                    index = end + 1
+                    if (line.lstrip("\t") if dash else line).rstrip("\r") == delimiter:
+                        break
+                    lines.append(line)
+                bodies.append((where, "\n".join(lines), quoted))
+            pending = []
+    return "".join(out), bodies
 
 
 def _yard_segments(command: str, _depth: int = _YARD_PAYLOAD_DEPTH) -> list[str]:
     """Every link that would RUN, the payload of a `sh -c` included.
 
     The payload is appended immediately after the link that carries it, so a
-    `cd` inside one is followed for the commands that come after it. Its limit,
-    stated rather than left to be found: that `cd` also reaches the OUTER links
-    that follow, where a real shell would have discarded it, so
-    `bash -c "cd /elsewhere" && rm -rf <relative>` resolves the relative path
-    against the wrong directory. The alternative was not descending at all,
-    which is the hole in `_yard_shell_payload`'s docstring.
+    `cd` inside one is followed for the commands that come after it. Each
+    payload's links are marked as one scope (`_yard_inner`), and a walk that
+    leaves a payload in which the directory changed declares the directory
+    unknown (`_yard_group_lost`). Until the HOS-553 review of c2286cdf that
+    `cd` reached the OUTER links that follow, where a real shell would have
+    discarded it, so `bash -c "cd /elsewhere" && rm -rf <relative>` resolved
+    the relative path against the wrong directory (MEASURED 2026-12-09 on the
+    base 00be1589 as well). The alternative was not descending at all, which
+    is the hole in `_yard_shell_payload`'s docstring.
     """
     out: list[str] = []
     for link in _yard_links(command):
         out.append(link)
+        # Gate 4 of HOS-564: a `-c` or `eval` payload and the heredoc body on
+        # the same link are both judged (`bash -c 'bash' <<E`); a body costs
+        # no depth, so it is judged even where a payload no longer is.
+        for payload, cost in _yard_payloads(link):
+            if cost <= _depth:
+                out.extend(_yard_inner(_yard_segments(payload, _depth - cost)))
         if _depth > 0:
-            payload = _yard_shell_payload(link)
-            if payload:
-                out.extend(_yard_segments(payload, _depth - 1))
+            # HOS-553: the command a launcher or `find -exec` carries is one
+            # more link, judged beside the link that carries it.
+            carried = _yard_carried_command(link)
+            if carried:
+                out.extend(_yard_inner(_yard_segments(carried, _depth - 1)))
+            for inner in _yard_link_substitutions(link):
+                out.extend(_yard_inner(_yard_segments(inner, _depth - 1)))
     return out
+
+
+# A `#` where a word starts, which bash reads as a comment wherever it is
+# not quoted; quotes are not tracked here, so this can only find too many.
+_YARD_COMMENT_RE = re.compile(r"(?:^|[\s;&|()<>])#")
+
+# HOS-568, fifth security review. A piece cut at `|` that holds any of these
+# may have been cut at a `|` that is no pipe (`${x/|}`, `$[1|1]`, `[[ a =~
+# b|c ]]`, `@(a|b)`, `case x in a|b)`); a `cd` in it leaves the directory
+# unknown rather than moving nothing. Blunt, in the refusing direction.
+_YARD_UNCERTAIN_PIPE_RE = re.compile(r"[${}()\[\]]|\bcase\b")
+
+
+def _yard_payloads(link: str) -> list[tuple[str, int]]:
+    """What `link` hands a shell to run, each with the payload depth it
+    costs: the payload of `-c` or `eval` (1), and the heredoc body it reads
+    as a command (`shell_body`, 0). A body is part of the command's own
+    text, so it cannot recurse without end, and the blunt split judged its
+    lines at the top before HOS-564 (third security review: a body holding
+    three nested `bash -c` passed once it cost a level).
+    Each line of a body of several lines is judged on its own as well, as
+    the blunt split did: read whole, a line inside a quote that spans lines
+    (`subprocess.run('''` ... `''', shell=True)` in a python body) is text,
+    and the second security review measured that permitted."""
+    body = getattr(link, "shell_body", None)
+    lines = body.splitlines() if body and "\n" in body else []
+    payloads = [(_yard_shell_payload(link), 1), (body, 0), *((line, 0) for line in lines)]
+    return [(payload, cost) for payload, cost in payloads if payload and payload.strip()]
+
+
+def _yard_link_substitutions(link: str) -> list[str]:
+    """The commands substituted into `link`, each judged as a command of its
+    own, in a subshell (HOS-563), and none for one that does not close,
+    which `_yard_unreadable` refuses. Until then the commands inside `$( ... )` and backticks were
+    read by no walker, so `echo "$(<refused>)"` was one link, `echo`."""
+    return _yard_link_substitutions_or_none(link) or []
+
+
+def _yard_link_substitutions_or_none(link: str) -> list[str] | None:
+    """`_yard_link_substitutions`, None when one of them does not close.
+    Each unquoted heredoc body the link carries (`expanded_bodies`) is read
+    too, with heredoc rules: bash substitutes into it before anything reads
+    it (gate 4 of HOS-563)."""
+    found = _yard_substitutions(link)
+    for body in getattr(link, "expanded_bodies", ()):
+        inner = _yard_substitutions(body, heredoc=True)
+        found = None if found is None or inner is None else found + inner
+    return found
+
+
+def _yard_unreadable(command: str) -> str | None:
+    """Why this guard cannot read `command`, or None (HOS-563, HOS-564).
+
+    A command substitution whose end cannot be found, and a shell link
+    carrying `-c` whose payload the cut left with an open quote, at any depth
+    the walk reaches. What the guard cannot read, it refuses. So is an
+    `eval`, and a shell fed a here-string, whose payload the cut left
+    unreadable (eighth security review: `eval 'cd <data repository> && git
+    commit -am x' # ''` passed once a quote after `#` sent the command to the
+    blunt split; refused on main c5059e06, MEASURED 2026-12-10).
+
+    HOS-585, MEASURED 2026-12-10: `$` then a backslash-newline, which bash
+    removes first so `$'` opens ANSI-C quoting the readers took for a plain
+    quote (`crontab -r` ran hidden); a `<( )` sourced by `.` or `source`,
+    whose output runs as commands; and a payload nested past
+    `_YARD_PAYLOAD_DEPTH`, which the walk stopped reading."""
+    if re.search(r"\$\\\r?\n", command):
+        return "`$` followed by a backslash-newline, which bash removes before it reads quotes."
+    for link in _yard_segments(command):
+        if _yard_link_substitutions_or_none(link) is None:
+            return (f"a command substitution, `$( ... )` or a backtick, whose "
+                    f"end this guard cannot find:\n\n  {link[:300]}")
+        words = _yard_words(link)
+        if words and _yard_bare(words[0]) in (".", "source") and "<(" in link:
+            return (f"a process substitution read by `.` or `source`, whose "
+                    f"output runs as commands this guard cannot read:\n\n  {link[:300]}")
+        shell, carries = _yard_runs_a_shell(words)
+        evaluates = bool(words) and _yard_bare(words[0]).rsplit("/", 1)[-1] == "eval"
+        if (evaluates or (shell and (carries or "<<<" in link))) \
+                and _yard_shell_payload(link) is None:
+            return (f"a shell handed `-c` whose command this guard cannot read, "
+                    f"its quoting cut open where the command was split:\n\n  {link[:300]}")
+    if _yard_too_deep(command):
+        return (f"a command nested more than {_YARD_PAYLOAD_DEPTH} levels deep "
+                f"(shells, substitutions, carried commands), past what this guard reads.")
+    return None
+
+
+def _yard_too_deep(command: str, _depth: int = _YARD_PAYLOAD_DEPTH) -> bool:
+    """True when `_yard_segments` would stop descending before the end (HOS-585)."""
+    for link in _yard_links(command):
+        for payload, cost in _yard_payloads(link):
+            if cost > _depth or _yard_too_deep(payload, _depth - cost):
+                return True
+        carried = _yard_carried_command(link)
+        inner = ([carried] if carried else []) + _yard_link_substitutions(link)
+        if inner and (_depth == 0 or any(_yard_too_deep(x, _depth - 1) for x in inner)):
+            return True
+    return False
 
 
 # HOS-196. Every check in the two yard walls reads command TEXT, so a path held
@@ -6533,7 +9820,7 @@ def _yard_record_assignments(link: str, env: dict[str, str]) -> None:
     sets = declared or len(assigns) == len(words)
     for word in assigns:
         name, value = word.split("=", 1)
-        if any(mark in value for mark in "$`("):
+        if any(mark in value for mark in "$`(") or name in _YARD_SHELL_SET_NAMES:
             env.pop(name, None)
         elif sets:
             env[name] = value
@@ -6569,17 +9856,68 @@ def _yard_expanded_segments(command: str, cwd: Path,
     all nine are refused.
     """
     env = dict(os.environ, PWD=str(cwd)) if _env is None else _env
+    # HOS-612, security review of round 2: in the Bash tool's shell `$_` is
+    # the last word of the command before, never the hook's own `_` (the path
+    # of the program that started it), so it is left unresolved, as bash's
+    # value is unknown here, and `_yard_outside_destination` refuses it.
+    # `OLDPWD` likewise (review of cd5ae8bc, item 6): bash rewrites it on every
+    # `cd`, so after `cd /tmp && cd <yard>` it is /tmp, never the hook's own.
+    for name in _YARD_SHELL_SET_NAMES:
+        env.pop(name, None)
     out: list[str] = []
+    groups: dict = {}
     for link in _yard_links(command):
-        expanded = _yard_expand(link, env, Path(env["PWD"]))
+        # HOS-553: a group in parentheses that changed directory has closed,
+        # so the directory is unknown from here on, as after a `popd`.
+        if _yard_group_lost(groups, link):
+            env.pop("PWD", None)
+        # HOS-543: after a directory change nobody could follow, `PWD` is gone
+        # from `env`, so `$PWD` stays visibly unresolved and nothing is
+        # resolved against the directory the shell has left.
+        known = "PWD" in env
+        where = Path(env["PWD"]) if known else _YARD_NOWHERE
+        # HOS-563: a substitution runs in a subshell, against `env` as it is
+        # before this link, and sets nothing for the links after it.
+        substituted = [_yard_expanded_segments(inner, cwd, dict(env), _depth - 1)
+                       for inner in _yard_link_substitutions(link)] if _depth > 0 else []
+        expanded = _yard_relink(link, _yard_expand(link, env, where))
         out.append(expanded)
         words = _yard_words(expanded)
-        if words and words[0].rsplit("/", 1)[-1] == "cd":
-            env["PWD"] = str(_yard_follow_cd(words, Path(env["PWD"])))
+        # HOS-568: a `cd` piped onward moves nothing; one that ends a
+        # pipeline moves the shell only under `lastpipe`, so where it is
+        # afterwards is unknown.
+        if words and words[0].rsplit("/", 1)[-1] in _YARD_CD_VERBS \
+                and not getattr(link, "piped", False):
+            landed = None if getattr(link, "pipe_end", False) \
+                else _yard_follow_cd(words, where if known else None)
+            if landed is None:
+                env.pop("PWD", None)
+            else:
+                env["PWD"] = str(landed)
         _yard_record_assignments(expanded, env)
-        payload = _yard_shell_payload(expanded) if _depth > 0 else None
-        if payload:
-            out.extend(_yard_expanded_segments(payload, cwd, env, _depth - 1))
+        for payload, cost in _yard_payloads(expanded):
+            if cost > _depth:
+                continue
+            before = env.get("PWD")
+            inner_links = _yard_inner(
+                _yard_expanded_segments(payload, cwd, env, _depth - cost))
+            if cost == 0 and getattr(expanded, "body_is_data", False):
+                for inner_link in inner_links:
+                    inner_link.body_is_data = True     # read by no shell (item 11)
+            out.extend(inner_links)
+            if env.get("PWD") != before:
+                # HOS-553 review of c2286cdf: a directory the payload moved to
+                # does not hold for the links after it (an `eval` payload's
+                # does, so the answer is "unknown", never the old directory).
+                env.pop("PWD", None)
+        # HOS-553: the command a launcher or `find -exec` carries is one more
+        # link. A copy of `env`: that link is judged, it sets nothing.
+        carried = _yard_carried_command(expanded) if _depth > 0 else None
+        if carried:
+            out.extend(_yard_inner(
+                _yard_expanded_segments(carried, cwd, dict(env), _depth - 1)))
+        for inner in substituted:
+            out.extend(_yard_inner(inner))
     return out
 
 
@@ -6659,7 +9997,7 @@ def _yard_unresolved_write_target(segment: str) -> str | None:
     """
     words: list[str] = []
     for target in _yard_redirection_targets(segment):
-        if target.startswith("&") or target.isdigit() or target == "-" \
+        if target.startswith("&") or _yard_descriptor_word(target) or target == "-" \
                 or target in ("/dev/null", "/dev/stderr", "/dev/stdout"):
             continue
         words.append(target)
@@ -6682,13 +10020,66 @@ def _yard_unresolved_write_target(segment: str) -> str | None:
     return next((w for w in words if any(form in w for form in _YARD_UNRUN_FORMS)), None)
 
 
+_YARD_BLANKS = " \t\n"          # the only characters bash splits words at (HOS-621)
+_YARD_BLANK_RE = re.compile(r"[ \t\n]+")
+
+
+def _yard_blank_split(text: str) -> list[str]:
+    """`text` cut at runs of space, tab and newline, as bash cuts words."""
+    return [word for word in _YARD_BLANK_RE.split(text) if word]
+
+
+def _yard_odd_blank(text: str) -> str | None:
+    """The code point of the first UNQUOTED whitespace character in `text`
+    that bash does not split at (U+00A0, U+2003, U+3000, U+0085, U+001C, `\\r`
+    and the rest Python calls whitespace), else None (HOS-621). Every reader
+    here cut words with `isspace()` or `split()`, so `<own worktree>` U+00A0
+    `d/../../../<elsewhere>` was judged by its prefix, while bash wrote
+    elsewhere (MEASURED 2026-12-14 on 84702ddf: `echo x > <own>/d<U+00A0>/
+    ../../../zzqx` allowed). Quoting that cannot be read counts as none."""
+    odd = [index for index, char in enumerate(text)
+           if char.isspace() and char not in _YARD_BLANKS]
+    if not odd:
+        return None
+    try:
+        mask = _yard_quoted_positions(text)
+    except ValueError as exc:
+        # The refusing direction: every character counts as unquoted.
+        print(f"[_dispatch:yard] HOS-621: quoting unreadable ({exc}); "
+              f"odd whitespace read as unquoted", file=sys.stderr)
+        mask = [False] * len(text)
+    return next((f"U+{ord(text[index]):04X}" for index in odd if not mask[index]), None)
+
+
 def _yard_words(segment: str) -> list[str]:
     """Words of one link, with a leading `sudo`/`env`/`time` prefix stripped.
 
     A prefix would otherwise make every command look like an unknown verb and
     the guard would refuse `env FOO=1 cat <HELM>/x`, which is a read.
+
+    HOS-543: `xargs` alone, or with only wrappers behind it (`xargs env`), runs
+    what its standard input holds, and nothing here says what. Such a link
+    keeps the one word `xargs` rather than reading as an empty link.
+
+    HOS-621: split as bash splits, on space, tab and newline only. `split()`
+    also cut at U+00A0, U+2003, U+3000, U+0085 and U+001C, which bash keeps
+    inside a word; an unquoted one is refused by `_yard_odd_blank` first.
     """
-    return _yard_strip_prefix(segment.split())
+    spoken = _yard_blank_split(segment)
+    words = _yard_strip_prefix(spoken)
+    if not words and any(word.rsplit("/", 1)[-1] == "xargs" for word in spoken):
+        return ["xargs"]
+    return words
+
+
+def _yard_behind_xargs(segment: str, words: list[str]) -> bool:
+    """True when `xargs` stands in the stripped prefix of a link, or is the
+    link. `words` is `_yard_words(segment)`. Such a link runs with more words
+    than it spells, read from its standard input.
+    """
+    spoken = segment.split()
+    return words[:1] == ["xargs"] or any(
+        word.rsplit("/", 1)[-1] == "xargs" for word in spoken[:len(spoken) - len(words)])
 
 
 # `2>&1`, `>&2` and `2>/dev/null` are plumbing, not writes. Everything else
@@ -6727,7 +10118,9 @@ def _yard_is_redirection(word: str) -> bool:
     around; over-exempting is a bypass, because any word accepted here vanishes
     from the count the help exemption rests on.
     """
-    return bool(_YARD_REDIRECT_NOISE_RE.fullmatch(word)
+    # HOS-553: a `)` standing alone closes a group in parentheses
+    # (`_yard_parens_apart` puts it there). It is never an operand either.
+    return bool(word == ")" or _YARD_REDIRECT_NOISE_RE.fullmatch(word)
                 or _YARD_REDIRECT_OPERATOR_RE.fullmatch(word))
 
 
@@ -6741,6 +10134,13 @@ _YARD_WRITING_FORMS = {
              "-fprint", "-fprint0", "-fprintf", "-fls"),
     "sort": ("-o", "--output"),
     "awk": ("inplace", "--include=inplace"),
+    # HOS-543: `git diff`, `git log` and `git show` write the file named by
+    # `--output=<file>` (git's own manual, "Output to a specific file instead
+    # of stdout"). MEASURED 2026-12-08 on c8ab0781: `git diff
+    # --output=<HELM>/scripts/x.py` was permitted from a yard as a read.
+    # `--output-indicator-new` and its two siblings match too and write
+    # nothing: refusing them where a read is allowed is the safe direction.
+    "git": ("--output",),
 }
 
 
@@ -6760,6 +10160,26 @@ def _yard_verb_writes(verb: str, words: list[str]) -> bool:
     return False
 
 
+def _yard_reads_deep(verb: str, words: list[str]) -> bool:
+    """True for a reading link that descends into the directories it is given
+    and reads the files in them: `rg`, `grep` and `egrep` with a recursive
+    flag, `diff` with one.
+
+    HOS-553. `rg x ..` from a yard reads every neighbouring yard and names
+    none of them. `ls ..` and `find ..` list names only and are not here.
+    """
+    if verb == "rg":
+        return True
+    short = [w for w in words[1:] if w.startswith("-") and not w.startswith("--")]
+    if verb in ("grep", "egrep"):
+        return any("r" in w or "R" in w for w in short) or any(
+            w in ("--recursive", "--dereference-recursive", "--directories=recurse", "recurse")
+            for w in words[1:])
+    if verb == "diff":
+        return any("r" in w for w in short) or "--recursive" in words[1:]
+    return False
+
+
 def _yard_segment_is_read_only(segment: str) -> bool:
     # A redirection settles it before the verb is even looked at. `echo` is on
     # the read-only list and belongs there, but `echo x > <HELM>/scripts/x.py`
@@ -6775,46 +10195,150 @@ def _yard_segment_is_read_only(segment: str) -> bool:
     words = _yard_words(segment)
     if not words:
         return True
+    # HOS-543: `xargs` hands the command it carries more words, read from its
+    # standard input, so the words written here are not all that runs
+    # (`echo -delete | xargs find <dir>`). A link behind `xargs` is no read.
+    if _yard_behind_xargs(segment, words):
+        return False
     verb = words[0].rsplit("/", 1)[-1]
     if verb == "git":
+        remote = _yard_git_remote_writes(words)
+        if remote is not None:
+            return not remote
         subcommand = _yard_git_subcommand(words)
         if subcommand in ("branch", "worktree"):
             return _yard_git_subcommand_is_listing(subcommand, words)
-        return subcommand in _YARD_READ_ONLY_GIT
+        return subcommand in _YARD_READ_ONLY_GIT and not _yard_verb_writes(verb, words)
     return verb in _YARD_READ_ONLY_VERBS and not _yard_verb_writes(verb, words)
 
 
-def _yard_follow_cd(words: list[str], current: Path) -> Path:
-    """Where a `cd` link leaves the working directory.
+def _yard_follow_cd(words: list[str], current: Path | None) -> Path | None:
+    """Where a `cd`, `pushd` or `popd` link leaves the working directory.
 
-    An unresolvable `cd` leaves `current` where it was, which is the safe
-    direction: the tracked directory stays the last one a guard could actually
-    name, so a later segment is still judged against a real path rather than
-    against a guess. A variable or a substitution the expansion could not
-    resolve is one of those (`_yard_expanded_segments`), and the write guard
-    refuses that `cd` outright.
+    None when that cannot be established, and no caller then goes on judging
+    against the old directory: the write guard refuses the link that comes
+    after it, the deletion guard refuses a relative target after it, and
+    `_yard_hc_runs` reports the place as unknown.
 
-    One function, two callers: `check_yard_write_guard` and
-    `check_yard_deletion_guard` both walk a command link by link and both have
-    to know where each link would run. The second copy is the one that stops
-    being fixed.
+    HOS-543. Until 2026-12-08 an unresolvable `cd` KEPT `current`, and this
+    docstring called that the safe direction. It was the permissive one.
+    MEASURED that day on c8ab0781, from a yard: `cd -- <HELM> && rm -rf
+    scripts/x`, `cd -P <HELM> && touch x`, `cd && echo x >> .bashrc`, `cd --
+    <data root> && git commit -am x` and `pushd <data root> && git add -A &&
+    git commit -m x` were all permitted, each judged against the yard while
+    the shell stood somewhere else.
+
+    Followed: `cd <dir>` and `pushd <dir>`, after `cd`'s options `-L`, `-P`,
+    `-e` and `-@` and one `--`; a bare `cd`, to `$HOME`. Unknown: `popd`, a
+    bare `pushd`, `cd -`, any other option, more than one operand, and a
+    directory still holding a wildcard, a brace, a `$`, a backtick or a `~`.
+    Its limits, stated rather than left to be found: no directory stack and
+    no `OLDPWD` is kept, `CDPATH` is not read, and a directory name with a
+    blank in it reads as two operands.
+
+    A folder that cannot be entered when the hook runs, tested on the path as
+    spelled and before it is resolved (`<missing>/..` resolves to a folder
+    that is there, and the shell still refuses it): the change may succeed,
+    when an earlier link makes the folder, or fail, and then the shell stays
+    and a link after `;` runs where it was. Inside `_yard_in_each_outcome`
+    this answers the folder for the one outcome and `current` for the other;
+    outside it, and past `_YARD_CD_OUTCOME_DEPTH` such changes, None.
+
+    One function, four callers: `_yard_expanded_segments`,
+    `check_yard_write_guard`, `_yard_deletion_requests` and `_yard_hc_runs`
+    all walk a command link by link and all have to know where each link would
+    run. The second copy is the one that stops being fixed.
+
+    HOS-568: none of the four calls it for a link that is a stage of a
+    pipeline (`piped`, set by `_yard_links`): bash runs every stage in a
+    subshell, so such a `cd` moves neither the other stages nor the links
+    after the pipeline. Until then `cd <elsewhere> | true; rm -rf <relative>`
+    resolved the relative path in `<elsewhere>`.
     """
-    if len(words) > 1 and not words[1].startswith("-"):
-        candidate = Path(words[1].strip("'\""))
-        candidate = candidate if candidate.is_absolute() else current / candidate
-        with contextlib.suppress(OSError):
-            return candidate.resolve()
-    return current
+    verb = words[0].rsplit("/", 1)[-1]
+    operands = [w for w in words[1:] if not _yard_is_redirection(w)]
+    if verb == "cd":
+        while operands and operands[0] in ("-L", "-P", "-e", "-@"):
+            operands = operands[1:]
+    if operands[:1] == ["--"]:
+        operands = operands[1:]
+    if verb == "popd" or len(operands) > 1:
+        return None
+    if operands:
+        spelled = operands[0].strip("'\"")
+        if not spelled or spelled.startswith(("-", "+", "~")) \
+                or any(mark in spelled for mark in "*?[{$`"):
+            return None
+    elif verb == "cd" and os.path.isabs(os.environ.get("HOME", "")):
+        spelled = os.environ["HOME"]
+    else:
+        return None
+    candidate = Path(spelled)
+    if not candidate.is_absolute():
+        if current is None:
+            return None
+        candidate = current / candidate
+    # `/proc/self/cwd` resolves to the hook's own directory, never the
+    # shell's (review of cd5ae8bc, item 1): a `cd` through it is unknown.
+    if _yard_through_proc(candidate):
+        return None
+    if not (os.path.isdir(candidate) and os.access(candidate, os.X_OK)):
+        outcomes = _YARD_CD_OUTCOMES
+        if outcomes is None:
+            return None
+        met = outcomes["met"]
+        if str(candidate) not in met:
+            decided = outcomes["decided"]
+            if len(met) >= len(decided):
+                outcomes["short"] = True
+            met[str(candidate)] = decided[len(met)] if len(met) < len(decided) else None
+        if met[str(candidate)] is None:
+            return None
+        if not met[str(candidate)]:
+            return current
+    try:
+        return candidate.resolve()
+    except OSError as exc:
+        print(f"[_dispatch:yard] directory change unresolved "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
 
 
 def _yard_git_subcommand(words: list[str]) -> str:
     """The git verb of one link, or "".
 
-    `git -C <path> log` puts a value between the flag and the verb, so the first
-    non-flag word can be the path. The first RECOGNISED verb is taken instead.
+    The first word after git's own options: a value of
+    `_YARD_GIT_GLOBAL_VALUE_OPTS` (`-C <path>`, `-c <name=value>`) is skipped
+    with its option, and so is every other option, the walk
+    `_yard_git_remote_writes` takes. A verb this file does not list is returned
+    too, and no caller reads it as a read. Until HOS-566 the first LISTED verb
+    anywhere in the link was taken, so `git -C <HELM> commit -m status` read as
+    `status`. The words are a plain split, so a quoted or escaped value with a
+    space (`-c 'a.b=c d'`, `-C a\\ b`) spans several: when the walk crossed a
+    quote or a backslash, the verb is `worktree` or `branch` if either word
+    stands anywhere in the link, and otherwise "", which no caller reads as a
+    read, because the word reached may be a fragment of the value (`log`).
     """
-    return next((w for w in words[1:]
-                 if not w.startswith("-") and w in _YARD_GIT_VERBS), "")
+    for index in range(1, len(words)):
+        if words[index].startswith("-") or words[index - 1] in _YARD_GIT_GLOBAL_VALUE_OPTS:
+            continue
+        if any(c in w for w in words[1:index + 1] for c in "'\"\\"):
+            return next((v for v in ("worktree", "branch") if v in words[1:]), "")
+        return words[index]
+    return ""
+
+
+def _yard_git_shared_verb(words: list[str]) -> str:
+    """`branch` or `worktree` if either word stands anywhere in the link, else
+    the verb of `_yard_git_subcommand`. For the shared-refs refusal and the
+    worktree removal only: a verb can carry another git command (an inline
+    `!` alias, `rebase -x`, `bisect run`), so these two read the link as they
+    did before HOS-566, and only the read test takes the narrower verb.
+    """
+    verb = _yard_git_subcommand(words)
+    if verb in ("branch", "worktree"):
+        return verb
+    return next((w for w in words[1:] if w in ("branch", "worktree")), verb)
 
 
 def _yard_git_operands(subcommand: str, words: list[str]) -> list[str]:
@@ -6848,13 +10372,19 @@ def _yard_git_subcommand_is_listing(subcommand: str, words: list[str]) -> bool:
     add, remove, prune, move, lock, repair — edits the one registry directory
     that every checkout of this repository shares.
     """
+    # HOS-566: past a quote or a backslash the verb was found by the fallback of `_yard_git_subcommand` and may be a value (`commit -m branch`), so it is never a read.
+    if subcommand in words and any(c in w for w in words[:len(words) - words[::-1].index(subcommand)] for c in "'\"\\"):
+        return False
     if subcommand == "worktree":
         return _yard_git_operands(subcommand, words)[:1] == ["list"]
     flags = _yard_git_flags(subcommand, words)
     if any(flag not in _YARD_BRANCH_LISTING_FLAGS for flag in flags):
         return False
-    operands = _yard_git_operands(subcommand, words)
-    return not operands or bool(flags)
+    rest = words[words.index(subcommand) + 1:]
+    operands = [w for i, w in enumerate(rest)
+                if not w.startswith("-") and not _yard_is_redirection(w)
+                and not (i and rest[i - 1] in ("--sort", "--format"))]
+    return not operands or any(flag in _YARD_BRANCH_PATTERN_FLAGS for flag in flags)
 
 
 def _yard_data_roots(helm: Path) -> list[Path]:
@@ -6942,13 +10472,26 @@ def _yard_without_patterns(segment: str) -> str:
     commands were refused, nearly all `grep --exclude-dir=.git`,
     `find . -path ./.git -prune` or `-not -path "./.git/*"` run in the data
     repository, each one keeping itself out of the directory this guards.
+
+    HOS-566: with `-delete` or a runner (`-exec`, `-execdir`, `-ok`, `-okdir`)
+    a `-path` or `-name` value SELECTS what is removed or run on, so it stays.
+    The one exemption is `-path X -prune -o` with a runner and no `-delete`:
+    `-delete` implies `-depth`, under which `-prune` stops nothing.
     """
     words = segment.split()
+    deletes = "-delete" in words
+    runs = any(word in _YARD_FIND_RUNNERS for word in words)
     kept: list[str] = []
     index = 0
     while index < len(words):
         word = words[index]
         if word in _YARD_PATTERN_OPTS:
+            negated = index > 0 and words[index - 1] in ("-not", "!", "\\!")
+            prunes = words[index + 2:index + 4] == ["-prune", "-o"]
+            if deletes or (runs and (negated or not prunes)):
+                kept.extend(words[index:index + 2])   # the option with its value, so the pairing never shifts
+                index += 2
+                continue
             index += 2
             continue
         if word.split("=", 1)[0] in _YARD_PATTERN_OPTS and "=" in word:
@@ -7083,10 +10626,453 @@ _YARD_FILE_WRITING_VERBS = frozenset((
     "unlink", "shred", "rsync", "dd", "truncate", "chmod", "chown", "chgrp",
     "patch", "curl", "wget", "tar", "unzip", "cpio", "ed", "ex", "vi", "vim",
     "nano", "perl", "sponge", "git",
+    # HOS-556: `sudo` stays the verb of a link only in its edit form (`-e`,
+    # `--edit`, see `_yard_strip_prefix`), and `sudoedit` is that form by name.
+    "sudo", "sudoedit",
 ))
 
 # Of those, the ones that READ every operand but the last.
 _YARD_COPY_VERBS = frozenset(("cp", "ln", "rsync", "install"))
+
+# HOS-553. The programs a refusal of this file is keyed on, the ones that
+# write files and the ones that run a command text. When one of them stands
+# as a plain word behind a program this file does not know, that program may
+# be a launcher (`chrt`, `taskset`, `flock`, `watch`, `strace`, `uv run`, the
+# next one), and the words from there on are judged as one more link. A table
+# of launchers is a list of holes; this is the category.
+_YARD_CARRIED_PROGRAMS = _YARD_FILE_WRITING_VERBS | _YARD_SHELL_VERBS | frozenset((
+    "eval", "systemctl", "loginctl", "crontab", "systemd-run", "herdr", "hc"))
+# Programs that only look a name up or print their words: nothing they are
+# handed runs. Lengthening this list loosens the rule above.
+_YARD_INERT_VERBS = frozenset((
+    "which", "type", "man", "whereis", "whatis", "apropos", "help", "printf"))
+# The actions of `find` that run the words after them as a command.
+_YARD_FIND_RUNNERS = ("-exec", "-execdir", "-ok", "-okdir")
+
+
+def _yard_find_starts(args: list[str]) -> list[str]:
+    """The starting points among the words after `find`: after its options
+    `-H`, `-L`, `-P`, `-D <x>` and `-O<n>`, up to the first word that opens
+    an expression. One reading for the deletion guard and for the command
+    `-exec` carries (HOS-568)."""
+    at = 0
+    while at < len(args) and (args[at] in ("-H", "-L", "-P", "-D")
+                              or args[at].startswith("-O")):
+        at += 2 if args[at] == "-D" else 1
+    starts: list[str] = []
+    while at < len(args) and not args[at].startswith("-") \
+            and _yard_bare(args[at]) not in ("(", "!", ","):
+        starts.append(args[at])
+        at += 1
+    return starts
+
+
+# The words of a `find` expression that take no value, and those that take
+# one, so the depth reader below knows where a predicate stands.
+_YARD_FIND_NO_VALUE = frozenset((
+    "(", ")", "!", ",", "-o", "-a", "-or", "-and", "-not", "-print", "-print0",
+    "-ls", "-delete", "-prune", "-quit", "-true", "-false", "-empty", "-readable",
+    "-writable", "-executable", "-nouser", "-nogroup", "-depth", "-d", "-mount",
+    "-xdev", "-noleaf", "-daystart", "-follow", "-warn", "-nowarn",
+    "-ignore_readdir_race", "-noignore_readdir_race"))
+_YARD_FIND_ONE_VALUE = frozenset((
+    "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex",
+    "-iregex", "-lname", "-ilname", "-anewer", "-cnewer", "-perm", "-type",
+    "-xtype", "-user", "-group", "-uid", "-gid", "-size", "-links", "-inum",
+    "-samefile", "-used", "-amin", "-cmin", "-mmin", "-atime", "-ctime",
+    "-mtime", "-maxdepth", "-fstype", "-context", "-regextype", "-fprint",
+    "-fprint0", "-fls", "-printf", "-files0-from"))
+
+
+def _yard_unquoted(raw: str) -> tuple[str, bool]:
+    """The word as typed with every quoted or escaped character made `_`, so
+    what is left is what the shell still reads, a backslash ending it kept
+    (it escapes the space after it); and whether a `$` or a backtick inside
+    double quotes, or a quote left open (the word was split inside it), may
+    still change it into one other word."""
+    plain, inside, quote = _yard_unquote_scan(raw)
+    return plain, inside or bool(quote)
+
+
+def _yard_quotes_rejoined(words: list[str]) -> list[str]:
+    """The words with each one that leaves a quote open joined, by a space,
+    to those after it until the quote closes: `_yard_words` splits at every
+    space, quoted or not, so `"a b"{,/../..}` arrived as `"a` and
+    `b"{,/../..}`, and the second read as a quote opening before the brace.
+    To bash it is `a b` and `a b/../..`, and bfs walked the second (the
+    seventh review, MEASURED 2026-12-10 with printf and print-only finds,
+    passed on main and 1767ded1 too). A quote still open at the end stays
+    open, and its word may change. This reading only ever ADDS a target or
+    a refusal, beside the split one: it does not know ANSI-C quoting, so
+    `$'\\';'` read as a quote left open swallowed the `-delete` after it."""
+    joined: list[str] = []
+    pieces: list[str] = []
+    quote = ""
+    for word in words:
+        # The quote state is carried word to word, never rescanned: a quote
+        # left open before 20000 words took 30.27 s rescanning (MEASURED
+        # 2026-12-10, load 2.08), past the hook's 30 s timeout.
+        pieces.append(word)
+        quote = _yard_unquote_scan(word, quote)[2]
+        if not quote:
+            joined.append(" ".join(pieces))
+            pieces = []
+    if pieces:
+        joined.append(" ".join(pieces))
+    return joined
+
+
+@functools.lru_cache(maxsize=4096)
+def _yard_unquote_scan(raw: str, quote: str = "") -> tuple[str, bool, str]:
+    """`_yard_unquoted`, read from inside `quote` when one is given, with the
+    quote still open at the end, `` when none. An ANSI-C `$'...'` is the
+    quote `$'`, in which a backslash escapes the next character, `'` too:
+    read as a plain `'`, `$'\\';'` stayed open and swallowed the `-delete`
+    after it (the tenth review, MEASURED 2026-12-10, refused on 1767ded1).
+    Its `$` stays in what is left, because its escapes may make any word.
+
+    The quote is a stack, innermost last: `'`, `"`, `a` for ANSI-C, and `(`,
+    `{` and a backtick for a `$(...)`, `${...}` or backtick substitution,
+    inside which quoting starts afresh. Read flat, the quotes in
+    `"<yard>/x$(: '"' \\') > y/q'"\\'/..` closed at the wrong word, and the
+    real start was dropped as a redirection's (the thirteenth review,
+    MEASURED 2026-12-10 with printf and a print-only find, refused on
+    1767ded1). A quote, backslash, `#`, `<` or `$[` inside a substitution is
+    not followed here: it puts `?` at the bottom of the stack, which never
+    leaves, so the reading counts as a quote left open, a misreading whose
+    starts are unplaced. Bash nests `$[...]` inside `$(...)`, and the `)` in
+    `$(:$[)] '"' ...` closed the substitution early here (the fourteenth
+    review, MEASURED 2026-12-10 with printf and a print-only find, refused
+    on 1767ded1). Inside backticks bash opens no `$(` or `${`, so one read
+    as open here hid the start in ``find <start> < /dev/null`: ${` <yard>
+    `}` -delete`` behind the `<` (the fifteenth review, MEASURED 2026-12-10
+    with printf and print-only finds, refused on 1767ded1); it marks a
+    misreading too. So does an unquoted `<(` or `>(`: bash hands find none
+    of the words inside it, but read as words, the `-mindepth 1` of
+    `find <yard> < <(: -mindepth 1 ) -exec rm -rf {} +` became the floor,
+    though bfs and GNU find hand over the yard itself (the sixteenth
+    review, MEASURED 2026-12-10 with printf and print-only finds, refused
+    on 1767ded1)."""
+    plain: list[str] = []
+    at, inside = 0, False
+    while at < len(raw):
+        char, top = raw[at], quote[-1:]
+        if top == "a":
+            quote = quote[:-1] if char == "'" else quote
+            plain.append("__" if char == "\\" else "_")
+            at += 1 if char == "\\" else 0
+        elif top == "'":
+            quote = quote[:-1] if char == "'" else quote
+            plain.append("_")
+        elif top in ("(", "{", "`"):
+            if char in "'\"\\#<" or raw.startswith("$[", at) or (
+                    top == "`" and raw.startswith(("$(", "${"), at)):
+                quote = quote if quote.startswith("?") else "?" + quote
+            elif raw.startswith(("$(", "${"), at):
+                quote += raw[at + 1]
+                at += 1
+            elif char == "`":
+                quote = quote[:-1] if top == "`" else quote + "`"
+            elif char == "(" and top == "(":
+                quote += "("
+            elif (char == ")" and top == "(") or (char == "}" and top == "{"):
+                quote = quote[:-1]
+            plain.append("_")
+        elif char == "\\":
+            plain.append("\\" if at + 1 >= len(raw) else "__")
+            at += 1
+        elif raw.startswith("$$", at):
+            # `$$'` is the pid and then a plain quote, never ANSI-C (the
+            # eleventh review, MEASURED 2026-12-10 with printf)
+            inside = inside or top == '"'
+            plain.append("$$" if top in ("", "?") else "__")
+            at += 1
+        elif raw.startswith(("$(", "${"), at) or char == "`":
+            quote += "`" if char == "`" else raw[at + 1]
+            inside = True
+            plain.append("$" if top in ("", "?") else "_")
+            if char == "$":
+                plain.append("_")
+                at += 1
+        elif top == '"':
+            inside = inside or char == "$"
+            quote = quote[:-1] if char == '"' else quote
+            plain.append("_")
+        elif raw.startswith("$'", at):
+            quote, inside = quote + "a", True
+            plain.append("$_")
+            at += 1
+        elif raw.startswith(("<(", ">("), at):
+            # a process substitution, one word to bash however many spaces
+            # it holds: not followed, a misreading (the sixteenth review)
+            quote = quote if quote.startswith("?") else "?" + quote
+            plain.append(char)
+        elif char in "'\"":
+            quote += char
+            plain.append("_")
+        else:
+            plain.append(char)
+        at += 1
+    return "".join(plain), inside, quote
+
+
+def _yard_shell_may_split(raw: str) -> bool:
+    """True when the shell may turn this word, as typed, into several, any of
+    them a path: an unquoted glob character, `$` or backtick, a backslash
+    ending it, or a brace expansion (an unquoted `{`, then `,` or `..`, then
+    `}`). A `{}` is no exception: `''{},\\;}` is `}` and `;` to bash, and
+    bfs walks a path met after the expression, so `find build -name
+    ..{},/<yard>} -o -delete` walked `../<yard>` (the sixth review, MEASURED
+    2026-12-10 with printf and print-only finds)."""
+    plain, _inside = _yard_unquoted(raw)
+    return any(char in plain for char in "*?[") or _yard_split_unknown(raw)
+
+
+def _yard_split_unknown(raw: str) -> bool:
+    """True when the words the shell makes of this one cannot be read here: an
+    unquoted `$` or backtick, a backslash ending it, or a brace expansion. A
+    glob alone is readable: it stays a wildcard judged as `rm -rf` judges it."""
+    plain, _inside = _yard_unquoted(raw)
+    return any(char in plain for char in "$`\\") \
+        or _yard_brace_expands(plain)
+
+
+def _yard_brace_expands(plain: str) -> bool:
+    """True when an unquoted `{` is followed by `,` or `..` and then by `}`.
+    A scan, never a regex: `\\{.*(,|\\.\\.).*\\}` backtracked over `{` x2000
+    then `.` x4000 for 45.92 s in the deletion guard, past the hook's 30 s
+    timeout (the eighth review, MEASURED 2026-12-10, load 1.15 to 1.88)."""
+    start = plain.find("{")
+    if start < 0:
+        return False
+    marks = [at + len(mark) for mark in (",", "..")
+             if (at := plain.find(mark, start + 1)) >= 0]
+    return bool(marks) and plain.rfind("}") >= min(marks)
+
+
+def _yard_shell_may_change(raw: str) -> bool:
+    """True when the shell may turn this word, as typed, into another word or
+    several: `_yard_shell_may_split`, or a `$` or backtick inside double
+    quotes, or a quote left open."""
+    return _yard_shell_may_split(raw) or _yard_unquoted(raw)[1]
+
+
+def _yard_find_words(words: list[str]) -> tuple[list[str], list[str], bool]:
+    """The words after `find`, as typed and unquoted once by `_yard_bare`,
+    with each redirection left out, and the target of one standing alone
+    (`> -mindepth 4`: bfs read `4` as a starting point and acted at depth 0,
+    the fourth review, MEASURED 2026-12-10). A word that stands inside a quote
+    a word before it left open is never a redirection: `"<yard>/x > y/.."` is
+    one start, the yard, and `>` and `y/.."` were dropped (the ninth review,
+    MEASURED 2026-12-10, refused on 1767ded1). One reading for both callers.
+    A quote still open after the last word is a misreading, since bash runs
+    nothing then, so every word is kept, none left out as a redirection, and
+    the third value, True, says the starts cannot be placed: the tenth
+    review found an open quote swallowing `-delete`, the eleventh a reading
+    with no quote carried dropping a quoted `<`, and the twelfth, after a
+    `"$(echo 'a"b')"` the scan misreads, every word kept letting `< ,` end
+    the start list before the real start (MEASURED 2026-12-10 with printf
+    and print-only finds, all refused on 1767ded1)."""
+    raw, quote = _yard_find_words_read(words)
+    if quote:
+        raw = list(words[1:])
+    return raw, [_yard_bare(word) for word in raw], bool(quote)
+
+
+def _yard_find_words_read(words: list[str]) -> tuple[list[str], str]:
+    """The words `_yard_find_words` keeps, carrying the quote state from word
+    to word, and the quote still open at the end."""
+    raw: list[str] = []
+    skip, quote, dropped = False, "", False
+    for word in words[1:]:
+        quoted, quote = bool(quote), _yard_unquote_scan(word, quote)[2]
+        if quoted:
+            if not dropped:
+                raw.append(word)
+        elif skip:
+            skip, dropped = False, True
+        elif _YARD_REDIRECT_OPERATOR_RE.fullmatch(word):
+            skip = True
+        elif _yard_is_redirection(word):
+            dropped = True
+        else:
+            dropped = False
+            raw.append(word)
+    return raw, quote
+
+
+def _yard_find_floor(args: list[str], raw: list[str]) -> int:
+    """The depth below which `find` acts: its LAST `-mindepth`, 0 when there
+    is none or the value is not a plain number (HOS-568; GNU findutils 4.9.0
+    and bfs 4.1.1 honour the last one, MEASURED 2026-12-10). One reading for
+    the deletion guard and for the command `-exec` carries.
+
+    Only a `-mindepth` standing where a predicate stands counts. The words of
+    an `-exec` span, up to its `;` or the `+` after `{}`, and the value of a
+    predicate that takes one (`-fprintf -mindepth 1` writes a file named
+    `-mindepth`) are never it: `find` handed over its starting point in those
+    shapes (the security review of the branch review's repair, MEASURED
+    2026-12-10 with a print-only probe). Both callers hand it the words
+    unquoted once by `_yard_bare`; twice would make `\\;` a `;`.
+
+    It fails toward depth 0, the stricter reading. A word it does not know
+    could be a predicate taking a value, so the rest cannot be placed: the
+    agent's `find` is bfs 4.1.1, whose `-noerror`, `-limit 9` or `-exclude`
+    before `-mindepth 0` let a deeper `-mindepth` before them stand when that
+    one was skipped (the next review, MEASURED 2026-12-10). So one unknown
+    word, or an `-exec` span with no end, gives 0.
+
+    So does any word of the expression the shell may still turn into other
+    words, read in `raw`, the same words as typed (`_yard_shell_may_change`).
+    `$';'`, `$'\\x3b'`, `"$(echo ';')"`, `{\\;,}` and, beside a file named
+    `;`, an unquoted `?` reach `find` as `;` and end an `-exec` span this
+    reader saw running on, so a `-mindepth 4` before it stood while `find`
+    obeyed the `-mindepth 0` after it and `-delete` removed the start (the
+    third and fourth reviews, MEASURED 2026-12-10 with print-only stand-ins
+    under bfs 4.1.1 and GNU find); `true\\ \\;` is one word to the shell.
+
+    `{} +` ends only `-exec` and `-execdir`: both finds ran an `-ok {} +` on
+    to the next `;` (the fourth review). A depth above 16 reads 16, deeper
+    than any checkout lies: `"/*" * 1000000` took the deletion guard 101 s,
+    past the hook's timeout (the same review, MEASURED 2026-12-10)."""
+    at = 0
+    while at < len(args) and (args[at] in ("-H", "-L", "-P", "-D")
+                              or args[at].startswith("-O")):
+        at += 2 if args[at] == "-D" else 1
+    at += len(_yard_find_starts(args[at:]))
+    # Every word, the options and starts too: `find <yard> {-fprintf,}
+    # -mindepth 1` is `-fprintf -mindepth 1` to find, and a quote opened in
+    # a start can hold a redirection this reader dropped (the fifth review,
+    # MEASURED 2026-12-10 with print-only stand-ins).
+    if len(raw) != len(args) or any(_yard_shell_may_change(word) for word in raw):
+        return 0                  # the shell may still change it: unplaceable
+    floor = 0
+    while at < len(args):
+        word = args[at]
+        if word in _YARD_FIND_RUNNERS:
+            plus_ends = word in ("-exec", "-execdir")
+            at += 1
+            while at < len(args) and not (args[at] == ";" or (
+                    plus_ends and args[at] == "+" and args[at - 1] == "{}")):
+                at += 1
+            if at >= len(args):
+                return 0          # no end: what follows cannot be placed
+            at += 1
+        elif word == "-mindepth":
+            value = args[at + 1] if at + 1 < len(args) else ""
+            digits = value.lstrip("0") if value.isascii() and value.isdigit() else ""
+            floor = 16 if len(digits) > 2 else min(int(digits or "0"), 16)
+            at += 2
+        elif word == "-fprintf":
+            at += 3
+        elif word in _YARD_FIND_ONE_VALUE or word.startswith("-newer"):
+            at += 2
+        elif word in _YARD_FIND_NO_VALUE:
+            at += 1
+        else:
+            return 0              # unknown: a value or a predicate, unplaceable
+    return floor
+
+
+def _yard_find_below(start: str, floor: int) -> str:
+    """What `find` hands over under `start` at depth `floor` or more: the
+    start itself at 0, else every name `floor` levels below it, the wildcard
+    `rm -rf <start>/*` is judged by."""
+    return start if floor < 1 else start.rstrip("/") + "/*" * floor
+
+
+def _yard_carried_command(link: str) -> str | None:
+    """The command a launcher this file does not know may be carrying, or None.
+
+    HOS-553. `chrt 5 systemctl --user stop x` has the verb `chrt`, which is in
+    no table, so until then the stop behind it was read by no refusal. The
+    answer here is the text from the first unquoted word that is a program of
+    `_YARD_CARRIED_PROGRAMS` to the end of the link, and the two functions
+    that list links append it as a link of its own. The link that carries it
+    is judged as before, with its own verb: only refusals are added, and the
+    carried link starts with a program, never with `cd`, so it moves nothing.
+    For `find`, the words after `-exec`, `-execdir`, `-ok` or `-okdir`.
+
+    Nothing is carried by a verb this file knows: a reader, a program of the
+    set itself, a wrapper left standing as the verb (`command -v`, `time -o`)
+    and the lookups of `_YARD_INERT_VERBS`. So `grep -rn systemctl scripts/`
+    and `git commit -m "stop it with systemctl"` are one link each. A word in
+    quotes is data, and so is the last word of a link (`pgrep crontab`).
+
+    Its limits, stated rather than left to be found: a launcher whose command
+    starts with a program outside the set (`chrt 5 python3 x.py`) carries
+    nothing; a command inside ONE quoted argument (`flock x -c '...'`) is not
+    read; and an unknown program handed such a word as plain data
+    (`zzqx-tool git push x`) is judged as if it ran it.
+    """
+    words = _yard_words(link)
+    if not words:
+        return None
+    tokens = list(re.finditer(r"\S+", link))
+    first = len(tokens) - len(words)
+    if first < 0:
+        return None
+    verb = words[0].rsplit("/", 1)[-1]
+    last = len(tokens) - 1
+    while last > first and tokens[last].group() in (")", "&"):
+        last -= 1
+    at = None
+    if verb == "find":
+        at = next((index + 1 for index in range(first + 1, last)
+                   if tokens[index].group() in _YARD_FIND_RUNNERS), None)
+        if at is None:
+            return None
+        # The command ends at `;` or `+`, and `{}` stands for what `find`
+        # found. Until HOS-568 a word holding `{}` was dropped, so `-exec rm
+        # -rf {}/../<yard>` was judged as `rm -rf`, the word that reached the
+        # yard gone. Left in as it is, `{}` read as "any name here" and a
+        # `find <elsewhere> -exec rm -rf {} +` typed in the folder the yards
+        # live in was refused (MEASURED 2026-12-08 on a copy). So the command
+        # is judged once per starting point, `.` when there is none, with
+        # `{}` standing for that starting point: what `find` hands it lies
+        # within it, and a `..` after it is read where it leads.
+        kept: list[str] = []
+        for index in range(at, last + 1):
+            word = tokens[index].group()
+            if word.strip("'\"") in (";", "\\;", "+"):
+                break
+            # `\{\}` and `'{}'` are `{}` to find too (MEASURED 2026-12-10,
+            # the second security review of the branch review's repair).
+            if "{}" not in word and "{}" in _yard_bare(word):
+                word = _yard_bare(word)
+            kept.append(word)
+        if not any("{}" in word for word in kept):
+            return " ".join(kept) or None
+        # With `-mindepth n`, n of 1 or more, `find` never hands over the
+        # start itself, only what lies n levels below it, so `{}` stands for
+        # `<start>/*` (n times): `find <yard> -mindepth 1 -exec rm -rf {} +`
+        # empties the yard as `rm -rf <yard>/*` does, judged the same way,
+        # and `{}/../..` climbs from that depth (the branch review of
+        # 1767ded1 and the security review of its repair). A start list read
+        # from `-files0-from` is unknown, so `{}` stands for `/`, as it does
+        # when a quote misread as left open leaves the starts unplaced.
+        raw, bare, unplaced = _yard_find_words(words)
+        if unplaced or any(word.startswith("-files0-from") for word in bare):
+            starts = ["/"]
+        else:
+            floor = _yard_find_floor(bare, raw)
+            starts = [_yard_find_below(start, floor)
+                      for start in _yard_find_starts(bare) or ["."]]
+        return " ; ".join(" ".join(word.replace("{}", start) for word in kept)
+                          for start in starts)
+    elif not (verb in _YARD_READ_ONLY_VERBS or verb in _YARD_CARRIED_PROGRAMS
+              or verb in _YARD_WRAPPERS or verb in _YARD_INERT_VERBS):
+        try:
+            mask = _yard_quoted_positions(link)
+        except ValueError:
+            mask = [False] * len(link)
+        at = next((index for index in range(first + 1, last)
+                   if not mask[tokens[index].start()]
+                   and tokens[index].group().rsplit("/", 1)[-1] in _YARD_CARRIED_PROGRAMS),
+                  None)
+    if at is None:
+        return None
+    return link[tokens[at].start():tokens[last].end()]
 
 
 def _yard_homes() -> list[Path]:
@@ -7107,12 +11093,14 @@ def _yard_homes() -> list[Path]:
     return homes
 
 
-# Data registry names of live daemon state a yard may read but never write,
+# Data registry names of state HELM trusts that a yard may read but never write,
 # resolved under every data root at check time: the Telegram bridge's state
 # (the kill-switch file, its SQLite store of inbound messages, topics and
 # buttons, its pid). A yard that removed `off` or forged a stored message would
-# type into sessions through HELM's daemon.
-_YARD_HELM_ONLY_DATA = ("runtime:telegram-bridge/state",)
+# type into sessions through HELM's daemon. The branch-review store joins it
+# because the relay trusts it before it sends the merge sentence, so a yard that
+# wrote it could forge a clean review round or a clean security record.
+_YARD_HELM_ONLY_DATA = ("runtime:telegram-bridge/state", "branch-reviews")
 # Every spelling of the places above, filled by `_yard_machine_places(helm)`, so
 # that `_yard_machine_reason` can say which refusal it is giving.
 _YARD_HELM_ONLY_PLACES: set[Path] = set()
@@ -7135,11 +11123,13 @@ def _yard_machine_places(helm: Path | None = None) -> tuple[list[Path], list[Pat
                     # which data it names.
                     if name == "runtime:telegram-bridge/state":
                         place = data_path("runtime:telegram-bridge/state", data_root=root)
+                    elif name == "branch-reviews":
+                        place = data_path("branch-reviews", data_root=root)
                     else:
                         raise ValueError(f"no resolver for {name}")
                 except (DataPathError, OSError, ValueError) as exc:
                     # Fails open for this one root, on purpose: a root whose
-                    # registry has no `telegram-bridge` row holds no bridge state
+                    # registry has no such row holds no state
                     # to protect, and refusing every write under it would close
                     # the whole overlay to yards.
                     print(f"[_dispatch:yard] {name} did not resolve "
@@ -7195,27 +11185,37 @@ def _yard_redirection_targets(text: str) -> list[str]:
     """The target word of every unquoted file redirection in `text`.
 
     The same reading `_yard_without_redirections` takes out, kept instead.
-    Quoting that does not close yields nothing here, and the caller's
-    not-read-only branch judges every word of such a link anyway.
+    Quoting that cannot be read is read as no quoting at all, which finds
+    more targets, never fewer. Until the eighth security review of HOS-563 it
+    yielded nothing, and once a quote after a `#` made the quoting unknown,
+    `echo x > ~/.config/systemd/user/<unit> # ''` passed (MEASURED
+    2026-12-10; refused on main c5059e06).
     """
+    return [target for _operator, target in _yard_redirections(text)]
+
+
+def _yard_redirections(text: str) -> list[tuple[str, str]]:
+    """(operator, target) of every unquoted output redirection in `text`, the
+    reading `_yard_redirection_targets` returns the targets of. HOS-612: the
+    operator is kept so that a descriptor duplication (`2>&1`, `>&-`) is told
+    from a file whose name is digits or `-` by the operator, not the word."""
     try:
         mask = _yard_quoted_positions(text)
     except ValueError:
-        return []
-    targets: list[str] = []
+        mask = [False] * len(text)
+    targets: list[tuple[str, str]] = []
     index = 0
     while index < len(text):
         match = None if mask[index] else _YARD_FILE_REDIRECT_RE.match(text, index)
         if match is None:
             index += 1
             continue
-        start = index = match.end()
-        while index < len(text) and (mask[index] or not text[index].isspace()):
-            index += 1
+        start = match.end()
+        index = _yard_target_end(text, mask, start)
         # An input redirection reads its file. MEASURED 2026-10-07 in the
         # HOS-196 replay: `if ts < '...'` in a heredoc body was refused as one.
         if match.group(0).strip().lstrip("0123456789") != "<":
-            targets.append(text[start:index])
+            targets.append((match.group(0), text[start:index]))
     return targets
 
 
@@ -7231,12 +11231,19 @@ def _yard_segment_machine_place(segment: str, current: Path,
     where it runs. Reads stay open, and so does every other verb: see
     `_YARD_FILE_WRITING_VERBS` for what that leaves unjudged.
     """
-    for target in _yard_redirection_targets(segment):
+    for operator, target in _yard_redirections(segment):
         # `2>&1` and `>&-` duplicate or close a descriptor; no file is named.
-        if target.startswith("&") or target.isdigit() or target == "-" \
+        # HOS-621 comment: only after `>&` (or `<&`, whose target keeps its
+        # `&`). After any other operator a word of digits or `-` is a file:
+        # `echo x > 2` and `echo x &>-` made one inside the branch-review
+        # store (MEASURED 2026-12-14 on 84702ddf, allowed).
+        core = operator.strip().lstrip("0123456789")
+        if target.startswith("&") or (core == ">&" and (
+                _yard_descriptor_word(target) or target == "-")) \
                 or target in ("/dev/null", "/dev/stderr", "/dev/stdout"):
             continue
-        path = _yard_word_path(target, current)
+        path = Path(os.path.normpath(current / target)) if target.startswith("-") \
+            else _yard_word_path(target, current)
         where = None if path is None else _yard_machine_place(path, places)
         if where is not None:
             return where
@@ -7252,16 +11259,33 @@ def _yard_segment_machine_place(segment: str, current: Path,
     if where is not None:
         return where
     judged = " ".join(words[1:])          # the verb is not a path it writes
-    if verb in _YARD_COPY_VERBS:
+    if verb in _YARD_COPY_VERBS and verb != "rsync":
+        # HOS-612 review round 1 (findings 1:5, 1:6): the target directory as
+        # GNU getopt reads it, the one reading `_yard_destination_words` owns.
+        # Until then `cp -t./dest /etc/hosts` was refused for its source.
+        judged = " ".join(_yard_destination_words(words))
+    elif verb in _YARD_COPY_VERBS:
         # Only the destination is written. MEASURED 2026-10-07 in the HOS-196
         # replay: `cp ~/.hindsight/<log> <overlay>/...` was refused for its
         # SOURCE. `-t <dir>` / `--target-directory=<dir>` names it explicitly.
         operands = [w for w in words[1:] if not w.startswith("-")]
-        target = next((words[i + 1] for i, w in enumerate(words[:-1])
-                       if w in ("-t", "--target-directory")), None) or next(
-            (w.split("=", 1)[1] for w in words if w.startswith("--target-directory=")),
-            None)
-        judged = target or (operands[-1] if operands else "")
+        # HOS-566: a bundle such as -rt carries -t too; rsync's -t keeps modification times and names nothing.
+        # A t found in a bundle may be the value of an earlier letter (`cp -Stmp`), so every
+        # candidate is judged, and the last operand too unless a -t alone names the target.
+        targets: list[str] = []
+        exact = False
+        for index, word in enumerate(words[1:] if verb != "rsync" else [], start=1):
+            glued = re.fullmatch(r"-[A-Za-z]*?t(.+)", word)
+            alone = word in ("-t", "--target-directory") or word.startswith("--target-directory=")
+            exact = exact or alone
+            if alone or re.fullmatch(r"-[A-Za-z]*t", word):
+                targets.append(word.split("=", 1)[1] if "=" in word
+                               else words[index + 1] if index + 1 < len(words) else "")
+            elif glued and not word.startswith("--"):
+                targets.append(glued.group(1))
+        if not exact and operands:
+            targets.append(operands[-1])
+        judged = " ".join(w for w in targets if w)
     for word in re.split(r"[\s<>|&;=]+", judged):
         path = _yard_word_path(word, current)
         if path is not None:
@@ -7271,13 +11295,873 @@ def _yard_segment_machine_place(segment: str, current: Path,
     return None
 
 
+def _yard_glob_prefix(word: str, current: Path) -> Path | None:
+    """HOS-616. The directory a word bash expands (an unquoted glob
+    character, an extended-pattern opener or a brace expansion) is cut back
+    to: its literal part up to the last `/` before the first such character,
+    read against `current`. None for a word bash does not expand that way, or
+    whose literal part holds a `$` (the known limit of `_yard_outside_destination`).
+    Not modelled: what the pattern may match. Python's glob lacks bash's
+    `[^x]` and `[[:lower:]]`, so the whole directory counts as reached."""
+    plain, _inside = _yard_unquoted(word)
+    marks = [plain.find(char) for char in "*?[" if char in plain]
+    marks += [plain.find(opener) for opener in _YARD_EXTGLOB_OPENERS if opener in plain]
+    if _yard_brace_expands(plain):
+        marks.append(plain.find("{"))
+    if not marks:
+        return None
+    slash = word.rfind("/", 0, min(marks))
+    literal = _yard_bare(word[:slash + 1]) if slash >= 0 else ""
+    literal = literal.replace("'", "").replace('"', "").replace("\\", "")
+    if "$" in literal:
+        return None
+    if literal.startswith("~"):
+        literal = os.path.expanduser(literal)
+        if literal.startswith("~"):
+            return Path("/")                 # `~user`: any home, so the root
+    return Path(os.path.normpath(literal if literal.startswith("/") else current / literal))
+
+
+def _yard_spellings(path: Path) -> list[Path]:
+    """`path` as spelled and as it resolves, links followed (HOS-616)."""
+    found = [path]
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"[_dispatch:yard] HOS-616: {path} did not resolve ({type(exc).__name__})",
+              file=sys.stderr)
+        return found
+    return found if real == path else [path, real]
+
+
+# A recursive `cp` or `rsync`, which writes everything under its destination
+# (HOS-616). With `_YARD_DESTRUCTIVE_VERBS` and a writing `find`, an operand
+# that CONTAINS a guarded place reaches it (code review item 17: `rm -rf
+# <data root>` passed, its word naming no `.git`).
+_YARD_RECURSIVE_COPY_RE = re.compile(r"-[A-Za-z]*[rRa]|--recursive$|--archive$")
+
+
+def _yard_guarded_write(segment: str, current: Path,
+                        places: tuple[list[Path], list[Path]],
+                        git_dirs: list[Path], linked: list[Path]) -> tuple[str, Path] | None:
+    """HOS-616. `("git", dir)`, `("machine", place)` or `("linked", name)`
+    when this link writes into a data git directory, a guarded machine place
+    (the live daemon state among them) or through a name an earlier link of
+    this command made a link at; None otherwise.
+
+    The refusals before it match the spelled text, so a glob or a brace
+    reached them (MEASURED 2026-12-14 on 84702ddf, all allowed: `sed -i
+    s/a/b/ <data>/.gi[t]/config`, `chmod +x <data>/.gi[t]/hooks/x`,
+    `truncate -s0 <data>/.../some-daemo[n]/state/keys.json`, `cd <data>
+    && sed -i s/a/b/ {a,.git}/config`, `rm -rf <data>`). Here every
+    destination is judged as spelled AND resolved; a word bash expands, by
+    the directory it is cut back to, which must neither lie in nor hold a
+    guarded place; and an operand of a verb that destroys what it holds
+    (`_YARD_DESTRUCTIVE_VERBS`, a writing `find`, a recursive `cp` or
+    `rsync`), by whether it holds one. Coarse by intent: what the guard
+    cannot read exactly it refuses. Redirection targets are judged for every
+    link; words only for a link that writes files, and words bash expands
+    not in a heredoc body no shell reads."""
+    guarded = [*git_dirs, *places[0]]
+
+    def hit(path: Path) -> tuple[str, Path] | None:
+        for spelled in _yard_spellings(path):
+            found = next((d for d in git_dirs if _yard_is_under(spelled, d)), None)
+            if found is not None:
+                return "git", found
+            place = _yard_machine_place(spelled, places)
+            if place is not None:
+                return "machine", place
+            found = next((n for n in linked if _yard_is_under(spelled, n)), None)
+            if found is not None:
+                return "linked", found
+        return None
+
+    def holds(path: Path) -> tuple[str, Path] | None:
+        for spelled in _yard_spellings(path):
+            found = next((g for g in guarded if _yard_is_under(g, spelled)), None)
+            if found is not None:
+                return ("git" if found in git_dirs else "machine"), found
+        return None
+
+    data = getattr(segment, "body_is_data", False)
+
+    def judge(word: str, container: bool) -> tuple[str, Path] | None:
+        prefix = _yard_glob_prefix(word, current)
+        if prefix is not None:
+            return None if data else (hit(prefix) or holds(prefix))
+        bare = _yard_bare(word)
+        path = Path(os.path.normpath(current / bare)) if bare.startswith("-") \
+            else _yard_word_path(bare, current)
+        if path is None:
+            return None
+        return hit(path) or (holds(path) if container and not data else None)
+
+    for operator, target in _yard_redirections(segment):
+        core = operator.strip().lstrip("0123456789")
+        if target.startswith("&") or (core == ">&" and (
+                _yard_descriptor_word(target) or target == "-")) \
+                or target in ("/dev/null", "/dev/stderr", "/dev/stdout"):
+            continue
+        found = judge(target, False)
+        if found is not None:
+            return found
+    # The words of a link that writes files, by the reading
+    # `_yard_segment_machine_place` takes: a program that only takes paths
+    # to read (`python3 x.py ~/.claude/projects/<id>.jsonl`) is not judged.
+    bare_text = _yard_without_redirections(segment)
+    words = _yard_words(bare_text)
+    verb = _yard_bare(words[0]).rsplit("/", 1)[-1] if words else ""
+    writes = (_yard_verb_writes(verb, words) if verb in _YARD_READ_ONLY_VERBS
+              else not _yard_segment_is_read_only(bare_text) if verb == "git"
+              else verb in _YARD_FILE_WRITING_VERBS)
+    if not writes:
+        return None
+    found = next((("linked", n) for n in linked if _yard_is_under(current, n)), None)
+    if found is not None:
+        return found
+    # A pattern that keeps a `find` out of a place names no destination, as
+    # `_yard_segment_reaches` reads it.
+    words = _yard_quotes_rejoined(_yard_words(_yard_without_patterns(bare_text)))
+    # A `find` destroys under its start with `-delete`, or with a runner
+    # carrying a writer (`-exec rm`); `-exec grep` over `.` is a read.
+    bares = [_yard_bare(w) for w in words]
+    finds = verb == "find" and ("-delete" in bares or any(
+        bares[i] in _YARD_FIND_RUNNERS and bares[i + 1].rsplit("/", 1)[-1] in _YARD_FILE_WRITING_VERBS
+        for i in range(len(bares) - 1)))
+    # `-path X -prune -o` keeps the walk out of X unless `-delete` (which
+    # implies `-depth`) stands too, as `_yard_without_patterns` reads it.
+    pruned = [] if verb != "find" or "-delete" in bares else [
+        Path(os.path.normpath(bares[i + 1] if bares[i + 1].startswith("/")
+                              else current / bares[i + 1]))
+        for i in range(len(bares) - 2)
+        if bares[i] in ("-path", "-wholename") and bares[i + 2] == "-prune"]
+    guarded[:] = [g for g in guarded if not any(_yard_is_under(g, p) for p in pruned)]
+    container = verb in _YARD_DESTRUCTIVE_VERBS or finds or (
+        verb in ("cp", "rsync") and any(_YARD_RECURSIVE_COPY_RE.match(_yard_bare(w))
+                                        for w in words[1:]))
+    judged = [(word, container) for word in words[1:]]
+    # A copy or a move writes only its destination, read as
+    # `_yard_destination_words` reads it: `cp -t./dest /etc/hosts` writes
+    # nothing under /etc, and `mv x <data>/` only receives `x` there. A move
+    # destroys its sources, so they are judged as a `rm` judges its operands.
+    if verb in _YARD_COPY_VERBS or verb == "mv":
+        dests = _yard_destination_words(words) if verb != "rsync" \
+            else [w for w in words[1:] if not w.startswith("-")][-1:]
+        judged = [(word, container and verb != "mv") for word in dests]
+        if verb == "mv":
+            judged += [(word, True) for word in words[1:]
+                       if not word.startswith("-") and word not in dests]
+    for word, holding in judged:
+        # `=` starts a value in an option (`--x=v`) and a `dd` operand
+        # (`of=v`). Any other operand is a name, judged whole for what it holds
+        # (review-branch round 1: `rm -f a=.` was judged as `.`, the data root),
+        # and what follows its first `=` is still judged as a place written,
+        # never for what it holds: `wget -e output_document=<path>` writes
+        # there (its security review, MEASURED 2026-12-14: allowed by the
+        # whole-word reading alone).
+        if word.startswith("-"):
+            value = word.partition("=")[2]
+            pieces = [(value, holding)] if value else []
+            if "=" in value:             # `--execute=output_document=<path>`
+                pieces.append((_yard_bare(value).partition("=")[2].strip(), False))
+        elif "=" in word:
+            value = _yard_bare(word).partition("=")[2].strip()   # wgetrc: `name = value`
+            pieces = [(value, holding)] if verb == "dd" else [(word, holding), (value, False)]
+        else:
+            pieces = [(word, holding)]
+        for piece, held in pieces:
+            found = judge(piece, held)
+            if found is not None:
+                return found
+    return None
+
+
+def _yard_guarded_reason(kind: str, where: Path, segment: str) -> str:
+    """The refusal for `_yard_guarded_write`, by the kind of place reached."""
+    if kind == "git":
+        return _yard_git_dir_reason(segment[:300])
+    if kind == "machine":
+        return _yard_machine_reason(segment[:300], where)
+    return (f"YARD write guard: intentional policy block, not an error. This "
+            f"link writes through `{where}`, a name an earlier link of the same "
+            f"command made a link at:\n\n  {segment[:300]}\n\nThe link does not "
+            f"exist yet when this guard reads the command, so where the write "
+            f"lands cannot be judged. Make the link in one Bash call and write "
+            f"through it in the next, or write to the path itself.")
+
+
+# HOS-612. The rule is inverted for the writes whose destination is known: a
+# yard writes only inside its own worktree, inside the data repository, and in
+# the tool places below. MEASURED 2026-12-13 by HELM: yard w313 left 18 gate
+# logs in the Herdr worktrees directory above every yard checkout through
+# `> ../w313-tests.log`, which the refuse-list guard allowed because it named
+# no refused place. Relative to the home directory, each with its reason; the
+# two caches the operator named for HOS-211 on 2026-10-07, and no other
+# (operator, 2026-12-14, HOS-612 brief r2):
+_YARD_TOOL_CACHES = (
+    ".cache/uv",           # uv's package and build cache, written by `uv sync` and `uv run`
+    ".cache/pre-commit",   # pre-commit's hook environments, written by `pre-commit run`
+)
+# The plan file plan mode asks the model to write (see `_YARD_MACHINE_EXEMPT`).
+_YARD_PLAN_DIR = ".claude/plans"
+# `$CLAUDE_JOB_DIR` is `<home>/.claude/jobs/<id>/tmp`, the harness's own
+# scratch (see `_YARD_MACHINE_JOB_DIRS`); judged by `_yard_is_job_scratch`.
+
+# The verbs whose destination word is known, and so inverted. Every other verb
+# of `_YARD_FILE_WRITING_VERBS` keeps the refuse-list reading.
+_YARD_INVERTED_VERBS = frozenset(("tee", "cp", "mv", "install", "ln",
+                                  "mkdir", "touch", "rm", "rmdir"))
+# Options of those verbs that take a value, read as GNU getopt reads them
+# (HOS-612 review round 1, findings 1:5 and 1:6). Short: the letter ends the
+# bundle and its value is the rest of the bundle or the next word (`-m 644`,
+# `-rtDIR`, `-rt DIR`). Long: matched over EVERY long option of the verb, as
+# getopt does: an exact name wins, else a unique prefix; an ambiguous or
+# unknown name takes no value. Only an option with a required value takes
+# the next word when no `=` follows. `t` of `cp`, `mv`, `install` and `ln`
+# and `--target-directory` name the target directory. MEASURED 2026-12-14 by
+# the security review of round 1: matched over the value-taking names alone,
+# `install a --strip ~/.bashrc` read `--strip` as `--strip-program`, took
+# `~/.bashrc` as its value and passed; 64102861 refused it.
+_YARD_INVERTED_SHORT_VALUES: dict[str, frozenset[str]] = {
+    "cp": frozenset("St"), "mv": frozenset("St"), "ln": frozenset("St"),
+    "install": frozenset("Stmog"), "mkdir": frozenset("m"), "touch": frozenset("rdt"),
+}
+# GNU coreutils 9 long options per verb, the required-value ones listed first.
+_YARD_INVERTED_LONG_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    # verb: (names that require a value, names that take none or an optional one)
+    "cp": (frozenset(("no-preserve", "sparse", "suffix", "target-directory")), frozenset((
+        "archive", "attributes-only", "backup", "copy-contents", "debug", "dereference",
+        "force", "interactive", "keep-directory-symlink", "link", "no-clobber",
+        "no-dereference", "no-target-directory", "one-file-system", "parents", "preserve",
+        "recursive", "reflink", "remove-destination", "strip-trailing-slashes",
+        "symbolic-link", "update", "verbose", "context", "help", "version"))),
+    "mv": (frozenset(("suffix", "target-directory")), frozenset((
+        "backup", "debug", "exchange", "force", "interactive", "no-clobber", "no-copy",
+        "no-target-directory", "strip-trailing-slashes", "update", "verbose", "context",
+        "help", "version"))),
+    "ln": (frozenset(("suffix", "target-directory")), frozenset((
+        "backup", "directory", "force", "interactive", "logical", "no-dereference",
+        "no-target-directory", "physical", "relative", "symbolic", "verbose", "help",
+        "version"))),
+    "install": (frozenset(("group", "mode", "owner", "strip-program", "suffix",
+                           "target-directory")), frozenset((
+        "backup", "compare", "debug", "directory", "no-target-directory",
+        "preserve-context", "preserve-timestamps", "strip", "verbose", "context", "help",
+        "version"))),
+    "mkdir": (frozenset(("mode",)), frozenset(("parents", "verbose", "context", "help", "version"))),
+    "touch": (frozenset(("date", "reference", "time")), frozenset((
+        "no-create", "no-dereference", "help", "version"))),
+}
+# A descriptor the shell names as a file without creating one. ASCII digits
+# only (review round 5, finding 5:1): Python's `\d` and `str.isdigit()` accept
+# `٢` and `²`, which bash reads as a file name.
+_YARD_FD_DEVICE_RE = re.compile(r"/dev/(?:null|stdout|stderr|fd/[0-9]+)", re.ASCII)
+
+
+def _yard_descriptor_word(word: str) -> bool:
+    """True when `word` is a descriptor number as bash reads one: ASCII digits
+    only, never `str.isdigit()`, which accepts `٢` and `²` (review round 5,
+    finding 5:1: `echo x >&٢` wrote a file named `٢` and passed)."""
+    return bool(word) and all(char in "0123456789" for char in word)
+# An unexpanded variable a yard's honest writes are spelled with (the known
+# limit): `$NAME` and `${NAME}`, letters, digits and underscore, and nothing
+# else after a `$` (review round 3).
+_YARD_PLAIN_VARIABLE_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
+
+
+def _yard_destination_words(words: list[str]) -> list[str]:
+    """The words an inverted verb WRITES, as spelled; [] for any other verb.
+
+    `words` is `_yard_words` of the link without its redirections. `tee`,
+    `mkdir`, `touch`, `rm` and `rmdir` write every operand, and `mv` every
+    operand and target, since it deletes its sources. `cp`,
+    `install` and `ln` write their target directory when one is given
+    (`-t DIR`, `-tDIR`, `-rt DIR`, `-rtDIR`, `--target-directory[=]DIR` and its
+    unambiguous prefixes), and then every operand is a read; otherwise their
+    last operand. Option parsing stops at `--`."""
+    if not words:
+        return []
+    verb = _yard_bare(words[0]).rsplit("/", 1)[-1]
+    if verb not in _YARD_INVERTED_VERBS:
+        return []
+    # Shell plumbing is no operand (review of cd5ae8bc, item 2): a group's
+    # closing `)` and any other word `_yard_is_redirection` matches, a
+    # background `&`, and a here-string with its word. Until then
+    # `(cp README.md /tmp/zzqx)`, `cp README.md ../x.log &` and
+    # `cp README.md /tmp/zzqx <<<x` judged `)`, `&` or `<<<x` as the destination.
+    plain: list[str] = [words[0]]
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word.startswith("<<<"):
+            index += 2 if word == "<<<" else 1
+            continue
+        if not (_yard_is_redirection(word) or word == "&"):
+            plain.append(word[:-1] if index == len(words) - 1 and word.endswith("&")
+                         and not word.endswith("\\&") else word)
+        index += 1
+    words = plain
+    shorts = _YARD_INVERTED_SHORT_VALUES.get(verb, frozenset())
+    required, other = _YARD_INVERTED_LONG_OPTIONS.get(verb, (frozenset(), frozenset()))
+    every_long = required | other
+    copies = verb in ("cp", "mv", "install", "ln")
+    operands: list[str] = []
+    # `operands` plus every word an option took as its value: what the
+    # operands would be if this table had read an option as taking a value
+    # that it does not take.
+    loose: list[str] = []
+    targets: list[str] = []
+    # `install -d` creates every operand as a directory (security review of
+    # round 2: `install -d ~/.config/systemd/user/zz a` judged only `a`).
+    directories = False
+    index = 1
+    options_end = False
+    while index < len(words):
+        word = words[index]
+        bare = _yard_bare(word)
+        if options_end or bare == "-" or not bare.startswith("-"):
+            operands.append(word)
+            loose.append(word)
+        elif bare == "--":
+            options_end = True
+        elif bare.startswith("--"):
+            name, eq, value = bare[2:].partition("=")
+            named = [name] if name in every_long else \
+                [full for full in every_long if full.startswith(name)]
+            directories = directories or (verb == "install" and named == ["directory"])
+            if name and len(named) == 1 and named[0] in required:
+                if not eq:
+                    value = words[index + 1] if index + 1 < len(words) else ""
+                    if index + 1 < len(words):
+                        loose.append(value)
+                    index += 1
+                if named[0] == "target-directory":
+                    targets.append(value)
+        else:
+            letters = bare[1:]
+            for at, letter in enumerate(letters):
+                directories = directories or (verb == "install" and letter == "d")
+                if letter in shorts:
+                    value = letters[at + 1:]
+                    if not value:
+                        value = words[index + 1] if index + 1 < len(words) else ""
+                        if index + 1 < len(words):
+                            loose.append(value)
+                        index += 1
+                    if letter == "t" and copies:
+                        targets.append(value)
+                    break
+        index += 1
+    # Every option value too (review of cd5ae8bc, item 8): under
+    # `POSIXLY_CORRECT` an option after the first operand is an operand, so
+    # `POSIXLY_CORRECT=1 touch ./ok -r /tmp/x` creates /tmp/x, and whether it
+    # is set cannot be read from every spelling of the command. Since round
+    # 10 a writer is refused outright where the name is seen; this stays as
+    # the net for a spelling that hides it (`declare "$n=1"`), and against
+    # an option value the table misreads.
+    if not copies or directories:
+        return loose
+    # A move deletes its sources (review of cd5ae8bc, item 5: `mv /tmp/zzqx
+    # ./trash` judged only `./trash`, while `rm /tmp/zzqx` was refused).
+    if verb == "mv":
+        return [*[t for t in targets if t], *loose]
+    # Under `nullglob` a glob that matches nothing vanishes, and the operand
+    # before it becomes the destination; so when the destination is a glob,
+    # every operand and target is judged as one (security review of round 3:
+    # `shopt -s nullglob; cp README.md <interpreter> zzqx*` passed).
+    # An unset variable vanishes the same way, unquoted (review of cd5ae8bc,
+    # item 9: `cp README.md /tmp/x $UNSET` judged only `$UNSET`), so a plain
+    # variable in the destination widens the judgement as a glob does.
+    chosen = [t for t in targets if t] or operands[-1:]
+    if any(_yard_globbed(w) or _YARD_PLAIN_VARIABLE_RE.search(w) for w in chosen):
+        return [*[t for t in targets if t], *loose]
+    if targets:
+        return [t for t in targets if t]
+    # A safety net under the option table: with no target directory, the last
+    # word the walk above took as an operand OR as an option's value is judged
+    # too, so an option this table reads as taking a value cannot swallow the
+    # destination (the `--strip` defect above). Read from the walk itself, so
+    # `--` is honoured: in `cp -- /etc/hosts -copy` the destination is
+    # `-copy` and nothing else (review round 2, finding 2:2).
+    tail = [w for w in loose[-1:] if w not in operands[-1:]]
+    return [*operands[-1:], *tail]
+
+
+def _yard_allowed_write_places(helm: Path, data_roots: list[Path]) -> list[Path]:
+    """Every place a yard may write (HOS-612): the worktree and the data roots,
+    raw and resolved, and each tool place under the resolved home only when it
+    resolves to itself. A tool place that is a link, or lies under one, could
+    point anywhere, so it is left out (review round 1, finding 1:7)."""
+    places: list[Path] = []
+    for path in (_yard_mine(), *data_roots):
+        places.append(path)
+        try:
+            real = path.resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            # Only the resolved spelling is lost, which refuses more, never less.
+            print(f"[_dispatch:yard] HOS-612: {path} did not resolve "
+                  f"({type(exc).__name__}); kept as spelled", file=sys.stderr)
+            continue
+        if real not in places:
+            places.append(real)
+    for home in _yard_homes():
+        try:
+            base = home.resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"[_dispatch:yard] HOS-612: home {home} did not resolve "
+                  f"({type(exc).__name__}); its tool places are not allowed",
+                  file=sys.stderr)
+            continue
+        for rel in (*_YARD_TOOL_CACHES, _YARD_PLAN_DIR):
+            place = base / rel
+            try:
+                real = place.resolve()
+            # A link loop raises RuntimeError on 3.11 and 3.12 (review of
+            # cd5ae8bc, item 12): the place is left out, never the guard crashed.
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(f"[_dispatch:yard] HOS-612: {place} did not resolve "
+                      f"({type(exc).__name__}); not allowed", file=sys.stderr)
+                continue
+            if real == place and place not in places:
+                places.append(place)
+    return places
+
+
+def _yard_place_holds(resolved: Path, places: list[Path]) -> bool:
+    """True when a resolved destination lies in an allowed place or in the
+    harness's job scratch (`<home>/.claude/jobs/<id>/tmp`)."""
+    return any(_yard_is_under(resolved, place) for place in places) \
+        or any(_yard_is_job_scratch(resolved, home) for home in _yard_homes())
+
+
+# HOS-612 review round 4 (operator decision on HELM's recommendation, HOS-612
+# comment #5375, 2026-12-14): no brace or glob is modelled. A brace with a `,`
+# or `..` after it refuses the destination (round 3), and so does every glob
+# character and extended-pattern opener, quoted or not, with no exception: the
+# round 3 exception (a last-component glob inside the worktree) needed a
+# dot-name check, an every-entry scan and a regex, and round 4 broke each of
+# them (`"$S"/*.log`, `.[!]]` naming `..`, a run of stars stalling the regex).
+_YARD_GLOB_CHARS = "*?["
+
+
+def _yard_word_scan(word: str) -> list[int]:
+    """The position of each `$` bash would read as an expansion character,
+    read through quoting as bash reads a word: nothing in single quotes, `$`
+    live in double quotes, a backslash escaping the next character (security
+    review of round 2: a regex strip let `\\\\$_` and `"'"$_"'"` hide `$_`).
+    One pass over the word, and it never raises."""
+    spots: list[int] = []
+    quote = ""
+    index = 0
+    while index < len(word):
+        char = word[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif quote == '"':
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                quote = ""
+            elif char == "$":
+                spots.append(index)
+        elif char == "\\":
+            index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "$":
+            spots.append(index)
+        index += 1
+    return spots
+
+
+def _yard_brace_refused(word: str) -> bool:
+    """True when `word` holds a `{` with a `,` or `..` after it, quoted or
+    not: a brace expansion this guard does not model (review round 3)."""
+    opened = word.find("{")
+    return opened >= 0 and ("," in word[opened:] or ".." in word[opened:])
+
+
+# The openers of bash's extended patterns (`shopt -s extglob`), each a glob
+# for this guard (security review of round 3: `@(..)/@(..)/...` climbed into
+# HELM, read as a literal path inside the worktree).
+_YARD_EXTGLOB_OPENERS = ("@(", "!(", "+(", "*(", "?(")
+
+
+def _yard_globbed(word: str) -> bool:
+    """True when `word` holds a glob character or an extended-pattern opener."""
+    return any(char in word for char in _YARD_GLOB_CHARS) \
+        or any(opener in word for opener in _YARD_EXTGLOB_OPENERS)
+
+
+def _yard_through_proc(path: Path) -> bool:
+    """True when `path`, walked part by part with every link followed as bash
+    would follow it, passes through `/proc` or `/dev/fd` (review of cd5ae8bc,
+    item 1). `/proc/self/cwd` is the cwd of whoever opens it: resolved in the
+    hook it is the hook's own, while bash after a `cd` writes where it stands,
+    so `cd /tmp && echo x > /proc/self/cwd/x` was judged inside the worktree.
+    A walk that cannot be finished (a loop, a link that cannot be read) is
+    True as well, the refusing direction. No `normpath` first: bash reads
+    `link/..` as the parent of the link's target, so `..` is taken only once
+    the part before it is followed (security review of item 1: `pl/..` with
+    `pl` a link into `/proc/self/cwd` was collapsed away unread)."""
+    pending = list(Path(path).parts)
+    if pending and pending[0].startswith("/"):
+        pending[0] = "/"             # `//proc` is `/proc` to the kernel
+    at = Path(pending.pop(0)) if pending else Path("/")
+    links = 0
+    while True:
+        if at == Path("/proc") or Path("/proc") in at.parents \
+                or at == Path("/dev/fd") or Path("/dev/fd") in at.parents:
+            return True
+        if not pending:
+            return False
+        part = pending.pop(0)
+        at = at.parent if part == ".." else at / part
+        if os.path.islink(at):
+            links += 1
+            try:
+                target = Path(os.readlink(at))
+            except OSError as exc:
+                print(f"[_dispatch:yard] link unread ({type(exc).__name__}: {exc})", file=sys.stderr)
+                return True
+            if links > 40:
+                return True
+            full = target if target.is_absolute() else at.parent / target
+            pending = [*full.parts[1:], *pending]
+            at = Path("/")
+
+
+# Bash rewrites these itself (`$_` after every simple command, `OLDPWD` on
+# every `cd`), so a value assigned or inherited is never theirs (review of
+# cd5ae8bc, item 6): neither is recorded, and a destination holding one is
+# refused.
+_YARD_SHELL_SET_NAMES = ("_", "OLDPWD")
+
+# The stages whose output `xargs` may turn into the operands of an inverted
+# writer: each prints words it spells (security review of item 10).
+_YARD_XARGS_FEEDERS = frozenset(("echo", "printf", "ls", "find"))
+# `find` actions that print or run something other than the paths it walks,
+# and the options that make it walk through a link out of where it starts
+# (the re-review: `find -L <data> -name .bashrc | xargs touch`).
+_YARD_FIND_PRINTERS = frozenset(("-exec", "-execdir", "-ok", "-okdir", "-printf",
+                                 "-fprintf", "-fprint", "-fprint0", "-fls",
+                                 "-L", "-H", "-follow"))
+# What behind `xargs` runs a command of its own, whose writes this guard
+# cannot read (the re-review: `xargs -I@ sh -c 'echo x > @'`).
+_YARD_XARGS_RUNNERS = frozenset(("sh", "bash", "dash", "zsh", "ksh", "mksh", "fish",
+                                 "csh", "tcsh", "busybox", "eval", "python", "python3",
+                                 "python3.11", "python3.12", "perl", "ruby", "node",
+                                 "awk", "gawk", "mawk", "nawk", "php", "lua"))
+# Any device path but `/dev/null`, read with quotes and backslashes taken
+# out, the bytes bash hands over (the re-review: `/dev/std"out"`). Only at
+# the start of a word (review-branch round 8: `./development.log` held `/dev`
+# and was refused), where a word is also what follows a `=` or an option's
+# letters glued to it (its security review: `cp x -t/dev/fd/3 3<~`).
+_YARD_DEVICE_SPELLED_RE = re.compile(r"/dev(?!/null(?![\w/.-]))")
+# Verbs that print or read the words they are given and run none of them: a
+# quoted `xargs` among their words is data (review-branch round 8).
+_YARD_DATA_VERBS = frozenset(("echo", "printf", "grep", "egrep", "fgrep", "rg",
+                              "cat", "head", "tail", "wc", "ls"))
+_YARD_WORD_LEAD_RE = re.compile(r"^(?:[{!]*-{1,2}[A-Za-z0-9-]*=?|[{!]+)")
+
+
+def _yard_names_device(unquoted: str) -> bool:
+    """True when a word of `unquoted`, or what follows a `=` in it, or the
+    value glued to an option in it, starts with a device path other than
+    `/dev/null`."""
+    for word in re.split(r"[\s<>|&;()]+", unquoted):
+        for piece in {word, _YARD_WORD_LEAD_RE.sub("", word), *word.split("=")[1:]}:
+            if _YARD_DEVICE_SPELLED_RE.match(piece):
+                return True
+    return False
+
+
+def _yard_descriptor_reopened(text: str) -> bool:
+    """True when `text` opens a file for reading on a descriptor (`3<f`,
+    `<f`) or runs `exec`. A write to `/dev/fd/N`, `/dev/stdout` or
+    `/dev/stderr` then reopens that file, wherever it is (security review of
+    item 1: `echo x 3<~/.bashrc >>/dev/fd/3` appended to `~/.bashrc`)."""
+    try:
+        mask = _yard_quoted_positions(text)
+    except ValueError:
+        mask = [False] * len(text)
+    for match in _YARD_FILE_REDIRECT_RE.finditer(text):
+        if not mask[match.start()] and match.group(0).strip().lstrip("0123456789") == "<":
+            return True
+    return bool(re.search(r"(?:^|[\s;&|(])exec(?:\s|$)", text))
+
+
+def _yard_link_into_proc(words: list[str], current: Path,
+                         places: list[Path]) -> str | None:
+    """The operand of an `ln`, a `link`, or a `cp` that makes symbolic or hard
+    links, that reaches `/proc` or `/dev/fd`, lands outside every allowed
+    place, holds the link's own directory, or cannot be read, else None. A link made in the same command does not
+    exist yet when the guard walks a path through it (security review of
+    item 1: `ln -s /proc/self/cwd pc` then `cd /tmp` then `echo x > pc/x`
+    wrote /tmp/x; its round-8 review: `ln -s /tmp r5 && cp x r5/y` wrote
+    /tmp/y). A hard link to an outside file is a write to that file too."""
+    parsed = _yard_link_operands(words)
+    if parsed is None:
+        return None
+    symbolic, operands, target_dirs = parsed
+    # A relative target is read from the directory the link lands in, not
+    # from the cwd (review-branch round 8: `ln -s src/proc/notes notes-link`
+    # was refused for a part named `proc`, and `ln -s ../README.md sub/x` is
+    # a link inside). With `-t` every operand is a target and lands there;
+    # with one operand the link lands in the cwd; otherwise the last operand
+    # is the link or the directory it lands in.
+    if target_dirs:
+        targets, dirs = operands, [current / d for d in target_dirs]
+    elif len(operands) <= 1:
+        targets, dirs = operands, [current]
+    else:
+        last = current / operands[-1]
+        targets, dirs = operands[:-1], [last, last.parent]
+    if not symbolic:
+        dirs = [current]
+    for bare in [*targets, *target_dirs, *operands[len(targets):]]:
+        if "$" in bare or _yard_globbed(bare) or not bare:
+            return bare
+    starts: list[tuple[str, Path, Path | None]] = [
+        (t, Path(t) if t.startswith("/") else d / t, d if symbolic else None)
+        for t in targets for d in dirs]
+    starts += [(d, current / d, None) for d in target_dirs]
+    for word, start, landing in starts:
+        if _yard_through_proc(start):
+            return word
+        try:
+            resolved = start.resolve()
+            # A symbolic link to a directory that holds the link itself makes
+            # a loop the guard walks as plain directories, and the `..` after
+            # it climbs out (the re-review of round 8: `ln -s . zu && echo x >
+            # zu/zu/../../x` wrote above the worktree).
+            looped = landing is not None and _yard_is_under(landing.resolve(), resolved)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"[_dispatch:yard] link operand unresolved ({type(exc).__name__})", file=sys.stderr)
+            return word
+        if looped or not _yard_place_holds(resolved, places):
+            return word
+    return None
+
+
+def _yard_link_operands(words: list[str]) -> tuple[bool, list[str], list[str]] | None:
+    """(symbolic, operands, target directories) of a link that makes links:
+    `ln`, `link`, or a `cp` with `-s`/`-l`; None for any other link. Shared by
+    `_yard_link_into_proc` and `_yard_link_names` (HOS-616)."""
+    verb = _yard_bare(words[0]).rsplit("/", 1)[-1]
+    options = [_yard_bare(w) for w in words[1:] if w.startswith("-")]
+
+    def flagged(long: str, shortest: int, letter: str) -> bool:
+        # GNU getopt takes any unique prefix (`--sy`), so any prefix of the
+        # long option from `shortest` characters counts (the re-review); a
+        # bundle's letters count up to the first that takes a value (`-t`,
+        # `-S`): in `-t./dest` the `s` is part of the directory.
+        return any((len(w) >= shortest and long.startswith(w.split("=", 1)[0]))
+                   or (not w.startswith("--") and letter in re.split("[tS]", w[1:], maxsplit=1)[0])
+                   for w in options)
+
+    # A hard link is made by `ln` without `-s`, by `cp -l` or `--link`, and by
+    # `link` (the re-review of round 8: `cp -l ~/.bashrc x`, `link ~/.bashrc
+    # x`); its source is read from the cwd, a symbolic link's target from the
+    # directory the link lands in.
+    if verb == "ln":
+        symbolic = flagged("--symbolic", 4, "s")
+    elif verb == "cp":
+        symbolic = flagged("--symbolic-link", 4, "s")
+        if not symbolic and not flagged("--link", 3, "l"):
+            return None
+    elif verb == "link":
+        symbolic = False
+    else:
+        return None
+    # The target directory, separate (`-t DIR`) or glued to its option
+    # (`-tDIR`, `-stDIR`, `--target-directory=DIR` or a prefix of it): the
+    # round-8 security review made `ln -s -tD root2/proc/self/cwd` that way.
+    operands: list[str] = []
+    target_dirs: list[str] = []
+    take_next = False
+    for word in words[1:]:
+        bare = _yard_bare(word)
+        if take_next:
+            target_dirs.append(bare)
+            take_next = False
+        elif bare.startswith("--t"):
+            if "=" in bare:
+                target_dirs.append(bare.split("=", 1)[1])
+            else:
+                take_next = True
+        elif bare.startswith("-") and not bare.startswith("--") and "t" in bare:
+            rest = bare[bare.index("t") + 1:]
+            if rest:
+                target_dirs.append(rest)
+            take_next = not rest
+        elif not bare.startswith("-"):
+            operands.append(bare)
+    return symbolic, operands, target_dirs
+
+
+def _yard_link_names(words: list[str], current: Path) -> list[Path]:
+    """Every name this link makes a link at, spelled (HOS-616 Medium): the
+    same command may write through it later, and the link does not exist yet
+    when the guard resolves that write (MEASURED 2026-12-14 on 84702ddf:
+    `ln -s <live daemon state> <own>/zv && echo x > <own>/zv/keys.json`
+    allowed). Into an existing directory the link is named after its target;
+    an existing link as the last operand may itself be replaced (`-n`)."""
+    parsed = _yard_link_operands(words)
+    if parsed is None:
+        return []
+    _symbolic, operands, target_dirs = parsed
+
+    def at(base: Path, name: str) -> Path:
+        name = os.path.expanduser(name) if name.startswith("~/") else name
+        return Path(os.path.normpath(name if name.startswith("/") else base / name))
+
+    if target_dirs:
+        return [at(current, d) / Path(t).name for d in target_dirs for t in operands]
+    if len(operands) == 1:
+        return [current / Path(operands[0]).name]
+    if not operands:
+        return []
+    last = at(current, operands[-1])
+    names = [last] if last.is_symlink() or not last.is_dir() else []
+    if last.is_dir():
+        names += [last / Path(t).name for t in operands[:-1]]
+    return names
+
+
+def _yard_outside_destination(word: str, current: Path,
+                              places: list[Path]) -> str | None:
+    """`word`, a shell word, when a write there lands outside every allowed
+    place or cannot be judged, else None (HOS-612).
+
+    Refused without being read further: a command substitution or `$'...'`
+    (`_YARD_UNRUN_FORMS`), a brace with a `,` or `..` after it, any glob
+    character or extended-pattern opener (round 4), a `~user`, and every `$`
+    form but two. A plain unexpanded `$NAME` or `${NAME}`, of any length,
+    leaves a word with no glob unjudged, the known limit: yards write
+    `> "$S/x"` with `S` set from `data-path.py scratch` in an earlier Bash
+    call. A `$` that ends the word is a literal character (`touch price$`).
+    `$_` is bash's special parameter and refused. Any other word is judged
+    by where its literal path resolves, links followed."""
+    if not word:
+        return None
+    # A quote that does not close (review of cd5ae8bc, item 7): the blunt
+    # split cut a quoted word open, and `'/tmp/zzqx` was judged as a relative
+    # path whose first directory is the quote.
+    if any(form in word for form in _YARD_UNRUN_FORMS) or _yard_brace_refused(word) \
+            or _yard_globbed(word) or _yard_open_quote(word):
+        return word
+    unjudged = False
+    for spot in _yard_word_scan(word):
+        if spot + 1 >= len(word):
+            continue                     # a `$` ending the word is literal
+        # Matched in place, so a name of any length is read whole (review
+        # round 4, finding 4:4: a slice of 129 characters cut a valid
+        # `${NAME}` before its brace and refused it).
+        variable = _YARD_PLAIN_VARIABLE_RE.match(word, spot)
+        if variable and variable.group(0).strip("${}") not in _YARD_SHELL_SET_NAMES:
+            unjudged = True              # the known limit
+            continue
+        return word   # a special parameter, `$[...]`, `$"`, `${x:-y}` or any other form
+    if unjudged:
+        return None
+    bare = _yard_bare(word)
+    if bare.startswith("~"):
+        if bare != "~" and not bare.startswith("~/"):
+            return word
+        bare = os.path.expanduser(bare)
+    if _YARD_FD_DEVICE_RE.fullmatch(bare):
+        return None
+    literal = Path(bare) if os.path.isabs(bare) else current / bare
+    if _yard_through_proc(literal):
+        return word
+    try:
+        resolved = literal.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return word
+    if not _yard_place_holds(resolved, places):
+        return str(resolved)
+    return None
+
+
+def _yard_segment_outside_write(segment: str, current: Path,
+                                places: list[Path]) -> str | None:
+    """The first destination of this link that lands outside every allowed
+    place: its redirection targets, then the destination words of an inverted
+    verb (`_yard_destination_words`). None when every one is allowed.
+
+    A descriptor duplication is no destination, read from the operator
+    (review round 1, finding 1:2): `N>&M`, `>&M` and `N>&-`. A target of
+    digits or `-` after any other operator is a file, `&>-` included: bash
+    creates a file named `-` there (security review of round 4, MEASURED
+    2026-12-14)."""
+    # A heredoc body no shell reads is data (review of cd5ae8bc, item 11):
+    # `def f() -> list[str]:` and `> **Note**` hold no destination, so there
+    # a glob or brace word is passed over; a literal one is still judged.
+    data = getattr(segment, "body_is_data", False)
+
+    def unjudged_data(word: str) -> bool:
+        return data and (_yard_globbed(word) or _yard_brace_refused(word))
+
+    for operator, target in _yard_redirections(segment):
+        core = operator.strip().lstrip("0123456789")
+        if core == ">&" and (_yard_descriptor_word(target) or target == "-"):
+            continue
+        if unjudged_data(target):
+            continue
+        outside = _yard_outside_destination(target, current, places)
+        if outside is not None:
+            return outside
+    words = _yard_words(_yard_without_redirections(segment))
+    # A link split a closing `)` off into a word of its own, so an extended
+    # pattern such as `@(..)` reaches the operand reader as `@(..` and `)`,
+    # and the `)` was judged as the destination. An inverted verb with a word
+    # holding an extended-pattern opener is refused (security review of
+    # round 3: `cp README.md @(..)/@(..)/...` passed).
+    # Any opener at all, not a count: an escaped or quoted `)` balanced the
+    # count while bash still split the real one off (`?(\))@(CLAUDE.md)`,
+    # re-review of round 3), so no reading of the parentheses is trusted.
+    if not data and words and _yard_bare(words[0]).rsplit("/", 1)[-1] in _YARD_INVERTED_VERBS:
+        for word in words[1:]:
+            if any(opener in word for opener in _YARD_EXTGLOB_OPENERS):
+                return word
+    for word in _yard_destination_words(words):
+        if unjudged_data(word):
+            continue
+        outside = _yard_outside_destination(word, current, places)
+        if outside is not None:
+            return outside
+    return None
+
+
+def _yard_outside_reason(destination: str, data_roots: list[Path]) -> str:
+    data = str(data_roots[0]) if data_roots else "no data root resolved"
+    reason = (
+        f"YARD write guard: a yard writes only inside its own worktree "
+        f"({_yard_mine()}) or the data repository ({data}). {destination} is "
+        f"outside both. Write scratch to the directory that "
+        f"`.venv/bin/python scripts/data-path.py scratch` prints.")
+    if _yard_globbed(destination) or _yard_brace_refused(destination):
+        # Review round 4: a glob or brace destination is never judged, so the
+        # refusal says how to write the same thing in a form that is.
+        reason += (
+            " A glob or brace in a write destination is never judged: write "
+            "each name out, or select the files with `find <dir> -name "
+            "'<pattern>' -delete` (or `-exec`).")
+    return reason
+
+
 def _yard_machine_reason(where: str, place: Path) -> str:
     if place in _YARD_HELM_ONLY_PLACES:
         return (
             f"YARD write guard — intentional policy block, not an error. This "
-            f"writes a live daemon's state:\n\n  {where}\n\n(under "
-            f"{place})\n\nHELM's daemon trusts what is there, so a yard may read "
-            f"it but never write it. A yard testing the daemon points its "
+            f"writes state that HELM trusts (a live daemon's state, or the "
+            f"branch-review store the merge relay reads):\n\n  {where}\n\n(under "
+            f"{place})\n\nHELM trusts what is there, so a yard may read "
+            f"it but never write it; HELM records branch reviews and security "
+            f"verdicts with scripts/review-branch.py. A yard testing a daemon points its "
             f"state directories at its own scratch."
         )
     return (
@@ -7360,6 +12244,59 @@ def _yard_git_config_writes(words: list[str]) -> bool | None:
     return not (any(f in _YARD_GIT_CONFIG_READ_FLAGS for f in flags) or len(operands) <= 1)
 
 
+def _yard_git_remote_writes(words: list[str]) -> bool | None:
+    """For `git ... remote ...`: True if it changes the remotes, False if it
+    only reads them, None if the link is not `git remote` at all.
+
+    HOS-543. `remote` stood on `_YARD_READ_ONLY_GIT` until 2026-12-08, so
+    `git -C <HELM> remote set-url origin <url>` was a read, and the same
+    command run inside the yard was not judged at all, although it rewrites
+    `<HELM>/.git/config`, the one file every worktree shares, and HELM's next
+    push goes where it says. MEASURED that day on c8ab0781: `remote set-url`,
+    `remote add` and `remote remove` were permitted from a yard. A read is the
+    bare form, `show` and `get-url`, with no flag outside the five below; a
+    subcommand or a flag git adds next year is unrecognised here and refused.
+    """
+    verb_at = None
+    for index in range(1, len(words)):
+        if words[index].startswith("-") or words[index - 1] in _YARD_GIT_GLOBAL_VALUE_OPTS:
+            continue
+        verb_at = index
+        break
+    if verb_at is None or words[verb_at] != "remote":
+        return None
+    rest = [w.strip("'\"") for w in words[verb_at + 1:] if not _yard_is_redirection(w)]
+    if any(w.startswith("-") and w not in ("-v", "--verbose", "-n", "--push", "--all")
+           for w in rest):
+        return True
+    operands = [w for w in rest if not w.startswith("-")]
+    return operands[:1] not in ([], ["show"], ["get-url"])
+
+
+def _yard_git_run_dir(words: list[str], current: Path) -> Path:
+    """Where a git link runs: `current`, moved by each `-C <dir>` in turn.
+
+    git applies every `-C` against the one before it, so `git -C a -C b` runs
+    in `a/b`. Only git's own options are read, up to the subcommand. A value
+    that cannot be read as a path leaves the directory where it was.
+    """
+    run_in = current
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "-C" and index + 1 < len(words):
+            path = _yard_word_path(words[index + 1], run_in)
+            run_in = path if path is not None else run_in
+            index += 2
+        elif word in _YARD_GIT_GLOBAL_VALUE_OPTS:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            break
+    return run_in
+
+
 def _yard_runs_something_refusal(verb: str, words: list[str], current: Path,
                                  shared: list[Path]) -> str | None:
     """The reason a command-shaped change of what runs is refused, or None.
@@ -7375,6 +12312,11 @@ def _yard_runs_something_refusal(verb: str, words: list[str], current: Path,
         return (f"{lead}{' '.join(words)[:300]}\n\nEvery daemon lifecycle "
                 f"action happens in HELM. `systemctl --user status|show|cat|"
                 f"list-*|is-*` read and are permitted.")
+    if verb in ("pkill", "killall"):
+        # HOS-585: a daemon stopped by name passed all three yard guards.
+        return (f"{lead}{' '.join(words)[:300]}\n\nStopping a process by name "
+                f"can stop a daemon; every daemon lifecycle action happens in "
+                f"HELM. `pgrep` reads and is permitted.")
     if verb == "loginctl" and _yard_ctl_subcommand(words) not in ("", *_YARD_LOGINCTL_READS):
         return (f"{lead}{' '.join(words)[:300]}\n\nLingering and sessions "
                 f"decide whether user units run; HELM's.")
@@ -7385,19 +12327,25 @@ def _yard_runs_something_refusal(verb: str, words: list[str], current: Path,
         if operands or "-l" not in flags or not flags <= {"-l", "-u"}:
             return (f"{lead}{' '.join(words)[:300]}\n\n`crontab -l` reads and is "
                     f"permitted; nothing in this workspace is scheduled by cron.")
-    if verb == "git" and _yard_git_config_writes(words):
-        run_in = current
-        for index, word in enumerate(words[1:-1], start=1):
-            if word == "-C":
-                path = _yard_word_path(words[index + 1], run_in)
-                run_in = path if path is not None else run_in
+    if verb == "systemd-run":
+        # HOS-553: it starts a transient unit, a process systemd keeps running
+        # after this command returns. Only its usage and its version pass.
+        rest = [w for w in words[1:] if not _yard_is_redirection(w)]
+        if not rest or any(w not in ("--help", "-h", "--version") for w in rest):
+            return (f"{lead}{' '.join(words)[:300]}\n\n`systemd-run` starts a "
+                    f"transient unit, a process that outlives this command. "
+                    f"Every daemon lifecycle action happens in HELM.")
+    # HOS-543: `git remote` in a writing form edits the same shared file.
+    if verb == "git" and (_yard_git_config_writes(words) or _yard_git_remote_writes(words)):
+        run_in = _yard_git_run_dir(words, current)
         global_scope = any(w in ("--global", "--system") for w in words)
         if global_scope or any(_yard_is_under(run_in, root) for root in shared):
             return (f"{lead}{' '.join(words)[:300]}\n\nThis writes git "
                     f"configuration that HELM reads: the global or system file, "
                     f"or `<HELM>/.git/config`, which every worktree of this "
                     f"repository shares (one `core.hooksPath` there disarms "
-                    f"HELM's commit gates). Reading it is permitted.")
+                    f"HELM's commit gates, and one `remote set-url` there sends "
+                    f"HELM's next push somewhere else). Reading it is permitted.")
     return None
 
 
@@ -7560,7 +12508,7 @@ def _yard_shared_git_refusal(words: list[str], own_branch: str | None) -> str | 
     Your own branch and your own worktree are the exception, because those are
     yours to edit.
     """
-    subcommand = _yard_git_subcommand(words)
+    subcommand = _yard_git_shared_verb(words)
     if subcommand not in ("branch", "worktree"):
         return None
     if _yard_git_subcommand_is_listing(subcommand, words):
@@ -7664,11 +12612,80 @@ def _yard_segment_names(segment: str, root: Path) -> bool:
         re.escape(str(root)) + r"""(?=/|\s|['"]|$)""", segment) is not None
 
 
+def _yard_spells(spelled: tuple[str, ...], real: tuple[str, ...]) -> bool:
+    """True when the path components `spelled` can stand for exactly `real`.
+
+    Component by component: the same text, a shell wildcard (`*`, `?`, `[`)
+    that matches, or a component still holding `{`, `$` or a backtick, which
+    the shell may turn into anything. Looser than bash in one direction only:
+    a `*` here also matches a name that starts with a dot.
+    """
+    if len(spelled) != len(real):
+        return False
+    for mine, theirs in zip(spelled, real, strict=True):
+        if mine == theirs or any(mark in mine for mark in "{$`"):
+            continue
+        if not (any(mark in mine for mark in "*?[")
+                and fnmatch.fnmatchcase(theirs, mine)):
+            return False
+    return True
+
+
+def _yard_path_within(path: Path, root: Path) -> bool:
+    """True when `path` is `root` or lies inside it, wildcards included."""
+    return _yard_spells(path.parts[:len(root.parts)], root.parts)
+
+
+def _yard_path_holds(path: Path, root: Path) -> bool:
+    """True when `path` is `root` or a directory containing it, wildcards
+    included: what removing `path` would take `root` with it."""
+    return _yard_spells(path.parts, root.parts[:len(path.parts)])
+
+
+def _yard_segment_paths(segment: str, current: Path) -> list[Path]:
+    """Every word of a link read as a path against where the link runs.
+
+    The same split `_yard_segment_reaches` uses, so the value of `--output=x`
+    and of `of=x` is a word of its own; a path glued to a short option
+    (`-o../x`) is read without the option. `..`, `/./` and `//` are collapsed,
+    a wildcard stays in its component for `_yard_path_within` to match, and a
+    word still holding `$` is not judged (the limit `_yard_expanded_segments`
+    states for a plain operand).
+    """
+    paths: list[Path] = []
+    for word in re.split(r"[\s<>|&;=]+", segment):
+        word = word.strip("'\"")
+        if word.startswith("-"):
+            word = re.sub(r"^-+[\w-]*?(?=[./~])", "", word)
+        path = _yard_word_path(word, current)
+        if path is not None:
+            paths.append(path)
+    return paths
+
+
+def _yard_segment_touches(segment: str, current: Path, paths: list[Path],
+                          root: Path) -> bool:
+    """True when a link names `root` or something inside it, by ANY spelling.
+
+    HOS-543. `_yard_segment_names` finds the absolute text of `root` and
+    nothing else, and until 2026-12-08 the three decisions of the Bash branch
+    (HELM, a neighbour, git in the data repository) rested on it and on the
+    tracked directory alone. MEASURED that day on c8ab0781, from a yard:
+    `echo x > ../../../<engine>/scripts/y.py`, `cat ../<other yard>/file`,
+    `echo x > ../<other yard>/file`, `git -C ../../../<data> commit -m x`,
+    `rm -f <parent>/.yard/../<engine>/x` and `cat ../w9*/file` were all
+    permitted. `paths` is `_yard_segment_paths` of the same link, handed in so
+    it is computed once for every root asked about.
+    """
+    return (_yard_segment_names(segment, root) or _yard_is_under(current, root)
+            or any(_yard_path_within(path, root) for path in paths))
+
+
 # git's own options that take their value as the NEXT word, before the
 # subcommand. Their value is never the subcommand.
 _YARD_GIT_GLOBAL_VALUE_OPTS = frozenset((
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
-    "--super-prefix", "--exec-path",
+    "--super-prefix", "--exec-path", "--attr-source",
 ))
 
 # `git commit` options whose value is the NEXT word. That word is kept whatever
@@ -7735,7 +12752,7 @@ def _yard_without_commit_message_file(words: list[str]) -> str:
 # `<<<` are left alone (a heredoc or a here-string is not a file), and so is
 # `<(` / `>(`, a process substitution.
 _YARD_FILE_REDIRECT_RE = re.compile(
-    r"(?:(?:(?<=\s)|^)(?:\d+|&))?(?:>>|>\||>&|<>|>|(?<!<)<(?![<(]))(?!\()[ \t]*")
+    r"(?:(?:(?<=[ \t\n])|^)(?:\d+|&))?(?:>>|>\||>&|<>|>|(?<!<)<(?![<(]))(?!\()[ \t]*")
 
 
 def _yard_without_redirections(text: str) -> str:
@@ -7766,11 +12783,61 @@ def _yard_without_redirections(text: str) -> str:
             out.append(text[index])
             index += 1
             continue
-        index = match.end()
-        while index < len(text) and (mask[index] or not text[index].isspace()):
-            index += 1
+        index = _yard_target_end(text, mask, match.end())
         out.append(" ")
     return "".join(out)
+
+
+def _yard_continued_word(link: str) -> bool:
+    """True when `link` holds a backslash-newline outside single quotes that
+    joins a word or follows an operator (anything but a blank before the
+    backslash), one inside double quotes, or ends in an unquoted backslash, a
+    continued line a blunt split cut at its newline (review of cd5ae8bc,
+    item 4: `echo x >` backslash-newline `/tmp/zzqx` was judged as a relative
+    target starting with a newline, and bash wrote /tmp/zzqx). A
+    continuation after a blank between two words stays open: the words on
+    both lines are read either way."""
+    quote, index = "", 0
+    while index < len(link):
+        char = link[index]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif quote == "$'":
+            if char == "\\":
+                index += 1
+            elif char == "'":
+                quote = ""
+        elif char == "\\":
+            if index + 1 >= len(link):
+                return True
+            if link[index + 1] == "\n" and (
+                    quote or index == 0 or not link[index - 1].isspace()):
+                return True
+            index += 1
+        elif quote == '"':
+            quote = "" if char == '"' else quote
+        elif char == "$" and link[index + 1:index + 2] == "'":
+            quote, index = "$'", index + 1
+        elif char in "'\"":
+            quote = char
+        index += 1
+    return False
+
+
+def _yard_target_end(text: str, mask: list[bool], index: int) -> int:
+    """Where the redirection target starting at `index` ends: at the first
+    unquoted blank or metacharacter (`<`, `>`, `&`, `|`, `(`, `)`), as bash
+    ends a word (review of cd5ae8bc, item 3: `>ok>/tmp/x` was one target
+    `ok>/tmp/x` inside the worktree, while bash wrote /tmp/x). A `(` right
+    after a `$` does not end it, so `$(...)` stays in the target for the
+    rules that refuse a substitution there. The target is never empty."""
+    start = index
+    while index < len(text) and (mask[index] or not (
+            text[index] in _YARD_BLANKS          # HOS-621: bash's blanks only
+            or (text[index] in "<>&|)" and index > start)
+            or (text[index] == "(" and index > start and text[index - 1] != "$"))):
+        index += 1
+    return index
 
 
 def _yard_deny(reason: str) -> dict:
@@ -7788,10 +12855,14 @@ _YARD_WRITING_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 _YARD_READING_TOOLS = ("Read", "Grep", "Glob")
 
 
-_YARD_CONNECTOR_PREFIXES = ("mcp__claude_ai_Gmail__", "mcp__claude_ai_Google_Calendar__")
+_YARD_CONNECTOR_PREFIXES = ("mcp__claude_ai_",)
 
 
 def check_yard_write_guard(payload: dict) -> dict | None:
+    return _yard_in_each_outcome(_yard_write_guard_once, payload)
+
+
+def _yard_write_guard_once(payload: dict) -> dict | None:
     tool_name = payload.get("tool_name", "")
     # Named rather than inferred, because "the matcher will not send it" is an
     # assumption about a settings file and this file has been burned by one
@@ -7810,20 +12881,22 @@ def check_yard_write_guard(payload: dict) -> dict | None:
             f"Refusing in the safe direction."
         )
 
-    # HOS-324: Claude's own Gmail and Google Calendar connectors reach the
-    # executive's live mailbox and calendar. A yard touches no live mailbox, so
-    # it may only read through them; drafts and labels are refused too, and an
-    # unknown or new connector tool fails closed. Decided before the main clone
-    # is resolved, so this refusal never depends on that.
+    # HOS-324, HOS-566 S03.N6: every Claude connector reaches a live account
+    # (a mailbox, a calendar, a drive, a document store). A yard touches no
+    # live account, so it may only read through them; drafts, labels,
+    # uploads, downloads and edits are refused too, and an unknown or new
+    # connector or tool fails closed. Decided before the main clone is
+    # resolved, so this refusal never depends on that.
     if connector:
         verb = tool_name.rsplit("__", 1)[-1].lower().split("_", 1)[0]
-        if verb in _CONNECTOR_READ_VERBS:
+        if verb in _YARD_CONNECTOR_READ_VERBS:
             return None
         return _yard_deny(
             f"YARD write guard: `{tool_name}` is refused in a yard. A yard may "
-            f"only read the executive's mailbox and calendar through Claude's "
-            f"connectors (get, list, search, suggest); sending, drafting, "
-            f"labelling, deleting and every calendar write happen in HELM.")
+            f"only read a live account through Claude's connectors (get, list, "
+            f"search, suggest, read, query); sending, drafting, labelling, "
+            f"creating, sharing, editing, downloading, deleting and every other "
+            f"connector call happen in HELM.")
 
     from scripts.utils.clone_guard import CloneGuardError, main_clone_path
     try:
@@ -7845,12 +12918,29 @@ def check_yard_write_guard(payload: dict) -> dict | None:
         return _yard_foreign_checkout_containing(target, helm)
 
     if tool_name in _YARD_READING_TOOLS:
+        # HOS-566 S03.N2, decision #4372: an absolute or `~/` Glob pattern is
+        # treated as honoured (not measured), so its literal prefix, the parts
+        # before the first one holding a wildcard, is the target.
+        pattern = (payload.get("tool_input", {}) or {}).get("pattern")
+        if tool_name == "Glob" and isinstance(pattern, str) \
+                and (_is_absolute_spelling(pattern) or pattern.startswith("~/")):
+            parts = Path(os.path.expanduser(pattern) if pattern.startswith("~/") else pattern).parts
+            cut = next((n for n, part in enumerate(parts)
+                        if any(c in part for c in "*?[{")), len(parts))
+            prefix = Path(*parts[:cut]).resolve()
+            where = _foreign(prefix)
+            if where is None and cut < len(parts):
+                where = next((root for root in foreign_roots
+                              if _yard_is_under(root, prefix)), None)
+            if where is not None:
+                return _yard_deny(_yard_foreign_reason(where))
         raw = (payload.get("tool_input", {}) or {}).get("file_path") \
             or (payload.get("tool_input", {}) or {}).get("path") \
             or (payload.get("tool_input", {}) or {}).get("notebook_path") or ""
         if not raw:
             return None      # no target named, so it reads this checkout
-        target = Path(raw)
+        # HOS-566: the harness expands a leading ~/ (MEASURED 2026-12-10 by a Read and a Write of a probe file in the scratch); ~user was not measured and stays as written.
+        target = Path(os.path.expanduser(raw) if raw == "~" or raw.startswith("~/") else raw)
         target = target.resolve() if target.is_absolute() else (cwd / target).resolve()
         where = _foreign(target)
         return _yard_deny(_yard_foreign_reason(where)) if where else None
@@ -7862,7 +12952,8 @@ def check_yard_write_guard(payload: dict) -> dict | None:
             return _yard_deny(
                 "YARD write guard: this edit carries no destination path, so "
                 "where it would land cannot be established. Refusing.")
-        target = Path(raw)
+        # HOS-566: the harness expands a leading ~/ (MEASURED 2026-12-10 by a Read and a Write of a probe file in the scratch); ~user was not measured and stays as written.
+        target = Path(os.path.expanduser(raw) if raw == "~" or raw.startswith("~/") else raw)
         target = target.resolve() if target.is_absolute() else (cwd / target).resolve()
         if _yard_is_under(target, helm):
             return _yard_deny(
@@ -7888,6 +12979,15 @@ def check_yard_write_guard(payload: dict) -> dict | None:
         where = _foreign(target)
         if where:
             return _yard_deny(_yard_foreign_reason(where))
+        # HOS-612: inverted. Only the worktree, the data repository and the
+        # tool places are written; every refusal above keeps its message.
+        data_roots = _yard_data_roots(helm)
+        if raw.startswith("~") and raw != "~" and not raw.startswith("~/"):
+            return _yard_deny(_yard_outside_reason(raw, data_roots))
+        # The tool's path is literal: no `$`, glob or brace in it is expanded
+        # (review round 1, finding 1:3), so only where it resolves is judged.
+        if not _yard_place_holds(target, _yard_allowed_write_places(helm, data_roots)):
+            return _yard_deny(_yard_outside_reason(str(target), data_roots))
         return None
 
     command = (payload.get("tool_input", {}) or {}).get("command", "") or ""
@@ -7897,6 +12997,7 @@ def check_yard_write_guard(payload: dict) -> dict | None:
     data_roots = _yard_data_roots(helm)
     data_git_dirs = _yard_data_git_dirs(data_roots)
     machine_places = _yard_machine_places(helm)
+    allowed_places = _yard_allowed_write_places(helm, data_roots)
 
     # `cd` is followed across the chain, and that is not a refinement. Splitting
     # on `&&` and asking each link about the paths IT spells lets
@@ -7913,13 +13014,146 @@ def check_yard_write_guard(payload: dict) -> dict | None:
     # without executing (`$(mktemp -d)`, a loop variable, a value from an
     # earlier Bash call) stays unexpanded. In a directory-selecting position
     # that is refused, below; as a plain operand (`rm $f`) it stays unjudged.
+    unreadable = _yard_unreadable(command)
+    if unreadable is not None:
+        return _yard_deny(
+            f"YARD write guard: intentional policy block, not an error. This "
+            f"command holds {unreadable}\n\nWhat runs there cannot be judged, "
+            f"so the whole command is refused. Write it so each command stands "
+            f"on its own (a script file run with `bash <file>`, or the Write "
+            f"tool), and run it again.")
+    def odd_reason(odd: str, text: str) -> str:
+        return (f"YARD write guard: intentional policy block, not an error. This "
+                f"command holds {odd}, a whitespace character outside quotes that "
+                f"bash keeps inside a word and this guard would split at:\n\n"
+                f"  {text[:300]!r}\n\nWhere it writes cannot be read. Use a plain "
+                f"space, or quote the character, and run it again.")
+
+    odd = _yard_odd_blank(command)
+    if odd is not None:
+        return _yard_deny(odd_reason(odd, command))
+
+    def names_device(text: str) -> bool:
+        return _yard_names_device(text.replace('"', "").replace("'", "").replace("\\", ""))
+
+    reopened = _yard_descriptor_reopened(command)
+    device_reason = (
+        f"YARD write guard: intentional policy block, not an error. This "
+        f"command names a device other than `/dev/null` (`/dev/fd/N`, "
+        f"`/dev/stdout`, `/dev/stderr` among them, however quoted or spelled "
+        f"through a variable) and also opens a file for reading or runs "
+        f"`exec`:\n\n  {command[:300]}\n\nA write to the device reopens "
+        f"whatever file the descriptor holds, so where it lands cannot be "
+        f"judged. Write to the file by its own path, and run it again.")
+    if reopened and names_device(command):
+        return _yard_deny(device_reason)
+    # Review-branch round 10: under `POSIXLY_CORRECT` an option after the
+    # first operand is an operand, so `POSIXLY_CORRECT=1 cp README.md -t ./ok
+    # /tmp/x` writes /tmp/x while the option table judges `./ok`. Not modelled:
+    # an inverted writer is refused whenever the name is set in this hook's
+    # environment or spelled anywhere in the command, quotes removed, but in
+    # an `unset` or `env -u`. Its security review: `declare -u` sets the name
+    # (uppercase), so `-u` counts only after `env`; a command that defines a
+    # function may redefine `unset`, so no exclusion counts there; and posix
+    # mode with allexport (`set -a; set -o posix`) exports the name unspelled,
+    # so `-o posix` and `--posix` count as setting it.
+    posix_text = command.replace('"', "").replace("'", "").replace("\\", "")
+    if not re.search(r"\w\s*\(\s*\)|\bfunction\s", posix_text):
+        posix_text = re.sub(
+            r"\bunset(?:\s+-v)?\s+POSIXLY_CORRECT\b"
+            r"|\benv(?:\s+-[^\su-]\S*)*\s+(?:-u\s*|--unset=)POSIXLY_CORRECT\b", " ", posix_text)
+    posix_set = "POSIXLY_CORRECT" in os.environ or "POSIXLY_CORRECT" in posix_text \
+        or bool(re.search(r"-o\s*posix\b|--posix\b", posix_text))
     current = cwd
+    groups: dict = {}
+    fed: list[str] = []      # the earlier links, for a link behind `xargs` (HOS-555)
+    linked: list[Path] = []  # names earlier links made links at (HOS-616)
     for segment in _yard_expanded_segments(command, cwd):
+        # HOS-621: after expansion too, since a value assigned in quotes
+        # lands unquoted where the variable stood.
+        odd = _yard_odd_blank(segment)
+        if odd is not None:
+            return _yard_deny(odd_reason(odd, segment))
+        # HOS-553: the link before this one closed a group in parentheses
+        # that changed directory inside it. The shell is back where the
+        # group began, and this walk no longer knows where that was.
+        if _yard_group_lost(groups, segment):
+            current = None
         words = _yard_words(segment)
         if not words:
             continue
-        verb = words[0].rsplit("/", 1)[-1]
+        # The re-review of round 8: `D=/de; echo x 3<~/.bashrc >> ${D}v/fd/3`
+        # names the device only once its variable is put in place.
+        if reopened and names_device(segment):
+            return _yard_deny(device_reason)
+        if not getattr(segment, "body_is_data", False) and _yard_continued_word(segment):
+            return _yard_deny(
+                f"YARD write guard: intentional policy block, not an error. "
+                f"This command continues a line with a backslash inside a word "
+                f"or after a redirection, or a split cut a continued line "
+                f"apart:\n\n  {segment[:300]}\n\nBash joins the two lines "
+                f"before it reads the words, and this guard does not, so where "
+                f"it writes cannot be judged. Keep each word on one line (a "
+                f"backslash after a blank, between two words, stays open "
+                f"unless the command holds `<<`), and run it again.")
+        # HOS-563: the verb as the shell hands it over, quotes removed.
+        verb = _yard_bare(words[0]).rsplit("/", 1)[-1]
+        # HOS-568: a `cd` that is a stage of a pipeline moves nothing.
+        piped_cd = verb in _YARD_CD_VERBS and getattr(segment, "piped", False)
 
+        if current is None:
+            # HOS-543. The link before this one changed directory to a place
+            # `_yard_follow_cd` could not establish. Nothing is judged against
+            # the directory the shell has left: only a `cd` or `pushd` to an
+            # absolute path gets the walk going again.
+            current = _yard_follow_cd(words, None) if verb in _YARD_CD_VERBS \
+                and not piped_cd and not getattr(segment, "pipe_end", False) else None
+            if current is None:
+                return _yard_deny(
+                    f"YARD write guard: intentional policy block, not an error. "
+                    f"This link runs after a change of directory this guard "
+                    f"could not follow, so where it runs is unknown:\n\n"
+                    f"  {segment[:300]}\n\n"
+                    f"`popd`, a bare `pushd`, `cd -`, an option other than "
+                    f"`-L`, `-P`, `-e` and `-@`, more than one operand, and a "
+                    f"directory spelled with a wildcard, a brace, `~user` or "
+                    f"an unresolved variable all leave the directory unknown, "
+                    f"and so does a group in parentheses that changed "
+                    f"directory inside it, or a `cd` sent to the background. "
+                    f"Change directory with `cd <path>`, the path written "
+                    f"literally, and run it again."
+                )
+
+        # The name spelled only once variables are put in place (its security
+        # review: `n=POSIXLY_; export "${n}CORRECT=1"`) sets it for every
+        # later link.
+        if not re.match(r"\s*unset\b", segment):
+            posix_set = posix_set or "POSIXLY_CORRECT" in segment.replace(
+                '"', "").replace("'", "").replace("\\", "")
+        if posix_set and any(_yard_bare(w).rsplit("/", 1)[-1] in _YARD_INVERTED_VERBS
+                             for w in segment.split()):
+            return _yard_deny(
+                f"YARD write guard: intentional policy block, not an error. "
+                f"`POSIXLY_CORRECT` is set for this command, in the "
+                f"environment or in its own text, and this link runs a writer "
+                f"whose destination it decides:\n\n  {segment[:300]}\n\n"
+                f"With it set, an option after the first operand is read as "
+                f"one more operand, so where `cp`, `mv`, `install`, `ln`, "
+                f"`tee`, `mkdir`, `touch`, `rm` or `rmdir` writes cannot be "
+                f"read from the command. Unset it (`unset POSIXLY_CORRECT`, "
+                f"or leave out the assignment), and run it again.")
+        into_proc = _yard_link_into_proc(words, current, allowed_places)
+        if into_proc is not None:
+            return _yard_deny(
+                f"YARD write guard: intentional policy block, not an error. "
+                f"This link makes a symbolic link through `{into_proc}`, which "
+                f"reaches `/proc` or `/dev/fd`, lands outside the worktree "
+                f"and the data repository, or cannot be read:\n\n"
+                f"  {segment[:300]}\n\nA write through a link made in the "
+                f"same command lands where the link points, which this guard "
+                f"cannot see before the link exists, and `/proc/self/cwd` is "
+                f"the directory of whoever opens it. Link to a literal path "
+                f"inside the worktree, and run it again.")
         unknown = _yard_unresolved_directory(segment)
         if unknown is not None:
             return _yard_deny(
@@ -7966,6 +13200,20 @@ def check_yard_write_guard(payload: dict) -> dict | None:
         # are exactly how `echo x > <overlay>/.git/hooks/pre-commit` writes.
         if _yard_segment_reaches(segment, current, data_git_dirs):
             return _yard_deny(_yard_git_dir_reason(segment[:300]))
+        # HOS-616: the same places, read from resolved paths, from the
+        # directory a glob or brace is cut back to, from a word that holds
+        # one, and through a name this command linked earlier.
+        guarded = _yard_guarded_write(segment, current, machine_places,
+                                      data_git_dirs, linked)
+        if guarded is not None:
+            return _yard_deny(_yard_guarded_reason(guarded[0], guarded[1], segment))
+        # A heredoc body no shell reads makes no link (MEASURED 2026-12-14 in
+        # a replay of 6043 yard commands: a Python line `ln = ...` was read as one).
+        # Read without its redirections (review-branch round 1: the `log` of
+        # `ln -s a alias > log` was recorded as a link).
+        if not getattr(segment, "body_is_data", False):
+            linked.extend(_yard_link_names(
+                _yard_words(_yard_without_redirections(segment)), current))
 
         place = _yard_segment_machine_place(segment, current, machine_places)
         if place is not None:
@@ -7978,13 +13226,134 @@ def check_yard_write_guard(payload: dict) -> dict | None:
         if runs is not None:
             return _yard_deny(runs)
 
-        if verb == "cd":
-            current = _yard_follow_cd(words, current)
+        if verb in _YARD_CD_VERBS:
+            # HOS-612: a redirection on the `cd` link itself, judged where
+            # the link runs, before the directory moves.
+            outside = _yard_segment_outside_write(segment, current, allowed_places)
+            if outside is not None:
+                return _yard_deny(_yard_outside_reason(outside, data_roots))
+            # None when it cannot be followed; the link after it is refused
+            # at the top of this loop (HOS-543).
+            if not piped_cd:
+                # A `cd` ending a pipeline: unknown, `lastpipe` decides.
+                current = None if getattr(segment, "pipe_end", False) \
+                    else _yard_follow_cd(words, current)
             continue
 
+        # HOS-555. `echo <HELM>/x | xargs touch`: the path is on the input of
+        # `xargs` and not in the link that writes, so until then no rule saw a
+        # target. What reaches `xargs` cannot be known without running the
+        # command; what the earlier links of the same command SPELL can. A
+        # `cd` link never gets here, so it is not among them. The splitter
+        # does not keep which operator stood between two links, so every
+        # earlier link counts, not only the pipeline's own.
+        if fed and _yard_behind_xargs(segment, words):
+            printed = " ".join(fed)
+            printed_paths = _yard_segment_paths(printed, current)
+            reached = None
+            if _yard_segment_names(printed, helm) \
+                    or any(_yard_path_within(path, helm) for path in printed_paths):
+                reached = "HELM"
+            elif verb == "git" and any(
+                    _yard_segment_names(printed, root)
+                    or any(_yard_path_within(path, root) for path in printed_paths)
+                    for root in data_roots):
+                reached = "the data repository, and this link runs git"
+            elif verb in _YARD_FILE_WRITING_VERBS or _yard_verb_writes(verb, words):
+                place = next((where for where in (
+                    _yard_machine_place(path, machine_places) for path in printed_paths)
+                    if where is not None), None)
+                if place is not None:
+                    return _yard_deny(_yard_machine_reason(segment[:300], place))
+            if reached is not None:
+                return _yard_deny(
+                    f"YARD write guard: intentional policy block, not an error. "
+                    f"This link runs behind `xargs`, which hands it the words an "
+                    f"earlier link prints, and an earlier link of this command "
+                    f"spells {reached}:\n\n  {segment[:300]}\n\n"
+                    f"What `xargs` would run there cannot be read from the "
+                    f"command. Run the command on the path itself, without "
+                    f"`xargs`."
+                )
+        # Review of cd5ae8bc, item 10: an inverted writer behind `xargs`
+        # writes words it does not spell (`echo /tmp/x | xargs touch`), so
+        # every path an earlier link spells must be an allowed place, judged
+        # by its literal part when it holds a wildcard; with no earlier link
+        # its input is a file or the call's own and cannot be read: refused.
+        # The security review of that fix: `cat list | xargs touch` hands on
+        # what a file holds, so only the stages piped straight into `xargs`
+        # count, and each must print words it spells: `echo`, `printf`, `ls`
+        # or `find`, with no `$`, backslash or backtick that decodes words, and
+        # no `find` action that prints anything but the paths it walks.
+        # The re-review of that fix: a quoted `"xargs"` is no prefix this
+        # walk strips, a shell behind `xargs` writes where its own text says,
+        # and `-a`, `--arg-file` or a `<` on the link replace the pipe.
+        # Only a word in command position, the prefix `behind` reads and the
+        # verb after it, runs xargs (review-branch round 8: `echo "xargs"`).
+        # Its security review: a wrapper this walk does not strip (`chrt 1`)
+        # or a leading redirection moves xargs out of that position, so the
+        # narrow reading holds only when the verb is one that prints or reads
+        # data. A redirection anywhere in the link (`| 2>/dev/null xargs
+        # touch`, open before this round; its re-review: `A=1 2>/dev/null
+        # xargs touch`, `xargs 2>&- touch`) hid xargs from that position, so
+        # the link is read with its redirections taken out, the words bash
+        # runs.
+        unredirected = _yard_without_redirections(segment)
+        spoken = unredirected.split()
+        x_words = _yard_words(unredirected) or words
+        x_verb = _yard_bare(x_words[0]).rsplit("/", 1)[-1]
+        quoted_xargs = any(_yard_bare(w).rsplit("/", 1)[-1] == "xargs"
+                           and w.rsplit("/", 1)[-1] != "xargs"
+                           for w in (spoken[:len(spoken) - len(x_words) + 1]
+                                     if x_verb in _YARD_DATA_VERBS else spoken))
+        behind = _yard_behind_xargs(unredirected, x_words)
+        prefix = spoken[:len(spoken) - len(x_words)] if behind else []
+        if quoted_xargs or (behind and (x_verb in _YARD_XARGS_RUNNERS or (
+                x_verb in _YARD_INVERTED_VERBS and ("<" in segment or any(
+                    w.startswith("--a") or (w.startswith("-") and not w.startswith("--")
+                                            and "a" in w) for w in map(_yard_bare, prefix)))))):
+            return _yard_deny(_yard_outside_reason(
+                "the input of `xargs`, read from a file or handed to a command "
+                "this guard does not read", data_roots))
+        if x_verb in _YARD_INVERTED_VERBS and behind:
+            feeders: list[str] = []
+            for earlier in reversed(fed):
+                if not getattr(earlier, "piped", False):
+                    break
+                feeders.insert(0, earlier)
+            outside = None if feeders else "the input of `xargs`, which no stage piped into it spells"
+            for feeder in feeders:
+                said = _yard_words(feeder)
+                if _yard_bare(said[0]).rsplit("/", 1)[-1] not in _YARD_XARGS_FEEDERS \
+                        or any(mark in feeder for mark in "$\\`%") \
+                        or any(word in _YARD_FIND_PRINTERS for word in said):
+                    outside = f"the input of `xargs`, which `{feeder[:120]}` does not spell"
+                    break
+            for path in [] if outside else _yard_segment_paths(" ".join(feeders), current):
+                parts = path.parts
+                cut = next((n for n, part in enumerate(parts) if _yard_globbed(part)), len(parts))
+                literal = Path(*parts[:cut]) if cut else Path("/")
+                try:
+                    resolved = literal.resolve()
+                except (OSError, RuntimeError, ValueError) as exc:
+                    print(f"[_dispatch:yard] xargs input unresolved ({type(exc).__name__})", file=sys.stderr)
+                    outside = str(path)
+                    break
+                if _yard_through_proc(literal) or not _yard_place_holds(resolved, allowed_places):
+                    outside = str(path)
+                    break
+            if outside is not None:
+                return _yard_deny(_yard_outside_reason(outside, data_roots))
+        fed.append(segment)
+
         read_only = _yard_segment_is_read_only(segment)
-        if (_yard_segment_names(segment, helm)
-                or _yard_is_under(current, helm)) and not read_only:
+        # HOS-543: every word read as a path, and a git link judged where its
+        # `-C` options put it, so a relative or unnormalised spelling of HELM,
+        # a neighbour or the data repository is the path it stands for.
+        paths = _yard_segment_paths(segment, current)
+        runs_in = _yard_git_run_dir(words, current) if verb == "git" else current
+        if (_yard_segment_touches(segment, current, paths, helm)
+                or _yard_is_under(runs_in, helm)) and not read_only:
             return _yard_deny(
                 f"YARD write guard — intentional policy block, not an error. "
                 f"This shell command reaches into HELM from a YARD worktree, "
@@ -7998,9 +13367,13 @@ def check_yard_write_guard(payload: dict) -> dict | None:
         # `cat <neighbour>/x` is refused for the same reason `rm -rf` of it is.
         neighbour = next(
             (root for root in foreign_roots
-             if _yard_segment_names(segment, root) or _yard_is_under(current, root)),
+             if _yard_segment_touches(segment, current, paths, root)
+             or _yard_is_under(runs_in, root)),
             None) or _yard_foreign_checkout_containing(current, helm)
-        if neighbour is None and not read_only:
+        # HOS-553: a reader that descends (`rg x ..`) reads what a containing
+        # directory holds, so it is asked the same question as a write.
+        deep = read_only and _yard_reads_deep(verb, words)
+        if neighbour is None and (deep or not read_only):
             # A command that names a DIRECTORY CONTAINING a neighbour, which is
             # how `rm -rf` of the worktree container reaches one without ever
             # spelling its name. Only the absolute words, and only when the link
@@ -8027,10 +13400,17 @@ def check_yard_write_guard(payload: dict) -> dict | None:
             #
             # `rm -rf /` keeps its refusal, in `_yard_root_destruction`, where
             # the reason can say what that command actually does.
+            # HOS-553: every word read as a path against where the link runs,
+            # so `..` counts like the absolute spelling, and for a reader that
+            # descends the directory it runs in counts too. The filesystem
+            # root is still no evidence (one part only).
+            held = [path for path in (_yard_word_path(word, current) for word in words)
+                    if path is not None and len(path.parts) > 1]
+            if deep:
+                held.append(current)
             neighbour = next(
-                (root for word in words for root in foreign_roots
-                 if word.startswith("/") and not _yard_word_is_root(word)
-                 and _yard_is_under(root, Path(word.strip("'\"")))),
+                (root for path in held for root in foreign_roots
+                 if _yard_path_holds(path, root)),
                 None)
             if neighbour is None:
                 rooted = _yard_root_destruction(verb, words)
@@ -8062,9 +13442,10 @@ def check_yard_write_guard(payload: dict) -> dict | None:
             bare = _yard_strip_prefix(spoken)
             judged = " ".join([*spoken[:len(spoken) - len(bare)],
                                _yard_without_commit_message_file(bare)])
+            judged_paths = _yard_segment_paths(judged, current)
             for root in data_roots:
-                reaches = (_yard_segment_names(judged, root)
-                           or _yard_is_under(current, root))
+                reaches = (_yard_segment_touches(judged, current, judged_paths, root)
+                           or _yard_is_under(runs_in, root))
                 if reaches and not read_only:
                     return _yard_deny(
                         f"YARD write guard — the one rule. Writing FILES into "
@@ -8076,6 +13457,11 @@ def check_yard_write_guard(payload: dict) -> dict | None:
                         f"moment into one commit nobody reviewed. HELM records "
                         f"the data's history."
                     )
+        # HOS-612: last, so every refusal above keeps its own message. A
+        # destination this link is known to write must be an allowed place.
+        outside = _yard_segment_outside_write(segment, current, allowed_places)
+        if outside is not None:
+            return _yard_deny(_yard_outside_reason(outside, data_roots))
     return None
 
 
@@ -8139,7 +13525,7 @@ _YARD_DELETION_TEMP_ROOTS = (Path("/tmp"), Path("/var/tmp"))  # noqa: S108  # no
 # (2026-11-18): `scripts/yard.py remove` removes a yard under either Herdr, and
 # `hc kill`/`hc rm` end or remove the terminal a yard's agent runs in.
 _YARD_DELETION_HINT_RE = re.compile(
-    r"(?:^|[^\w-])rm(?:$|[^\w-])|worktree|yard\.py"
+    r"(?:^|[^\w-])rm(?:$|[^\w-])|worktree|yard\.py|-delete(?:$|[^\w-])"
     r"|(?:^|[^\w-])hc\s+(?:-\S*\s+)*(?:\S+\s+)?(?:kill|rm)(?:$|[^\w-])")
 
 # `rm -r`, `rm -rf`, `rm -fr`, `rm --recursive`. A bare `rm` cannot remove a
@@ -8162,6 +13548,12 @@ _YARD_RM_RECURSIVE_RE = re.compile(r"^-[a-zA-Z]*[rR]")
 # also handed work is that CLI's business and not knowable from a hook, so the
 # only case waved through is the one where there is no work to honour.
 _YARD_HELP_FLAGS = frozenset({"--help", "-h"})
+# HOS-566. herdr's options that stand before the subcommand and take their value
+# as the next word, as `herdr --help` printed them on 2026-12-10:
+# "--session <name>", "--machine <label-or-id>", "--remote <target>",
+# "--remote-keybindings <local|server>".
+_HERDR_GLOBAL_VALUE_OPTS = frozenset((
+    "--session", "--machine", "--remote", "--remote-keybindings"))
 
 
 def _yard_deletion_operands(words: list[str]) -> list[str]:
@@ -8425,19 +13817,23 @@ def _yard_code_target(argument: str) -> tuple[str, Path | None]:
 def _yard_py_remove_branch(words: list[str]) -> tuple[bool, str]:
     """(is a real `scripts/yard.py remove`, its branch or "").
 
-    Recognised as the program (`scripts/yard.py ...`) or as an interpreter's
-    script (`.venv/bin/python scripts/yard.py ...`). `--dry-run` executes
+    Recognised as the program (`scripts/yard.py ...`), or as the first word
+    named `yard.py` after a `python*` interpreter or `uv run`, past their
+    options and values (`python -W ignore scripts/yard.py ...`,
+    `uv run python scripts/yard.py ...`; HOS-566). `--dry-run` executes
     nothing and is not a removal.
     """
     verb = words[0].rsplit("/", 1)[-1] if words else ""
     rest: list[str]
     if verb == "yard.py":
         rest = words[1:]
-    elif verb.startswith("python"):
-        args = [w for w in words[1:] if not w.startswith("-")]
-        if not args or args[0].strip("'\"").rsplit("/", 1)[-1] != "yard.py":
+    elif verb.startswith("python") or (verb == "uv" and "run" in words[1:]):
+        at = next((i for i, w in enumerate(words[1:], start=1)
+                   if not w.startswith("-")
+                   and w.strip("'\"").rsplit("/", 1)[-1] == "yard.py"), None)
+        if at is None:
             return False, ""
-        rest = words[words.index(args[0]) + 1:]
+        rest = words[at + 1:]
     else:
         return False, ""
     rest = [w.strip("'\"") for w in rest if not _yard_is_redirection(w)]
@@ -8469,24 +13865,51 @@ def _yard_deletion_requests(
     command and belongs where the command is read.
     """
     requests: list[tuple[str, list[Path], str | None]] = []
-    current = cwd
+    current: Path | None = cwd
 
-    def _resolve(spelled: str) -> Path:
+    def _resolve(spelled: str) -> Path | None:
+        # HOS-543: None for a relative word after a directory change nobody
+        # could follow. A wildcard stays in the path as written, for
+        # `_yard_path_holds` in the caller. None too when a `..` stands
+        # behind a part still holding a `$` or a backtick: it steps out of a
+        # place nobody knows, and resolving it would drop that part silently.
         candidate = Path(spelled)
-        candidate = candidate if candidate.is_absolute() else current / candidate
+        unknown = False
+        for part in candidate.parts:
+            if "$" in part or "`" in part:
+                unknown = True
+            elif part == ".." and unknown:
+                return None
+        if not candidate.is_absolute():
+            if current is None:
+                return None
+            candidate = current / candidate
         with contextlib.suppress(OSError):
             candidate = candidate.resolve()
         return candidate
 
+    groups: dict = {}
+    fed: list[str] = []      # the words of the earlier links, for `xargs` (HOS-555)
     for segment in _yard_expanded_segments(command, cwd):
+        # HOS-553: after a group in parentheses that changed directory, a
+        # relative target is unplaced, as after a `popd`.
+        if _yard_group_lost(groups, segment):
+            current = None
         words = _yard_words(segment)
         if not words:
             continue
-        verb = words[0].rsplit("/", 1)[-1]
+        # HOS-563: the verb as the shell hands it over, quotes removed.
+        verb = _yard_bare(words[0]).rsplit("/", 1)[-1]
 
-        if verb == "cd":
-            current = _yard_follow_cd(words, current)
+        if verb in _YARD_CD_VERBS:
+            # HOS-568: a `cd` piped onward moves nothing; one ending a
+            # pipeline leaves the directory unknown (`lastpipe`).
+            if not getattr(segment, "piped", False):
+                current = None if getattr(segment, "pipe_end", False) \
+                    else _yard_follow_cd(words, current)
             continue
+        printed = list(fed)
+        fed.extend(words)
 
         removes, branch = _yard_py_remove_branch(words)
         if removes:
@@ -8529,6 +13952,63 @@ def _yard_deletion_requests(
                                  _yard_hc_closes(record)))
             continue          # a terminal standing in no yard ends nothing guarded
 
+        if verb == "find":
+            # HOS-553. `find <dir> -delete` removes everything below `<dir>`
+            # and then `<dir>` itself, and `find <dir> -exec rm -r {} +` does
+            # the same; until then neither was a form this guard knew. The
+            # targets are the starting points. With `-mindepth 1` or more the
+            # starting point itself is never removed, which is `rm -rf
+            # <dir>/*`, and that passes here as it does there. A name test
+            # does not lift it: `-name '*'` matches the starting point too.
+            raw, rest, misread = _yard_find_words(words)
+            erases = "-delete" in rest or any(
+                rest[i] in _YARD_FIND_RUNNERS and rest[i + 1].rsplit("/", 1)[-1] == "rm"
+                and any(w == "--recursive" or _YARD_RM_RECURSIVE_RE.match(w)
+                        for w in rest[i + 2:])
+                for i in range(len(rest) - 1))
+            # HOS-568: find honours the LAST `-mindepth` (MEASURED
+            # 2026-12-10, GNU findutils 4.9.0 and bfs 4.1.1: `-mindepth 1
+            # -mindepth 0` printed the starting point, `-mindepth 0
+            # -mindepth 1` did not, both exit 0). Until then the first was read.
+            if not erases:
+                continue
+            # Under `-mindepth n` the targets are what lies n levels below
+            # each start, judged as `rm -rf <start>/*` is; until the security
+            # review of the branch review's repair a depth of 1 or more
+            # skipped the check, so emptying the folder that holds every
+            # checkout passed (on main too).
+            floor = _yard_find_floor(rest, raw)
+            starts = _yard_find_starts(rest)
+            targets = [_resolve(_yard_find_below(start, floor))
+                       for start in starts or ["."]]
+            # A word the shell splits can be a starting point of its own, and
+            # bfs takes one after the expression too: `find build -name
+            # ..{},/<yard>} -o -delete` walked `../<yard>` (the sixth review,
+            # MEASURED 2026-12-10, on main and 1767ded1 alike). A glob is
+            # judged as a target too, as `rm -rf <glob>` is; any other split
+            # leaves the targets unplaced.
+            # The words are read twice, as split at every space and with a
+            # split quote joined back, where `"a b"{,/../..}` shows its brace
+            # (the seventh review).
+            # A joined word is a target as a start is, at the floor:
+            # `"<yard>/a b/.."` is the yard, read as `.."` below it when split
+            # (the eighth review, MEASURED 2026-12-10, refused on 1767ded1).
+            split = set(raw)
+            joined = [word for word in _yard_quotes_rejoined(raw) if word not in split]
+            targets += [_resolve(word) for word, typed in zip(rest, raw, strict=True)
+                        if _yard_shell_may_split(typed)]
+            targets += [_resolve(_yard_find_below(_yard_bare(typed), floor))
+                        for typed in joined]
+            targets += [_resolve(_yard_bare(typed)) for typed in joined
+                        if _yard_shell_may_split(typed)]
+            unplaced = misread or None in targets \
+                or any(w.startswith("-files0-from") for w in rest) \
+                or any(_yard_split_unknown(w) for w in raw + joined)
+            requests.append(("find with a delete action" if floor else
+                             "find with a delete action and no -mindepth 1",
+                             [] if unplaced else targets, None))
+            continue
+
         if verb == "rm":
             recursive = any(word == "--recursive" or _YARD_RM_RECURSIVE_RE.match(word)
                             for word in words[1:])
@@ -8536,12 +14016,22 @@ def _yard_deletion_requests(
                 continue          # a bare `rm` cannot remove a directory
             targets = [_resolve(operand)
                        for operand in _yard_deletion_operands(words)]
+            if _yard_behind_xargs(segment, words):
+                # HOS-555: `echo <yard> | xargs rm -rf` spells its target in
+                # the link before it. Every word of the earlier links is read
+                # as one more target; `.` is left out, because `rm` refuses
+                # it and what `find . ...` prints lies below it.
+                targets.extend(_resolve(word.strip("'\"")) for word in printed
+                               if not word.startswith("-")
+                               and word.strip("'\"") not in ("", ".", "./"))
             if targets:
-                requests.append(("rm", targets, None))
+                # HOS-543: one operand nobody could place leaves the whole
+                # link unplaced, and the caller refuses an empty list.
+                requests.append(("rm", [] if None in targets else targets, None))
             continue
 
         if verb == "git":
-            if _yard_git_subcommand(words) != "worktree":
+            if _yard_git_shared_verb(words) != "worktree":
                 continue
             operands = _yard_git_operands("worktree", words)
             if operands[:1] != ["remove"]:
@@ -8553,13 +14043,16 @@ def _yard_deletion_requests(
             if len(operands) == 1 and flags and all(
                     flag in _YARD_HELP_FLAGS for flag in flags):
                 continue          # usage only: no operand and no other flag
+            targets = [_resolve(operand) for operand in operands[1:]]
             requests.append(("git worktree remove",
-                             [_resolve(operand) for operand in operands[1:]],
-                             None))
+                             [] if None in targets else targets, None))
             continue
 
         if verb == "herdr":
-            operands = _yard_deletion_operands(words)
+            operands = _yard_deletion_operands(
+                [w for i, w in enumerate(words)
+                 if w not in _HERDR_GLOBAL_VALUE_OPTS
+                 and not (i and words[i - 1] in _HERDR_GLOBAL_VALUE_OPTS)])
             if operands[:2] != ["worktree", "remove"]:
                 continue
             flags = [word.split("=", 1)[0] for word in words if word.startswith("-")]
@@ -8668,6 +14161,48 @@ def _yard_live_workspaces() -> set[str] | None:
     return ids if read_any else None
 
 
+def _yard_process_started_at(pid: int) -> float | None:
+    """When process `pid` started, in epoch seconds, or None if unreadable.
+
+    `/proc/<pid>/stat` field 22 (counted after the `)` closing the comm field)
+    in clock ticks since boot, plus the `btime` line of `/proc/stat`.
+    """
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        ticks = int(stat.rsplit(")", 1)[1].split()[19])
+        btime = next(int(line.split()[1])
+                     for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines()
+                     if line.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration) as exc:
+        print(f"[_dispatch:yard-deletion] start of {pid} unreadable "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+
+
+def _yard_session_files_oldest_mtime() -> float | None:
+    """The oldest mtime among herdr's session files that parse, or None.
+
+    The same files `_yard_live_workspaces` counts as read. None when none
+    parsed or a stat failed, so the caller keeps the process.
+    """
+    times: list[float] = []
+    for path in _yard_herdr_session_files():
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[_dispatch:yard-deletion] {path} unreadable "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            continue
+        try:
+            times.append(path.stat().st_mtime)
+        except OSError as exc:
+            print(f"[_dispatch:yard-deletion] {path} age unreadable "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            return None
+    return min(times) if times else None
+
+
 def _yard_live_processes(
         root: Path,
         owned_by: str | None = None) -> tuple[list[str] | None, str | None]:
@@ -8682,7 +14217,11 @@ def _yard_live_processes(
       * the workspace the COMMAND closes (`owned_by`, herdr form only) -- the
         removal closes those, so they are part of the operation;
       * an ORPHAN, whose workspace herdr no longer records at all. Its yard is
-        already gone, so it is not unfinished work standing here.
+        already gone, so it is not unfinished work standing here. Since
+        HOS-566 S03.N5 (decision #4372) it is dropped only when every session
+        file that was read was last modified after the process started: a
+        workspace created a moment ago may be missing because herdr has not
+        written it yet. An unreadable start time or file age keeps it.
 
     Everything else is reported: a live neighbouring workspace, a process naming
     no workspace, and one whose environment could not be read.
@@ -8707,6 +14246,7 @@ def _yard_live_processes(
                       if owned_by and owned_by.startswith(_HC_CLOSES_PREFIX) else None)
     owned_workspace = None if owned_terminal is not None else owned_by
     live = _yard_live_workspaces()
+    oldest = _yard_session_files_oldest_mtime() if live is not None else None
     kept: list[str] = []
     for process in found:
         workspace = (process.env or {}).get(_HERDR_WORKSPACE_ENV)
@@ -8715,6 +14255,12 @@ def _yard_live_processes(
         if owned_terminal and (process.env or {}).get(_HC_TERMINAL_ENV) == owned_terminal:
             continue
         if workspace and live is not None and workspace not in live:
+            # HOS-566 S03.N5: an orphan only when herdr wrote its record after
+            # the process started; anything unreadable keeps it.
+            started = _yard_process_started_at(process.pid)
+            if oldest is None or started is None or oldest <= started:
+                kept.append(f"{process.pid} ({process.comm})" if process.comm
+                            else str(process.pid))
             continue                   # an orphan: its own yard is already gone
         kept.append(f"{process.pid} ({process.comm})" if process.comm
                     else str(process.pid))
@@ -8840,12 +14386,24 @@ def _yard_deletion_remedies(unmet: list[tuple[str, str]], form: str, root: Path,
 
 
 def check_yard_deletion_guard(payload: dict) -> dict | None:
+    return _yard_in_each_outcome(_yard_deletion_guard_once, payload)
+
+
+def _yard_deletion_guard_once(payload: dict) -> dict | None:
     if payload.get("tool_name") != "Bash":
         return None
     command = (payload.get("tool_input", {}) or {}).get("command", "") or ""
     if not command or not _YARD_DELETION_HINT_RE.search(command):
         return None
 
+    unreadable = _yard_unreadable(command)
+    if unreadable is not None:
+        return _yard_deny(
+            f"YARD deletion guard: intentional policy block, not an error. "
+            f"This command may remove a checkout, and it holds {unreadable}\n\n"
+            f"What runs there cannot be judged, so the whole command is "
+            f"refused. Write it so each command stands on its own, and run it "
+            f"again.")
     cwd = Path(payload.get("cwd") or WORKSPACE)
     requests = _yard_deletion_requests(command, cwd)
     if not requests:
@@ -8905,15 +14463,20 @@ def check_yard_deletion_guard(payload: dict) -> dict | None:
             # command aimed at a directory that CONTAINS yards, which is how
             # `rm -rf` of the worktree container erases several without ever
             # spelling one of their names.
+            # HOS-543: a wildcard the shell would still expand is matched too.
+            # MEASURED 2026-12-08 on c8ab0781: `rm -rf <container>/w9*` and
+            # `rm -rf <container>/*` passed over an unfinished yard, because
+            # the star was compared as a literal directory name.
             for root in guarded:
-                if root != target and not _yard_is_under(root, target):
+                if not _yard_path_holds(target, root):
                     continue
                 unmet = _yard_unfinished(root, closes)
                 if not unmet:
                     continue
                 reasons = "\n".join(f"  * {text}" for _, text in unmet)
                 aimed = ("" if root == target
-                         else f"\nAimed at {target}, which contains it.")
+                         else f"\nAimed at {target}, which contains it or "
+                              f"can expand to it.")
                 return _yard_deny(
                     f"YARD deletion guard — intentional policy block, not an "
                     f"error. This `{form}` would erase a worktree that is NOT "
@@ -8948,10 +14511,11 @@ def check_yard_deletion_guard(payload: dict) -> dict | None:
     if helm is not None:
         for form, targets, _closes in requests:
             for target in targets:
-                if helm != target and not _yard_is_under(helm, target):
+                if not _yard_path_holds(target, helm):
                     continue
                 aimed = ("" if helm == target
-                         else f"\nAimed at {target}, which contains it.")
+                         else f"\nAimed at {target}, which contains it or "
+                              f"can expand to it.")
                 return _yard_deny(
                     f"YARD deletion guard — intentional policy block, not an "
                     f"error. This `{form}` would erase the MAIN CLONE:\n\n"
@@ -9264,8 +14828,11 @@ def _yard_hc_runs(command: str, cwd: Path) -> list[tuple[Path | None, bool]]:
     """
     import shlex
     runs: list[tuple[Path | None, bool]] = []
-    current = cwd
+    current: Path | None = cwd
+    groups: dict = {}
     for segment in _yard_segments(command):
+        if _yard_group_lost(groups, segment):
+            current = None      # HOS-553: a group that changed directory has closed
         try:
             words = _yard_strip_prefix(shlex.split(segment))
         except ValueError:
@@ -9273,8 +14840,10 @@ def _yard_hc_runs(command: str, cwd: Path) -> list[tuple[Path | None, bool]]:
         if not words:
             continue
         verb = words[0].rsplit("/", 1)[-1]
-        if verb == "cd":
-            current = _yard_follow_cd(words, current)
+        if verb in _YARD_CD_VERBS:
+            if not getattr(segment, "piped", False):     # HOS-568
+                current = None if getattr(segment, "pipe_end", False) \
+                    else _yard_follow_cd(words, current)
             continue
         if verb != "hc" or "run" not in words[1:]:
             continue
@@ -9315,6 +14884,9 @@ def _yard_hc_runs(command: str, cwd: Path) -> list[tuple[Path | None, bool]]:
             runs.append((None, marked))
             continue
         path = Path(where) if where else current
+        if path is None or (current is None and not path.is_absolute()):
+            runs.append((None, marked))   # HOS-543: after a `cd` nobody could follow
+            continue
         if not path.is_absolute():
             path = current / path
         with contextlib.suppress(OSError):
@@ -9323,12 +14895,125 @@ def _yard_hc_runs(command: str, cwd: Path) -> list[tuple[Path | None, bool]]:
     return runs
 
 
+def _yard_unquoted_words(text: str) -> list[tuple[str, bool]] | None:
+    """The words bash hands over: quotes removed, backslashes applied, `$'`
+    decoded; each with True when it cannot be read without running anything
+    (a `$` expansion, a backtick, an escape inside `$'`). None when a quote
+    does not close (HOS-585). An escape inside `$'` is not decoded: it leaves
+    a NUL in the word, so an `env -S` string read again stays unreadable
+    where the escape stood."""
+    words: list[tuple[str, bool]] = []
+    word, dark, started, quote, index = [], False, False, "", 0
+    while index < len(text):
+        char = text[index]
+        if quote == "'":
+            if char == "'":
+                quote = ""
+            else:
+                word.append(char)
+        elif quote == "$'":
+            if char == "\\":
+                word.append("\0")
+                index += 1
+            elif char == "'":
+                quote = ""
+            else:
+                word.append(char)
+        elif char == "\\":
+            if index + 1 < len(text) and text[index + 1] != "\n":
+                word.append(text[index + 1])
+            started = True
+            index += 1
+        elif quote == '"' and char == '"':
+            quote = ""
+        elif char in "$`" and not _yard_ansi_c_opens(text, index):
+            dark = dark or char == "`" or text[index + 1:index + 2] not in ("", " ", '"')
+            word.append(char)
+        elif quote == '"':
+            word.append(char)
+        elif char.isspace():
+            if word or started:
+                words.append(("".join(word), dark or "\0" in word))
+            word, dark, started = [], False, False
+        elif char in "'\"" or _yard_ansi_c_opens(text, index):
+            quote = "$'" if char == "$" else char
+            index += len(quote) - 1
+            started = True
+        else:
+            word.append(char)
+        index += 1
+    if quote:
+        return None
+    if word or started:
+        words.append(("".join(word), dark or "\0" in word))
+    return words
+
+
+def _yard_herdr_start_reads(segment: str) -> tuple[bool, str | None] | None:
+    """(starts a herdr agent, its pane) read from the unquoted words of one
+    link, (True, None) when the pane or the program cannot be read; None
+    when the link cannot be read this way (HOS-585)."""
+    read = _yard_unquoted_words(segment)
+    if not read:
+        return None
+    values = [value for value, _ in read]
+    # A quote left in a value would let the prefix reader join words.
+    lead = len(values) - len(_yard_strip_prefix(
+        [re.sub(r"['\"\\]", "_", value) for value in values]))
+    rest = values[lead:]
+    if not rest:
+        return False, None
+    program, program_dark = rest[0], read[lead][1]
+    if any(char.isspace() for char in program):      # `env -S '<command>'`
+        inner = [_yard_herdr_start_reads(part) for part in _yard_segments(program)]
+        found = [hit for hit in inner if hit is None or hit[0]]
+        return found[0] if found else (False, None)
+    xargs = any(value.rsplit("/", 1)[-1] == "xargs" for value in values[:lead])
+    # HOS-585 review of 9983d253: `herdr $'\x61gent' start` passed, its
+    # operand read as `61gent` (MEASURED 2026-12-10). An operand that cannot
+    # be read is refused, not decoded: a decoder that differs from bash's
+    # escape table by one form is a new bypass, and `$X` decodes to nothing.
+    head = [(value.strip("'\""), dark) for value, dark in read[lead + 1:]
+            if value != "--" and not value.startswith("-")
+            and not _yard_is_redirection(value)][:2]
+    operands = [value for value, _ in head]
+    unread = any(dark for _, dark in head)
+    if "\0" in program:          # a program spelled with an escape, `xargs` too
+        return True, None
+    if program_dark:
+        return (len(head) == 2 and not all(dark for _, dark in head) and all(
+            dark or value == want for (value, dark), want in zip(head, ("agent", "start"), strict=True))), None
+    if program.rsplit("/", 1)[-1] != "herdr":
+        return False, None
+    if xargs or unread:
+        return True, None
+    if operands != ["agent", "start"]:
+        return False, None
+    flags = [word.split("=", 1)[0] for word in rest if word.startswith("-")]
+    if flags and all(flag in _YARD_HELP_FLAGS for flag in flags):
+        return False, None
+    pane = None
+    for index, word in enumerate(rest):
+        if word.startswith("--pane="):
+            pane = word.split("=", 1)[1]
+        elif word == "--pane" and index + 1 < len(rest):
+            pane = rest[index + 1]
+    return True, pane or None
+
+
 def _yard_agent_start_panes(command: str) -> list[str | None]:
     """The `--pane` value of every `herdr agent start` link, None when absent."""
     panes: list[str | None] = []
     for segment in _yard_segments(command):
+        read = _yard_herdr_start_reads(segment)
+        if read is not None:
+            if read[0]:
+                panes.append(read[1])
+            continue
         words = _yard_words(segment)
-        if not words or words[0].rsplit("/", 1)[-1] != "herdr":
+        # HOS-563, twelfth security review: `'herdr' agent start` and `\herdr`
+        # passed, compared with their quotes (MEASURED 2026-12-10, main too).
+        if not words or _yard_bare(words[0]).rsplit("/", 1)[-1] != "herdr":
             continue
         operands = _yard_deletion_operands(words)
         if operands[:2] != ["agent", "start"]:
@@ -9347,11 +15032,18 @@ def _yard_agent_start_panes(command: str) -> list[str | None]:
 
 
 def check_yard_agent_start_guard(payload: dict) -> dict | None:
+    return _yard_in_each_outcome(_yard_agent_start_guard_once, payload)
+
+
+def _yard_agent_start_guard_once(payload: dict) -> dict | None:
     if payload.get("tool_name") != "Bash":
         return None
     command = (payload.get("tool_input", {}) or {}).get("command", "") or ""
-    if not command or not _YARD_AGENT_START_HINT_RE.search(command):
+    if not command:
         return None
+    # HOS-585: words first. The raw-text hint missed `he''rdr`, `$'herdr'`,
+    # `herdr \agent st\art`, `$h`, `env -S` and `xargs herdr` (MEASURED
+    # 2026-12-10); it still gates the `hc run` reading below.
     for pane in _yard_agent_start_panes(command):
         spelled = pane or "<pane>"
         remedy = (
@@ -9384,6 +15076,8 @@ def check_yard_agent_start_guard(payload: dict) -> dict | None:
                 f"reach the live agent as a prompt.\n\n{remedy}"
             )
 
+    if not _YARD_AGENT_START_HINT_RE.search(command):
+        return None
     runs = _yard_hc_runs(command, Path(payload.get("cwd") or WORKSPACE))
     if not any(not marked for _where, marked in runs):
         return None
@@ -9641,7 +15335,11 @@ def crash_block_exemption(payload):
             return None
         target = (tool_input.get("file_path")
                   or tool_input.get("notebook_path") or "")
-        if _CRASH_REPAIR_DIR in str(target).replace("\\", "/"):
+        # HOS-541: this checkout's own hooks directory, on the collapsed path.
+        # A substring of the raw path also opened the door for
+        # `<anything>/.claude/hooks/../../<any file>` and for a directory of
+        # that name anywhere on the machine.
+        if _under_dir(_exemption_path(str(target)), _CRASH_REPAIR_DIR):
             return "edit inside .claude/hooks/: repairing the crash must stay possible"
     return None
 
@@ -9800,4 +15498,7 @@ def main():
     sys.exit(0)
 
 if __name__ == "__main__":
+    # The file loaded, so the load guard set near the top comes off: from here
+    # a failure is `main()`'s to handle, which has read the payload itself.
+    sys.excepthook = sys.__excepthook__
     main()

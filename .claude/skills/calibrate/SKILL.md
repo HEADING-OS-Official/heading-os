@@ -12,7 +12,6 @@ description: >
 argument-hint: "[light]"
 allowed-tools: "Read, Edit, Write, Bash(.venv/bin/python:*), Glob, Grep"
 context: fork
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -41,16 +40,7 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # /calibrate - End-of-Session Self-Improvement
 
@@ -205,13 +195,13 @@ queue as a proposal (Step 5.2).
 ### Auto-include: thread-log capture
 
 Before presenting Phase 4, check whether the session edited any file under
-the business or personal layer of `threads`. If yes, prepend a special
+`threads-business` or `threads-personal`. If yes, prepend a special
 candidate to the Memory group (or Skills group if the thread skill itself
 needs an entry):
 
 ```
-0. [PROJECT-LOG]  Append a session-log entry to {layer}/{slug}.md under threads
-   -> {layer}/{slug}.md under threads
+0. [PROJECT-LOG]  Append a session-log entry to {slug}.md under threads-business or threads-personal
+   -> {slug}.md under that name
    Session touched this thread; capture key decisions, files changed, open
    questions, and what's next so the next session resumes cleanly.
 ```
@@ -219,7 +209,7 @@ needs an entry):
 If multiple threads were touched, list one candidate per thread. Skip
 entirely if no thread files were read or written.
 
-This is a CEO-only auto-include. The `threads` tree is CEO-only per the
+This is a CEO-only auto-include. Both thread homes are CEO-only per the
 workspace classification rule.
 
 ### Numbered candidate presentation
@@ -325,8 +315,7 @@ complete matrix. Always provide actionable recovery; never raw tracebacks.
 
 ## Voice rules
 
-- Single hyphens `-` in prose, never `--`.
-- No em-dashes in any prose Claude generates within this skill.
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 - Product names and terms exactly as `.claude/rules/terminology.md` gives them.
 - Language matches the user's language (Russian question = Russian output).
 

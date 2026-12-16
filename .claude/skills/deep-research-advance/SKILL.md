@@ -1,18 +1,8 @@
 ---
 name: deep-research-advance
-description: >
-  Advanced one-shot deep research. Runs token-heavy web acquisition (Perplexity)
-  and reasoning/verification (Kimi) headless in a script, then Claude audits the
-  findings, writes a cited report, and optionally distills to Odin. Use for a
-  deep, multi-source, fact-checked report on a PUBLIC-web topic. Trigger on
-  "deep-research-advance", "advanced deep research", "deep research on [topic]
-  with verification". Do NOT use for private/internal questions (the topic and
-  corpus go to third-party clouds), quick lookups (use /osint or WebSearch), or
-  Odin-brain-only recall (use /odin). BEFORE running, if the question is
-  underspecified, ask 2-3 clarifying questions to narrow scope.
+description: "Deep, multi-source, fact-checked report on a PUBLIC-web topic: a script runs web acquisition and verification, then Claude audits the findings and writes a cited report. Trigger on \"deep-research-advance\", \"advanced deep research\", \"deep research on [topic] with verification\". Do NOT use for private or internal questions (the topic and corpus go to third-party clouds), for quick lookups (use /osint) or for Odin-brain recall (use /odin)."
 argument-hint: "\"<question>\" [--critical] [--audio] [--depth N] [--domains a.com,b.com]"
 allowed-tools: "Read, Write, WebSearch, WebFetch, Bash(.venv/bin/python:*), Skill"
-context: fork
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -41,16 +31,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Deep research advance
 
@@ -231,7 +212,7 @@ If the question is not entity-scoped (e.g. a regulatory or market topic), omit
 ## Voice
 
 Match `voice-guide` and the humanisation rule. Committed stance,
-specific, no hedging. Plain hyphens, not double dashes. Terminology
+specific, no hedging. No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`). Terminology
 per `.claude/rules/terminology.md`.
 
 ## NEVER

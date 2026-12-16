@@ -7,13 +7,13 @@
 #
 # Renders scripts/templates/systemd/council-models-check.{service,timer}
 # (substituting {{WORKSPACE}}, {{PYTHON}}, {{TZ}}) into ~/.config/systemd/user/,
-# then enables the DAILY timer. The timer fires 08:30 in the configured timezone
+# then enables the DAILY timer. The timer fires 07:50 in the configured timezone
 # (HEADING_OS_TZ, default UTC) independent of any Claude Code session and runs
 # scripts/council-models-notify.py, which pushes a one-line nudge to the
 # operator's Telegram alert channel ONLY when a /council model pin is broken or a
 # newer flagship is available (deduped, so it never re-nudges an unchanged
 # finding). It never edits the pins -- adoption is the operator's one-command
-# `python scripts/council-models.py --set ...`.
+# `.venv/bin/python scripts/models.py set <role>=<id>`.
 #
 # STANDALONE installer mirroring scripts/install-odin-cadence-timer.sh's
 # template+sed render convention (no hardcoded locale; the templates ship in the
@@ -68,20 +68,15 @@ for unit in ${UNITS[@]+"${UNITS[@]}"}; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd
-# that rejects the trailing timezone rather than failing opaquely at enable).
-if ! systemd-analyze calendar "*-*-* 08:30:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/council-models-check.timer to 'OnCalendar=*-*-* 08:30' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/council-models-check.timer" "$TZ_VALUE" council-models-check.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now council-models-check.timer
 loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 
-echo "  [ok] council-models-check daily timer installed and enabled (${TZ_VALUE} 08:30)."
+echo "  [ok] council-models-check daily timer installed and enabled (${TZ_VALUE} 07:50)."
 echo "  Status:   systemctl --user list-timers council-models-check.timer --no-pager"
 echo "  Dry-run:  python3 scripts/council-models-notify.py --force"
-echo "  Manual:   python  scripts/council-models.py --check"
+echo "  Manual:   .venv/bin/python scripts/models.py check"

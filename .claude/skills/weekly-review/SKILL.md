@@ -7,11 +7,10 @@ description: >
   review under weekly-reviews for longitudinal tracking.
 argument-hint: "[week date]"
 allowed-tools: "Read, Write, Edit, Bash(.venv/bin/python:*), Glob, mcp__hindsight-main__reflect"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
-  version: "2.2"
+  version: "2.3"
 x-heading-capability:
   what: >
     Produces the CEO weekly review - sea state, heading, pipeline movement, team
@@ -35,16 +34,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Weekly Review
 
@@ -130,6 +120,18 @@ For each file in those five:
 - Extract the "Last verified" or "Last updated" date.
 - Flag any file where that date is >14 days old.
 - Compile a list for the Context Refresh Prompt section.
+
+### Review Convergence
+
+Measure how many review rounds the yard branches of this week took to pass (HOS-611):
+
+```bash
+.venv/bin/python scripts/review-branch.py --rounds-to-pass --days 7
+```
+
+- Copy the three numbers it prints: the share passed after one round, the share that needed 5 or more rounds, and the mean rounds. They count passed branches only; also copy the `not yet passed:` count, and any `cannot tell whether passed:` line.
+- Copy each `rule candidate:` line. A candidate is a defect class that recurs across branches; propose a `REVIEW.md` rule for it in Course Corrections.
+- When the command prints `rule candidates: unavailable`, report the reason it gives.
 
 ---
 
@@ -231,6 +233,18 @@ Key evidence: [2-3 observable signals]
 
 ---
 
+## Review Convergence
+
+| Metric | This week | Anthropic reference |
+|--------|-----------|---------------------|
+| Passed after one round | [N%] | 78% |
+| Needed 5 or more rounds | [N%] | 1.5% |
+| Mean rounds | [N.NN] | 1.32 |
+
+Rule candidates: [each recurring defect class with its branch count, or "none"]
+
+---
+
 ## Suggested Skills This Week
 
 [Which /skills from the skill army are most relevant this week, and why]
@@ -303,7 +317,7 @@ Rules that the operator states directly are still recorded at once, outside this
 ## Voice & Style
 
 - Use maritime vocabulary: Sea State, Heading, Course Corrections, Drift.
-- Hyphens, not em dashes.
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 - Product names styled exactly as the company writes them.
 - The company's own terms per `.claude/rules/terminology.md`.
 - Be direct. No filler. Every line should be actionable or diagnostic.
@@ -315,4 +329,4 @@ Rules that the operator states directly are still recorded at once, outside this
 - Skip the continuity check. Week-over-week tracking is the backbone.
 - Produce more than 3 pages. Compress ruthlessly.
 - Replace the company's own terms with generic ones.
-- Use em dashes or double dashes anywhere. Single hyphens only.
+- Use em-dashes or `--` as punctuation, or a single hyphen in their place.

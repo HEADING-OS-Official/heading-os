@@ -26,10 +26,13 @@ Consumed by:
 """
 from __future__ import annotations
 
+import array
 import datetime
+import hashlib
 import logging
 import math
 import re
+import sqlite3
 from pathlib import Path
 
 from scripts.utils.content_denylist import INDEX_FILE_NAMES
@@ -698,28 +701,46 @@ def scan_dangling_links(memory_dir) -> dict:
 #     subdirectory, and the other 4 carried the prefix in the MIDDLE of a
 #     longer path, which is why the prefix is checked here rather than trusted
 #     to the filter.
+#   That measurement is dated history: it described the server of that day.
+#
+# MEASURED 2026-12-07 against the live server with a read-only GET, with no
+# suite run and no index build on the machine (HOS-509):
+#   - A listing with `q` also matches the document TEXT: each item carries a
+#     `matched_fields` list, and it held `original_text` alone for documents
+#     whose id does not carry the prefix.
+#   - A listing with `q` stops at 1000 items: the page carries `"total": 1000`
+#     and `"total_is_estimate": true`, and a request at `offset=1000` returns
+#     no items. Its ids still add up to the reported total, so a capped
+#     listing passed every completeness check here while held records were
+#     missing from it.
+#   - A listing WITHOUT `q` carries an exact total (`"total_is_estimate":
+#     false`), pages to its end and named every record of the corpus. The
+#     whole walk took about 13 seconds over several requests.
 # A record sent in parts counts as held when ANY of its parts is listed: the
 # question is whether the bank can return the record at all, and a partial
 # upload is the sync's own business (`hindsight-sync.py status`).
 #
-# WHY A FILTERED LISTING AND NOT `hindsight-sync.list_documents()`: that walks
-# the whole bank (6016 documents on the day above, 1000 a page) with a
-# 120-second timeout per request fixed inside `_api`, and this module runs in
-# `/prime`'s health panel at every session start. The settings (server, bank,
+# WHY AN UNFILTERED WALK, AND WHY NOT `hindsight-sync.list_documents()`: the
+# walk carries no `q` because the filter stopped being a filter on ids, so the
+# prefix is checked here over the whole bank. The GET stays local because the
+# shared `_api` of `scripts/hindsight-sync.py` fixes a 120-second timeout per
+# request and cannot be given a short one, and this module runs in `/prime`'s
+# health panel at every session start. The settings (server, bank,
 # key file) are NOT re-derived here: they come from `hindsight-sync.py`'s own
 # `_conn()`, loaded by path because the script's name is hyphenated (the same
 # loader `doc-versions.py` uses in `_hs()`); MEASURED 2026-10-04, that load
-# costs 0.07 s. Only the GET is local, because the shared one cannot be given
-# a short timeout.
+# costs 0.07 s.
 # ---------------------------------------------------------------------------
 
-#: Seconds one listing request may take before the bank counts as silent.
-#: MEASURED 2026-10-04: the filtered auto-memory listing answered in 0.9 to
-#: 1.4 s on an otherwise idle machine. Ten seconds is headroom for a busy
-#: server, not a target, and it caps what a hung server costs a session start.
+#: Seconds ONE listing request may take before the bank counts as silent; a
+#: walk is several requests, so this does not bound the walk.
+#: MEASURED 2026-12-07: a whole walk of several requests took about 13 seconds,
+#: with no suite run and no index build on the machine. Ten seconds is
+#: headroom for a busy server, not a target, and it caps what one hung request
+#: costs a session start.
 HINDSIGHT_TIMEOUT_S = 10.0
 
-#: Ids per page. One page held the whole auto-memory listing on 2026-10-04.
+#: Ids per page. The walk pages over the whole bank, so it takes several.
 HINDSIGHT_PAGE = 1000
 
 #: A part suffix `hindsight-sync.py` appends to an id (`items_for`).
@@ -804,6 +825,7 @@ def hindsight_record_names(*, timeout: float = HINDSIGHT_TIMEOUT_S) -> set[str] 
     So every way of not answering collapses to `None`, deliberately not told
     apart: settings that will not load, a key file that is absent, a refused or
     timed-out connection, a reply without `items` and `total`, a listing whose
+    total is an estimate (it cannot prove a complete walk), a listing whose
     pages do not add up to its own `total` (a partial walk would under-report
     what the bank holds, which is the same false conviction by another route),
     and a bank that names no auto-memory record at all, which is a sync that
@@ -828,12 +850,15 @@ def hindsight_record_names(*, timeout: float = HINDSIGHT_TIMEOUT_S) -> set[str] 
         while True:
             page = _hindsight_get(
                 f"{api}/v1/default/banks/{urllib.parse.quote(bank, safe='')}/documents"
-                f"?q={urllib.parse.quote(prefix, safe='')}"
-                f"&limit={HINDSIGHT_PAGE}&offset={offset}",
+                f"?limit={HINDSIGHT_PAGE}&offset={offset}",
                 key, timeout)
             items, page_total = page.get("items"), page.get("total")
             if not isinstance(items, list) or not isinstance(page_total, int):
                 logger.warning("the Hindsight listing carried no items or no "
+                               "total; reachability through the bank is unknown")
+                return None
+            if page.get("total_is_estimate") is True:
+                logger.warning("the Hindsight listing reported an estimated "
                                "total; reachability through the bank is unknown")
                 return None
             if total is None:
@@ -1157,21 +1182,47 @@ def compute_memory_defects(memory_dir: Path, *, in_hindsight=_HINDSIGHT_UNSET) -
     }
 
 
-def _cosine(u, v):
-    # `strict=False` deliberately: two vectors of different length mean the
-    # embedder returned something unexpected, and a raise here would take down an
-    # ADVISORY scan whose whole contract is to degrade. The score is meaningless
-    # in that case either way, and `scan_redundancy` reports it as a pair below
-    # threshold rather than as a crash.
-    dot = sum(a * b for a, b in zip(u, v, strict=False))
-    nu = math.sqrt(sum(a * a for a in u))
-    nv = math.sqrt(sum(b * b for b in v))
-    return 0.0 if nu == 0 or nv == 0 else dot / (nu * nv)
+#: File name of the redundancy vector store, inside the directory of the
+#: registry name `runtime:memory-hygiene/cache`.
+REDUNDANCY_STORE_FILE = "redundancy-vectors.db"
 
 
-def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -> dict:
+def _redundancy_store_open(path):
+    """Open the vector store at `path`, creating its table when absent. Raises."""
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vectors (sha TEXT NOT NULL, "
+            "model TEXT NOT NULL, dims INTEGER NOT NULL, vec BLOB NOT NULL, "
+            "PRIMARY KEY (sha, model))")
+        conn.commit()
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _redundancy_store_read(conn, model) -> list:
+    """Every `(sha, dims, vec)` row stored for `model`. Raises."""
+    return conn.execute(
+        "SELECT sha, dims, vec FROM vectors WHERE model = ?", (model,)).fetchall()
+
+
+def _redundancy_store_write(conn, model, rows, stale) -> None:
+    """Keep `rows`, drop every other model's rows and the `stale` shas. Raises."""
+    conn.executemany(
+        "INSERT OR REPLACE INTO vectors (sha, model, dims, vec) VALUES (?, ?, ?, ?)",
+        rows)
+    conn.execute("DELETE FROM vectors WHERE model != ?", (model,))
+    conn.executemany("DELETE FROM vectors WHERE sha = ? AND model = ?",
+                     [(sha, model) for sha in stale])
+    conn.commit()
+
+
+def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120,
+                    store_path=None) -> dict:
     """Advisory near-duplicate detector over the `auto-memory` records. Proposes only; never
-    mutates. Returns {"ok": bool, "pairs": [{a,b,score}], "note": str}. Degrades to
+    mutates. Returns {"ok": bool, "pairs": [{a,b,score}], "note": str, "embedded": int}. Degrades to
     ok=False (never raises) when the embedder is unavailable.
 
     `timeout` (seconds, default 120) is the per-request socket timeout passed
@@ -1183,10 +1234,32 @@ def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -
 
     The corpus is READ before the embedder is resolved, so an unreadable memory
     file is named and counted even on a run that has no embedder at all. See the
-    comment at the walk for the measurement behind that order."""
+    comment at the walk for the measurement behind that order.
+
+    With the default embedder, each record's vector is kept in one SQLite file,
+    the redundancy vector store, so a run embeds only the records whose text is
+    new. A row is keyed by the SHA-256 of the record text and the model name,
+    and carries its dimension count; a row whose bytes do not match its count,
+    or whose count differs from the other kept rows, is treated as absent, and
+    when freshly embedded vectors have another length than the kept rows the
+    kept rows are dropped and those texts embedded again. The store is
+    rebuildable from the record files: each run removes the rows of other
+    models and of texts the corpus no longer holds. The default store serves
+    ONE corpus, the `auto-memory` directory both callers pass; a caller that
+    scans any other directory passes its own `store_path`, because each run
+    removes the rows of every other corpus. `store_path` names the store file
+    (its parent directory is not created); `None` resolves the default under
+    the registry name `runtime:memory-hygiene/cache`, and where no data
+    repository answers that name
+    the scan runs with no store. A custom `embedder` bypasses the store
+    entirely. A store that cannot be read or written is logged once and the
+    scan degrades to embedding everything, or to not keeping this run's
+    vectors; it never fails the scan. `embedded` counts the texts sent to the
+    embedder in this run, per file."""
     files = sorted(p for p in Path(memory_dir).glob("*.md") if p.name not in INDEX_FILE_NAMES)
     if len(files) < 2:
-        return {"ok": True, "pairs": [], "note": "fewer than 2 memory files"}
+        return {"ok": True, "pairs": [], "note": "fewer than 2 memory files",
+                "embedded": 0}
     # The corpus is READ BEFORE the embedder is resolved: a pinned embedder that
     # is down refuses, and an outage must not hide an unreadable memory file
     # (2026-09-03). An unreadable file is dropped from the pair scan, with
@@ -1206,7 +1279,9 @@ def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -
     skipped = f"; {unreadable} unreadable file(s) skipped" if unreadable else ""
     if len(files) < 2:
         return {"ok": False, "pairs": [],
-                "note": f"fewer than 2 readable memory files ({unreadable} unreadable)"}
+                "note": f"fewer than 2 readable memory files ({unreadable} unreadable)",
+                "embedded": 0}
+    store_model = None
     if embedder is None:
         try:
             from scripts.utils.embeddings import embed, index_embed_target
@@ -1215,24 +1290,124 @@ def scan_redundancy(memory_dir, *, threshold=0.86, embedder=None, timeout=120) -
             if not model:
                 return {"ok": False, "pairs": [],
                         "note": "embedder unavailable: slot 2 of the models file "
-                                f"`local-models` is empty{skipped}"}
+                                f"`local-models` is empty{skipped}",
+                        "embedded": 0}
 
             def embedder(ts):
                 return embed(ts, model=model, host=host, timeout=timeout)
+            store_model = model
         except Exception as e:
             return {"ok": False, "pairs": [],
-                    "note": f"embedder unavailable: {e}{skipped}"}
-    try:
-        vecs = embedder(texts)
-    except Exception as e:
-        return {"ok": False, "pairs": [],
-                "note": f"embedder unavailable: {e}{skipped}"}
+                    "note": f"embedder unavailable: {e}{skipped}", "embedded": 0}
+    counts = ""
+    if store_model is None:
+        try:
+            vecs = embedder(texts)
+        except Exception as e:
+            return {"ok": False, "pairs": [],
+                    "note": f"embedder unavailable: {e}{skipped}", "embedded": 0}
+        embedded = len(texts)
+    else:
+        store_ok = True
+        if store_path is None:
+            from scripts.utils.data_path import DataPathError, data_write_dir
+
+            try:
+                store_path = data_write_dir(
+                    "runtime:memory-hygiene/cache") / REDUNDANCY_STORE_FILE
+            except DataPathError:
+                # No data repository, or no such registry row: the normal state
+                # of a public clone, so the scan runs with no store and says
+                # nothing; `embedded` shows it.
+                store_ok = False
+            except OSError as exc:
+                logger.warning("the redundancy vector store is unusable (%s); "
+                               "embedding the whole corpus", exc.__class__.__name__)
+                store_ok = False
+        shas = [hashlib.sha256(t.encode("utf-8")).hexdigest() for t in texts]
+        corpus = set(shas)
+        rows = []
+        if store_ok:
+            try:
+                conn = _redundancy_store_open(store_path)
+                try:
+                    rows = _redundancy_store_read(conn, store_model)
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning("the redundancy vector store is unusable (%s); "
+                               "embedding the whole corpus", exc.__class__.__name__)
+                store_ok = False
+                rows = []
+        usable = {}
+        for sha, dims, blob in rows:
+            if (sha in corpus and isinstance(dims, int) and isinstance(blob, bytes)
+                    and len(blob) == dims * 8):
+                usable[sha] = (dims, blob)
+        vecs = [None] * len(texts)
+        kept_dims = None
+        for i, sha in enumerate(shas):
+            row = usable.get(sha)
+            if row is None:
+                continue
+            if kept_dims is None:
+                kept_dims = row[0]
+            if row[0] != kept_dims:
+                continue
+            vec = array.array("d")
+            vec.frombytes(row[1])
+            vecs[i] = vec.tolist()
+        missing = [i for i, v in enumerate(vecs) if v is None]
+        served = [i for i, v in enumerate(vecs) if v is not None]
+        fresh = []
+        embedded = 0
+        if missing:
+            try:
+                new = embedder([texts[i] for i in missing])
+            except Exception as e:
+                return {"ok": False, "pairs": [],
+                        "note": f"embedder unavailable: {e}{skipped}", "embedded": 0}
+            embedded = len(missing)
+            for i, v in zip(missing, new, strict=True):
+                vecs[i] = v
+            fresh = list(missing)
+            if served and any(len(v) != kept_dims for v in new):
+                # Same model name, another vector length: the kept rows belong
+                # to a different model, so their texts are embedded again.
+                try:
+                    again = embedder([texts[i] for i in served])
+                except Exception as e:
+                    return {"ok": False, "pairs": [],
+                            "note": f"embedder unavailable: {e}{skipped}", "embedded": 0}
+                embedded += len(served)
+                for i, v in zip(served, again, strict=True):
+                    vecs[i] = v
+                fresh += served
+        if store_ok:
+            try:
+                conn = _redundancy_store_open(store_path)
+                try:
+                    _redundancy_store_write(
+                        conn, store_model,
+                        [(shas[i], store_model, len(vecs[i]),
+                          array.array("d", vecs[i]).tobytes()) for i in fresh],
+                        sorted({row[0] for row in rows} - corpus))
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning("the redundancy vector store could not be written "
+                               "(%s); this run's vectors are not kept",
+                               exc.__class__.__name__)
+        counts = f"; {embedded} of {len(texts)} file(s) embedded"
+    norms = [math.sqrt(sum(a * a for a in v)) for v in vecs]
     pairs = []
     for i in range(len(files)):
         for j in range(i + 1, len(files)):
-            cos = _cosine(vecs[i], vecs[j])
+            dot = sum(a * b for a, b in zip(vecs[i], vecs[j], strict=False))
+            cos = 0.0 if norms[i] == 0 or norms[j] == 0 else dot / (norms[i] * norms[j])
             if cos >= threshold:
                 pairs.append({"a": files[i].name, "b": files[j].name, "score": round(cos, 4)})
     pairs.sort(key=lambda p: p["score"], reverse=True)
     return {"ok": True, "pairs": pairs,
-            "note": f"{len(pairs)} near-duplicate pair(s){skipped}"}
+            "note": f"{len(pairs)} near-duplicate pair(s){counts}{skipped}",
+            "embedded": embedded}

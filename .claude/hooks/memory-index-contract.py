@@ -18,8 +18,11 @@ followed by anything, is moved verbatim out of the index and appended to
 already present in the catalog (whole-line compare) is not appended twice.
 Every other index line stays byte-for-byte, in order. The catalog is written
 first and the index second, each atomically, so a crash between the two can
-only duplicate a pointer, never lose one. It never deletes or renames a memory
-file and writes no file but the catalog and the index.
+only duplicate a pointer, never lose one. Just before the index is replaced it
+is read again, and a pass whose index changed in the meantime writes nothing to
+it (HOS-570): the pointer lines wait for the next pass, and the catalog takes no
+line twice. It never deletes or renames a memory file and writes no file but
+the catalog and the index.
 
 Where it acts
 -------------
@@ -99,8 +102,12 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
-def enforce(store: Path) -> int:
-    """One pass over `store`; returns how many pointer lines left the index."""
+def enforce(store: Path) -> int | None:
+    """One pass over `store`; returns how many pointer lines left the index.
+
+    None when the index changed between this pass's read and its write: the
+    pass then leaves the index as the other writer made it.
+    """
     index = store / INDEX_NAME
     if not index.is_file():
         return 0
@@ -129,6 +136,19 @@ def enforce(store: Path) -> int:
         if cat and not cat.endswith(b"\n"):
             cat += b"\n"
         _write_atomic(catalog, cat + b"".join(additions))
+    # Read again just before the replace (HOS-570). The harness's own Write and
+    # Edit take no lock this hook can share, so a line another session wrote
+    # after the read above would be replaced by this pass's older copy. This
+    # narrows the gap to the lines between this check and the replace; it does
+    # not close it.
+    try:
+        unchanged = index.read_bytes() == raw
+    except OSError as exc:
+        _skip(f"MEMORY.md could not be read again before the write ({exc})")
+        return None
+    if not unchanged:
+        _skip("MEMORY.md changed while the pass was running, so its newer content is not overwritten")
+        return None
     _write_atomic(index, b"".join(kept))
     return len(moved)
 

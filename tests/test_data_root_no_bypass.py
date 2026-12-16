@@ -1440,7 +1440,7 @@ def test_importing_an_engine_module_does_not_move_the_data_root(tmp_path):
     overlay.mkdir()
     env = dict(os.environ, WORKSPACE_ROOT=str(clone))
     env.pop("HEADING_OS_DATA", None)
-    target = root / ".claude" / "skills" / "flux-image" / "scripts" / "generate_image.py"
+    target = root / ".claude" / "skills" / "image" / "scripts" / "generate_image.py"
     ran = subprocess.run([sys.executable, "-c", _PURITY_PROBE, str(root),
                           str(target)],
                          cwd=root, env=env, capture_output=True, text=True)

@@ -21,7 +21,8 @@ written by checkpoint-statusline.py, and decides what this pause does:
   - a verified reset that did not go out because the operator typed, no HERDR
     pane was found or HERDR was unavailable: retried at the next quiet Stop
     while its handoff is still fresh, refreshed first when it went stale
-    (`_retry_reset`, HOS-315, HOS-386);
+    (`_retry_reset`, HOS-315, HOS-386); one held only by a background-task
+    notification is retried the same way, in a yard too (HOS-623);
   - handoff freshness (HOS-315, HOS-384): measured at every Stop and shown on
     the status line only; it never blocks a Stop and never prints a message
     (operator request, three times, last 2026-11-19). Never in a yard;
@@ -163,6 +164,9 @@ def _verify_reset(project: Path, session: str, since: float, kind: str) -> tuple
 # pane and an unavailable HERDR are (HOS-386).
 STALE_WAITING = "a message from the operator is waiting"
 STALE_TYPED = "the operator typed something after the check"
+# A background-task notification queued or read, nothing typed (HOS-623): the
+# reset waits for the Stop after it is read, retried in a yard as well.
+STALE_NOTIFIED = "a background-task notification is waiting to be read"
 
 # A tool call that starts background work, as the transcript records it.
 STALE_TOOLS = ('"name":"CronCreate"', '"name":"ScheduleWakeup"', '"name":"Agent"', '"name":"Monitor"')
@@ -181,6 +185,7 @@ def _stale_since(transcript: str | None, offset: int, session: str) -> str | Non
     # `offset`, so the slice below cannot see it (review finding, 2026-10-14).
     if AU._queue_pending(Path(transcript), session):
         return STALE_WAITING
+    notified = AU._notification_pending(Path(transcript), session)
     try:
         with open(transcript, encoding="utf-8", errors="replace") as handle:
             handle.seek(offset)
@@ -189,6 +194,8 @@ def _stale_since(transcript: str | None, offset: int, session: str) -> str | Non
         return f"the transcript could not be re-read ({exc})"
     if AU._operator_spoke(fresh, session):
         return STALE_TYPED
+    if notified or AU._notified(fresh, session):
+        return STALE_NOTIFIED
     if '"compact_boundary"' in fresh:
         return "a compaction happened after the check"
     if any(tool in fresh.replace(" ", "") for tool in STALE_TOOLS):
@@ -207,8 +214,9 @@ def _reset(payload: dict, state: dict, state_path: Path, project: Path) -> bool:
     running. The request is consumed whatever the outcome. A verified handoff
     that did not go out because the operator typed, no pane was found or HERDR
     was unavailable is retried at the next quiet Stop (`_retry_reset`), up to
-    RESET_RETRY_MAX attempts in a row and never in a yard (HOS-315, HOS-386);
-    every other outcome is reported once. Each outcome is one plain sentence on
+    RESET_RETRY_MAX attempts in a row and never in a yard (HOS-315, HOS-386).
+    A verified handoff held only by a background-task notification is retried
+    the same way, in a yard too (HOS-623); every other outcome is reported once. Each outcome is one plain sentence on
     screen, its detail on stderr. Nothing here blocks.
     """
     requested = state.get("reset_requested_at") or state.get("clear_handover_requested_at")
@@ -268,9 +276,13 @@ def _reset(payload: dict, state: dict, state_path: Path, project: Path) -> bool:
         command = HA.CLEAR_COMMAND if status == "none" else HA.COMPACT_COMMAND
     not_sent = f"{label}: not sent; type {command} yourself."
 
-    def next_refusal() -> int | None:
-        """The retry count this failure would record, or None when it is not retried."""
-        if AU.in_yard():
+    def next_refusal(in_yard_too: bool = False) -> int | None:
+        """The retry count this failure would record, or None when it is not retried.
+
+        `in_yard_too`: a notification-only wait (HOS-623) is retried in a yard as
+        well, because the Stop after the notification is read comes by itself.
+        """
+        if AU.in_yard() and not in_yard_too:
             return None
         refusals = int(CP.read_json(state_path).get("reset_refusals") or 0) + 1
         return refusals if refusals < RESET_RETRY_MAX else None
@@ -280,12 +292,12 @@ def _reset(payload: dict, state: dict, state_path: Path, project: Path) -> bool:
             "kind": kind, "requested_at": requested, "archive": str(archive),
             "refused_at": CP.utc_now().isoformat()})
 
-    def retry_or_say(detail: str) -> bool:
+    def retry_or_say(detail: str, in_yard_too: bool = False) -> bool:
         # Retried at the next quiet Stop (`_retry_reset`), until the
         # RESET_RETRY_MAX-th failure in a row, which drops it.
-        refusals = next_refusal()
+        refusals = next_refusal(in_yard_too)
         if refusals is None:
-            if not AU.in_yard():
+            if in_yard_too or not AU.in_yard():
                 detail += f"; not sent {RESET_RETRY_MAX} times in a row, so not retried again"
             return say(not_sent, detail)
         record_retry(refusals)
@@ -305,15 +317,21 @@ def _reset(payload: dict, state: dict, state_path: Path, project: Path) -> bool:
             # Not a dead end (spec 3.7, step 6): record it and fall through to
             # the unattended continuation in `main`, which keeps the work going;
             # Claude Code auto-compacts at 60%. The retry sends it later.
+            # `reset_refusal_note` is what makes `main` continue whether or not
+            # open work is seen (HOS-569): without it `unattended_turn` hands
+            # the turn back when `_open_work` answers no.
             refusals = next_refusal()
             if refusals is None:
-                AU.persist(state_path, reset_refusals=0, reset_refused_reason=(
-                    f"handover verified ({archive.name}); {how}, nothing sent, work continues"))
+                reason = (f"handover verified ({archive.name}); {how}, nothing sent, "
+                          "work continues")
+                AU.persist(state_path, reset_refusals=0, reset_refused_reason=reason,
+                           reset_refusal_note=NO_PANE_NOTE.format(label=label, reason=reason))
             else:
                 record_retry(refusals)
-                AU.persist(state_path, reset_refused_reason=(
-                    f"handover verified ({archive.name}); {how}; not sent yet, "
-                    "it is tried again at the next pause"))
+                reason = (f"handover verified ({archive.name}); {how}; not sent yet, "
+                          "it is tried again at the next pause")
+                AU.persist(state_path, reset_refused_reason=reason,
+                           reset_refusal_note=NO_PANE_NOTE.format(label=label, reason=reason))
             print(f"{label}: {how}, nothing sent; continuing", file=sys.stderr)
             return False
         return retry_or_say(detail)
@@ -323,6 +341,8 @@ def _reset(payload: dict, state: dict, state_path: Path, project: Path) -> bool:
     if stale:
         if stale in (STALE_WAITING, STALE_TYPED):
             return retry_or_say(f"{detail}: {stale}")
+        if stale == STALE_NOTIFIED:
+            return retry_or_say(f"{detail}: {stale}", in_yard_too=True)
         return say(not_sent, f"{detail}: {stale}")
     try:
         HA.submit_command(pane, command)
@@ -376,13 +396,20 @@ scripts/checkpoint-paths.py --write --kind {kind}`, in ONE turn and without the 
 goldfish cold read. Print ONE line naming the archive, then stop. Do NOT run \
 /clear or /compact yourself."""
 
+# What the unattended continuation is told when /second-wind found no pane to
+# send into (HOS-569). Nothing is owed: the handoff is on disk.
+NO_PANE_NOTE = ("{label}: {reason}. Nothing needs repair, the handoff is on disk. "
+                "Continue the work, and do not run /clear or /compact yourself.")
+
 
 def _retry_reset(payload: dict, state: dict, state_path: Path, project: Path,
                  started: float) -> bool:
     """Retry a verified reset that was not sent (HOS-315 part 2, HOS-386). True when this Stop was one.
 
     Waits for a quiet Stop: none in the same hook run that refused it, and none
-    while a message is still queued. A still-fresh handoff is sent again
+    while a message or a task notification is still queued. In a yard a queued
+    operator message drops the retry and refuses, as a first refusal does
+    (HOS-386, HOS-623). A still-fresh handoff is sent again
     through `_reset`, which re-checks everything; a stale one is refreshed
     first, by the model, and `_reset` then sends at the following Stop.
     """
@@ -400,11 +427,34 @@ def _retry_reset(payload: dict, state: dict, state_path: Path, project: Path,
         return False
     transcript = payload.get("transcript_path")
     session = CP.session_id(payload)
-    if transcript and AU._queue_pending(Path(transcript), session):
+    kind = retry.get("kind") if retry.get("kind") in ("clear", "second-wind") else "clear"
+    counts = AU._queue_counts(Path(transcript), session) if transcript else (0, 0)
+    if counts is None:
+        # An unreadable transcript is not an operator message (HOS-623 review
+        # round 2, finding 1): the retry is kept, nothing is sent and no retry
+        # is spent; the next Stop reads again.
+        print("checkpoint-offer: reset retry waits, the transcript could not be read",
+              file=sys.stderr)
+        return False
+    if counts[0] > 0:
+        if not AU.in_yard():
+            return False
+        # A yard never retries over a real operator message (HOS-386): the
+        # retry is dropped and `_reset` refuses it exactly as a first refusal
+        # (HOS-623 review round 1, finding 1).
+        AU.persist(state_path, _mutate=lambda fresh: {
+            k: v for k, v in fresh.items() if k != "reset_retry"},
+            reset_requested_at=retry.get("requested_at"), reset_requested_kind=kind)
+        rearmed = dict(state)
+        rearmed.update(reset_requested_at=retry.get("requested_at"), reset_requested_kind=kind)
+        rearmed.pop("reset_retry", None)
+        return _reset(payload, rearmed, state_path, project)
+    # A queued notification is waited out, without spending a retry
+    # (HOS-623): the Stop after it is read is the quiet one.
+    if counts[1] > 0:
         return False
     AU.persist(state_path, _mutate=lambda fresh: {
         k: v for k, v in fresh.items() if k != "reset_retry"})
-    kind = retry.get("kind") if retry.get("kind") in ("clear", "second-wind") else "clear"
     label = "/second-wind" if kind == "second-wind" else "/clear-handover"
     archive = Path(str(retry.get("archive") or ""))
     if not archive.is_file():
@@ -416,12 +466,16 @@ def _retry_reset(payload: dict, state: dict, state_path: Path, project: Path,
             f"Run {label} again.")}, ensure_ascii=False))
         return True
     fresh = AU.handoff_freshness(payload, project, _ROOT, archive=archive)
-    if fresh["due"]:
+    # HOS-608 (index 3): a source `handoff_freshness` could not read counted as nothing, so an unreadable
+    # transcript read as a fresh handoff and the reset went out over a stale one. Unknown is refreshed first.
+    unread = "; ".join(str(u) for u in fresh.get("unread") or [])
+    if fresh["due"] or unread:
+        detail = AU.freshness_detail(fresh) + (f"; could not be read, so counted as stale: {unread}"
+                                               if unread else "")
         reason = RESET_REFRESH.format(
             label=label, archive=archive.name, events=fresh["events"],
-            minutes=fresh["minutes"], detail=AU.freshness_detail(fresh), kind=kind)
-        print(f"{label}: handoff {archive.name} stale before the retry: "
-              f"{AU.freshness_detail(fresh)}", file=sys.stderr)
+            minutes=fresh["minutes"], detail=detail, kind=kind)
+        print(f"{label}: handoff {archive.name} stale before the retry: {detail}", file=sys.stderr)
         print(json.dumps({"decision": "block", "reason": reason,
                           "systemMessage": f"{label}: the handoff went stale before "
                           "the retry; refreshing it first."},
@@ -468,6 +522,10 @@ def _freshness(payload: dict, state_path: Path, project: Path) -> dict | None:
 
 # A pending menu mark older than this belongs to an earlier Stop.
 PENDING_MAX_AGE = 30.0
+# How long `--rewake` waits for the ordinary registration to mark the menu.
+# 10 s by the operator's decision of 2026-12-09 (HOS-569); it was 3 s. A
+# decision, not a measurement: the registration's time under load was not timed.
+PENDING_WAIT = 10.0
 
 
 def _rewake(payload: dict) -> int:
@@ -483,7 +541,7 @@ def _rewake(payload: dict) -> int:
     project = CP.project_root(payload)
     state_path = CP.state_path(project, CP.session_slug(payload))
     # The two registrations start together; give the menu a moment to be marked.
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + PENDING_WAIT
     state = CP.read_json(state_path)
     while not state.get("second_wind_pending_at") and time.monotonic() < deadline:
         time.sleep(0.2)

@@ -1,16 +1,10 @@
 # LinkedIn Content Series
 
-Consumed by: `.claude/skills/linkedin/SKILL.md`, mode `series` (the alias `/linkedin-series` runs the same mode).
+Consumed by: `.claude/skills/linkedin/SKILL.md`, mode `series`.
 
 Last Updated: 2026-10-30
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Ask the workspace's data-address resolver for
-the real address before the file operation, and use what it answers. An unknown
-name refuses rather than resolving to a plausible directory, and a path written
-out here goes stale the day the directory moves.
-
-The resolver, `scripts/data-path.py`, ships in the `heading-core` plugin bundle (HOS-48).
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Plan a multi-post LinkedIn content series in the operator's voice around a theme or strategic moment.
 

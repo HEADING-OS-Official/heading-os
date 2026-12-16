@@ -19,7 +19,8 @@ A few words used in this guide:
 - every background service and timer;
 - mail, calendar and messaging;
 - every git operation in the data repository;
-- `/backup`, `/sync`, `scripts/push-all.py`, and any push;
+- `/backup`, `scripts/push-all.py`, and any push;
+- `/backup pull` and its short name `/sync`, which pull both repositories;
 - reviewing and merging finished branches.
 
 Run only one Claude session in HELM at a time. Parallel work goes into yards.
@@ -35,7 +36,7 @@ To decide where something belongs, ask one question: **does it touch something l
 1. HEADING OS installed, as described in `INSTALL.md`.
 2. Herdr installed and connected, as described in `HERDR.md`. Herdr creates yards, prepares them, and carries briefs into them. Read `HERDR.md` first.
 3. Lific, the local issue tracker (`LIFIC.md`), which ties each brief to an issue.
-4. CLIProxyAPI (`CLIPROXY.md`), which lets `scripts/review-branch.py` have an outside model review a branch before you merge it.
+4. CLIProxyAPI (`CLIPROXY.md`), through which `scripts/review-branch.py` reaches a non-Claude reviewer model; a Claude reviewer is called directly through `claude -p`.
 
 Nothing else is installed for this guide. Yards are a way of working, built from Herdr and scripts the engine already has.
 
@@ -185,7 +186,7 @@ Rules that keep this safe:
 
 ### Closing a yard without you
 
-A yard that passed its checks can be closed without waiting for you. The yard ends at a staged tree with the message in a file, after `pre-commit run --files` over the staged set, `scripts/check-push-ratchets.py` and `/security-review`. HELM then sends the bare word `commit` into the yard's pane with `herdr agent prompt`, runs `scripts/review-branch.py`, and, when the review finds no bug and no security issue, sends `commit, merge and delete <yard workspace id>` into its own pane. A failed check stops the relay and the finding goes back to the yard. Push always stays yours.
+A yard that passed its checks can be closed without waiting for you. The yard ends at a staged tree with the message in a file, after `pre-commit run --files` over the staged set, `scripts/check-push-ratchets.py` and `/security-review`. HELM then sends the bare word `commit` into the yard's pane through `scripts/herdr-relay.py`, which waits until the pane is idle and its input line empty, runs `scripts/review-branch.py`, and, when the review finds no bug and no security issue, sends `commit, merge and delete <yard workspace id>` into its own pane through `scripts/herdr-relay.py`. A failed check stops the relay and the finding goes back to the yard. Push always stays yours.
 
 The relay sends only the bare word, never a brief, so the marker rule above still holds: a brief never authorises anything. The release check sometimes refuses the first `git commit` after a relayed word, because Claude Code writes its record of the prompt a little later than the prompt itself; HELM then sends the word again, at most three times.
 
@@ -197,7 +198,7 @@ In HELM:
 .venv/bin/python scripts/review-branch.py add-weekly-summary --intent-file <brief.md>
 ```
 
-`--intent-file` is the brief or master instruction the yard worked from, so the review checks the work against what was asked. The script sends the branch's changes through CLIProxyAPI to an outside model and prints its findings. It only reports; it never merges anything.
+`--intent-file` is the brief or master instruction the yard worked from, so the review checks the work against what was asked. The script sends the branch's changes to the reviewer model: a Claude model directly through `claude -p`, any other model through CLIProxyAPI, and prints its findings. It only reports; it never merges anything.
 
 | Exit code | Meaning |
 |---|---|

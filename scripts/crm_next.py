@@ -215,7 +215,7 @@ def last_interaction_excerpt(contact_file_path: Path) -> str:
 
 
 def render_draft(contact: dict, last_excerpt: str) -> str:
-    """Render a checking-in email draft using the /follow-up template shape.
+    """Render a checking-in email draft using the /email-draft follow-up template shape.
 
     No manual sign-off in the body - the branded auto-signature (loaded by
     send-email.py from the registry name `email-signature-html`) carries the

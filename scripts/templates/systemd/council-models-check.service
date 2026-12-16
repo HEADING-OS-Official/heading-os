@@ -1,5 +1,5 @@
 [Unit]
-Description=HEADING OS council model freshness check (broken/newer pins -> Telegram)
+Description=HEADING OS remote model freshness check (broken or stale roles -> Telegram)
 After=network.target
 OnFailure=unit-failure-alert@%n.service
 

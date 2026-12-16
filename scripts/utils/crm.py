@@ -768,6 +768,11 @@ def contact_index_by_email(contacts_dir: Path | None = None,
     address is the defect this replaces. It is also empty on every one of the
     165 address-book entities today, so indexing it would be speculative.
     Widening both readers together is a separate, deliberate change.
+
+    A legacy card (no `entity_ref`) is returned in the same merged shape, with
+    its inline name, company, email, linkedin, telegram, phone, region,
+    timezone and type filled in (HOS-537). Before that it was indexed under its
+    address with all nine empty.
     """
     if contacts_dir is None:
         contacts_dir = contacts_home()
@@ -800,6 +805,20 @@ def contact_index_by_email(contacts_dir: Path | None = None,
             continue
         entity = resolve_entity_ref(relationship, workspace_root=workspace_root)
         merged = merge_entity_and_relationship(entity, relationship)
+        if not relationship.get("entity_ref"):
+            # A legacy card: no `entity_ref`, its facts inline under the legacy
+            # key names. The merge reads those facts from the entity alone, so
+            # such a card used to come back with empty name, company, email and
+            # type (HOS-537), and every reader of the index saw a known address
+            # with no relationship behind it. `scan_contacts` reads a legacy
+            # card's inline keys as they are; this gives the index the same
+            # values in the merged shape, so both card schemas return one key
+            # set. `relationship_type` still wins over `type` when a card with
+            # no `entity_ref` carries both.
+            for key in ("name", "company", "email", "linkedin", "telegram",
+                        "phone", "region", "timezone"):
+                merged[key] = relationship.get(key, "")
+            merged["type"] = merged["type"] or relationship.get("type", "")
         # Inline wins when both are present: it is the per-relationship view,
         # and `merge_entity_and_relationship` already gives the entity's
         # `canonical_email` to `merged["email"]` when there is no inline one.

@@ -31,7 +31,8 @@ Exit codes:
        model are reported in the file and the notification, not as failures)
     1  a record could not be resolved or read (nothing fetched, no notify),
        or the output could not be written (no notify)
-    2  zero topics (notified once, nothing fetched)
+    2  zero topics, or slot 1 of the models file is empty (each notified once,
+       nothing fetched)
 """
 from __future__ import annotations
 
@@ -312,7 +313,10 @@ def cmd_run(args) -> int:
     from scripts.commitments import current_model, empty_slot_line
     model = current_model()
     if not model:
-        print(empty_slot_line("market-pulse"), file=sys.stderr)
+        line = empty_slot_line("market-pulse")
+        print(line, file=sys.stderr)
+        # Exit 2 is a success for the unit, so this notice is the only alarm (HOS-525).
+        send_notice(f"Market pulse {day}: nothing fetched; {line}")
         return 2
 
     by_topic, failures, stopped, first_refused = fetch_all(topics, f"{MONTHS[now.month - 1]} {now.year}")

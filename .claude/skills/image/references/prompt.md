@@ -1,18 +1,11 @@
 # Image Prompt Generator
 
-Consumed by: `.claude/skills/image/SKILL.md`, mode `prompt` (the alias `/image-prompt` runs the same mode).
+Consumed by: `.claude/skills/image/SKILL.md`, mode `prompt`.
 
-Last Updated: 2026-10-30
+Last Updated: 2026-12-07
 
 
 Analyze the preceding text, article, or post and generate a detailed, platform-ready image prompt for AI text-to-image tools.
-
-## Process
-
-1. **Identify the Central Idea** - Distill the main concept or narrative into one sentence
-2. **Extract Visual Elements** - Find symbols, metaphors, settings, or scenarios that represent the content's essence
-3. **Define the Mood** - Match the emotional atmosphere: inspirational, urgent, contemplative, dynamic, warm, authoritative
-4. **Construct the Prompt** - Compose a 50-150 word description with subject, composition, lighting, color palette, atmosphere
 
 ## Visual Element Selection for Company Content
 
@@ -48,16 +41,6 @@ lighting, color palette, atmosphere. Only tangible, photographable elements.]
 
 **Platform Suffix (Midjourney):** --ar 16:9 --v 6.1 --style raw --s 250
 ```
-
-For other platforms, see [platforms.md](platforms.md).
-
-## Rules
-
-- The image must feel like a natural visual companion to the source text
-- Specific over vague - "golden hour light casting long shadows across cracked salt flats" beats "dramatic lighting"
-- Focus on tangible subjects that photograph well in reality
-- Cinematic composition suited to 16:9 widescreen format
-- One clear focal point per image - avoid cluttered scenes
 
 ## Never Include
 

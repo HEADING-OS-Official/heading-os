@@ -16,16 +16,20 @@ Why this is its own command, run by hand, and not a step in the YARD bootstrap:
     hard constraint of the HELM/YARD change, and a draft of this step did
     `mv tmp pre-commit` unconditionally, which destroys whatever was there.
 
-So: an absent hook is written, our own hook is refreshed, and a hook belonging
-to somebody else is left alone with the fragment printed for manual merging.
+So: an absent hook is written, our own hook (a file that is exactly the hook
+body) is refreshed, and a hook belonging to somebody else is left alone with
+the fragment printed for manual merging. A hook that carries the guard beside
+other content (one it was merged into by hand, or an older version of this
+guard) is reported and left alone too: it is never replaced.
 
 Usage:
     python scripts/install-data-overlay-guard.py            # install / refresh
     python scripts/install-data-overlay-guard.py --check    # report only
     python scripts/install-data-overlay-guard.py --print    # emit the body
 
-Exit codes: 0 installed / already correct, 1 a foreign hook is in the way or
-`--check` found the guard missing, 2 this was not run from HELM.
+Exit codes: 0 installed / already correct (`--check`: the guard is present,
+alone or merged), 1 a foreign or merged hook is in the way or `--check` found
+the guard missing, 2 this was not run from HELM.
 
 Tests: none live. The three-way behaviour described above, absent hook written,
 our own refreshed, a stranger's left alone, was pinned until the 2026-09-21
@@ -58,7 +62,16 @@ def hook_body() -> str:
 
 
 def classify(hook: Path) -> str:
-    """One of: 'absent', 'ours', 'foreign'."""
+    """One of: 'absent', 'ours', 'merged', 'foreign'.
+
+    'ours' is a file whose whole text is the current hook body, and it is the
+    only existing file `install` may write over. 'merged' carries the marker
+    beside other text: a hook the guard was merged into by hand, as the refusal
+    in `main` tells the operator to do, or an older version of this guard. The
+    two cannot be told apart from the text, so neither is ever replaced
+    (HOS-537: a merged hook used to be classified 'ours', and the next run
+    replaced the whole file with the bare guard and printed "refreshed").
+    """
     if not hook.exists():
         return "absent"
     try:
@@ -66,7 +79,9 @@ def classify(hook: Path) -> str:
     except OSError as exc:
         print(f"{RED}Cannot read {hook}: {exc}{RESET}", file=sys.stderr)
         raise
-    return "ours" if MARKER in text else "foreign"
+    if text == hook_body():
+        return "ours"
+    return "merged" if MARKER in text else "foreign"
 
 
 def install(hook: Path) -> None:
@@ -74,7 +89,13 @@ def install(hook: Path) -> None:
 
     Temp file plus `os.replace`, per the workspace's atomic-state-write rule:
     a half-written pre-commit hook is a repository that cannot commit at all.
+    Refuses, by raising, to write over anything but an absent hook or this
+    guard's own file, whoever calls it.
     """
+    state = classify(hook)
+    if state not in ("absent", "ours"):
+        raise RuntimeError(f"refusing to replace {hook}: it is {state}, "
+                           f"not this guard's own file")
     tmp = hook.with_suffix(".tmp")
     tmp.write_text(hook_body(), encoding="utf-8")
     tmp.chmod(0o755)
@@ -105,11 +126,30 @@ def main() -> int:
         if state == "ours":
             print(f"{GREEN}armed{RESET}  {hook}")
             return 0
+        if state == "merged":
+            print(f"{GREEN}armed{RESET}  {hook} carries the {MARKER} guard beside "
+                  f"other content (merged by hand, or an older version of this "
+                  f"guard); the copy inside it was not compared with the current "
+                  f"body")
+            return 0
         if state == "absent":
             print(f"{YELLOW}missing{RESET}  no pre-commit at {hook}")
         else:
             print(f"{YELLOW}foreign{RESET}  a pre-commit exists at {hook} and "
                   f"does not carry the {MARKER} guard")
+        return 1
+
+    if state == "merged":
+        print(
+            f"{YELLOW}{BOLD}LEFT UNCHANGED{RESET}: {hook} carries the {MARKER} "
+            f"guard beside other content, so it is not this guard's own file "
+            f"and it was not replaced.\n"
+            f"If the guard was merged into it by hand, compare the copy inside "
+            f"it with the current body (`--print`) and update it by hand.\n"
+            f"If it holds nothing but an older version of this guard, remove "
+            f"that file yourself and run this again.",
+            file=sys.stderr,
+        )
         return 1
 
     if state == "foreign":

@@ -1,18 +1,9 @@
 ---
 name: devil
-description: >
-  Force N contrarian critique points against a target position. Each point
-  carries a severity tag (BLOCKER / HIGH / MEDIUM / LOW) and a committed
-  paragraph attacking from a distinct angle. Target is either inline
-  (`/devil 5: claim text`) or walked back to the latest substantive
-  decision/claim in conversation. Manual sycophancy-breaker. Cheap
-  alternative to /council (external) and /scrutinize (multi-phase).
-  Single-shot per invocation. Default N=5, valid range 1-10. Honesty
-  floor: stops early rather than fabricate weak points to hit N.
+description: "Force N severity-tagged contrarian critique points (default 5, range 1-10) against a position; the target is inline or the latest substantive claim. Typed command only."
 disable-model-invocation: true
 argument-hint: "[N] [: <inline claim>]"
 allowed-tools: "Glob, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -34,25 +25,11 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # /devil - Force N contrarian critique points
 
-Manual sycophancy-breaker. When the user invokes `/devil N` they are
-explicitly summoning a contrarian critic. It produces exactly N
-severity-tagged adversarial points against a target position, from
-distinct angles, in committed prose. Cheap alternative to /council
-(external Gemini+Grok) and /scrutinize (multi-phase VIIA). Single-shot -
-after Phase 2 the skill exits and normal posture resumes.
+Manual sycophancy-breaker. `/devil N` produces exactly N severity-tagged adversarial points against a target position, from distinct angles, in committed prose. Single-shot: after Phase 2 the skill exits and normal posture resumes.
 
 Design spec: `superpowers/specs/2026-05-13-devil-skill-design.md` under `spec-docs` in the data repository (resolve with `.venv/bin/python scripts/data-path.py path spec-docs`).
 
@@ -70,19 +47,8 @@ Read `$ARGUMENTS`:
   - Only one token -> `N = int(token1)`, target = walk-back
   - Followed by `:` -> `N = int(token1)`, target = inline (everything
     after the `:`, stripped)
-- Token 1 is not an integer in 1-10 (`"0"`, `"100"`, `"abc"`, `"5.5"`,
-  `"-3"`) -> abort with the single-line error and stop:
-
-  ```
-  /devil expects N between 1 and 10. Got: {token1}. Try `/devil 5` or `/devil 5: <inline claim>`.
-  ```
-
-If the inline form is detected but the inline claim is empty (e.g.,
-`/devil 5:` with nothing after the colon) -> abort with:
-
-```
-/devil 5: requires an inline claim after the colon, or use bare `/devil 5` to walk back to the latest claim in conversation.
-```
+- Token 1 is not an integer in 1-10 -> print a one-line usage error and stop.
+- Inline form with an empty claim after the `:` -> print a one-line usage error and stop.
 
 ### 1.2 Set the honesty-floor label
 
@@ -109,11 +75,7 @@ invocation. Rules:
 - Accept the first prior turn (assistant OR user) containing an
   actionable decision, recommendation, claim, or position.
 
-If nothing actionable in the last 10 turns, abort with:
-
-```
-/devil could not find a substantive decision or claim to critique. Type the claim and then /devil N, use `/devil N: <inline claim>`, or include the claim in the same message.
-```
+If the last 10 turns hold nothing actionable, print a one-line message that names the inline form, and stop.
 
 ## Phase 2 - Produce N adversarial points + closer
 
@@ -150,18 +112,6 @@ optionally one more sentence to make the case. Two sentences is the
 ceiling, not the floor. Drifting into 3+ sentence paragraphs is critique
 theatre; if a single point needs a paragraph, it is probably two points
 fused together - split them.
-
-**Bolded title phrase.** The 2-5 word phrase opening the paragraph is the
-scannable headline. Examples: **Buried verb.**, **Wrong tool.**, **One-note
-feed.**, **Untested repo.**, **Sanctions exposure.**, **Wrong stakeholder.**.
-Sentence case. Period at the end. The phrase names the weakness; the rest
-of the sentence makes the case.
-
-**Plain English by default.** Write at a register a smart non-expert
-reader can scan in one pass. Short words, short sentences, direct verbs.
-Technical vocabulary is allowed only when the target itself is technical
-and the term is the right one. "This is the weakest line" beats "this
-represents a suboptimal articulation."
 
 Severity assignment:
 - `BLOCKER` - if true, makes the target unworkable (hard constraint
@@ -214,10 +164,6 @@ After Phase 2 the skill EXITS. No Phase 3 gate.
 
 Whatever the user replies next is normal-posture conversation:
 
-- Point numbers (e.g., `address 1, 3`, `fix point 2`, `fold the BLOCKERs
-  into the current draft`) -> handle as a normal request. Use the
-  critique context still in conversation history.
-- Unrelated new request -> respond to the new request normally.
 - `force N` (the honesty-floor escape hatch) -> produce the additional
   N-M weak points with explicit `weak: ` prefixes in the topic line and
   `LOW` severity tags. This is the only post-output reply that maps to a
@@ -225,40 +171,18 @@ Whatever the user replies next is normal-posture conversation:
 
 ## NEVER
 
-1. Never proceed to Phase 2 with invalid N. N must be an integer in 1-10.
-   Anything else aborts in Phase 1.1.
-2. Never fabricate weak points to hit N. The honesty floor exists
+1. Never fabricate weak points to hit N. The honesty floor exists
    precisely to prevent this - padding-for-severity-theatre is the
    reverse failure mode of sycophancy.
-3. Never invent constraints, stakeholders, or technical limitations that
+2. Never invent constraints, stakeholders, or technical limitations that
    are not in the target's actual context. Adversarial honesty over
    adversarial creativity.
-4. Never produce two points attacking the same angle with different
-   framing. That is repetition, not breadth.
-5. Never propose an alternative as part of the critique paragraph. The
-   user's job is synthesis; /devil's job is the cut.
-6. Never persist the adversarial pass to disk. Pure conversational.
-7. Never enter persistent / always-on mode. Single-shot per invocation.
-8. Never auto-route from natural language. Slash-only.
-9. Never write to memory, settings, skills, or rules. /devil is read-only.
-10. Never block on user response after Phase 2. The closer line is
-    informational, not a gate.
+3. Never persist the adversarial pass to disk or write to memory, settings, skills or rules.
+4. Never enter an always-on mode or auto-route from natural language.
 
 ## Voice rules
 
-<!-- Russian on purpose: the honesty-floor label for a Russian message. -->
-- Single hyphens `-` in prose, never `--`.
-- No em-dashes in any prose this skill generates.
-- Bilingual: if the user's preceding message is in Russian, respond in
-  Russian. If English, respond in English. Phase 1.2 sets the
-  honesty-floor label (`Моя честная оценка` vs `My honest assessment`)
-  from the same message; severity tags stay English in both languages.
 - Workspace terminology per `.claude/rules/terminology.md`.
-- Adversarial prose must be committed and concrete. No "on the other
-  hand", no "some would argue", no "this might be a concern in certain
-  cases". Name the failure mode, name the impact, land the cut.
-- Adversarial prose must be honest. If a critique requires inventing a
-  constraint that is not true, drop the point and let M < N.
 
 ## Examples
 

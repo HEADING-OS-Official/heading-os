@@ -60,14 +60,13 @@ from scripts.utils.repo_files import IndexUnreadable, git_index_paths  # noqa: E
 # Every floor is asserted OUTSIDE its loop, because a loop over a config that
 # failed to parse into hooks passes while checking nothing. A floor that moves
 # DOWN costs coverage and is never edited to make a run green.
-# Local: 29, MEASURED 2026-09-21 (from 27: three commit-gate hooks in, one out).
+# Local: 36, MEASURED 2026-12-11 (HOS-566, from 29, which was MEASURED 2026-09-21).
 # Remote: 8 hooks from 4 repositories, MEASURED 2026-09-21.
-# Scoped: 12, MEASURED 2026-09-28 (14 -> 13 sentinel-integration-tests removed
-# 2026-09-21; 13 -> 12 lock-exits removed with the mover, HOS-166).
+# Scoped: 14, MEASURED 2026-12-11 (HOS-566, from 12, which was MEASURED 2026-09-28 after two removals, HOS-166).
 # Tracked settings: 2 registrations, the two `.claude/settings.json` owns.
-LOCAL_HOOKS_FLOOR = 29
+LOCAL_HOOKS_FLOOR = 34  # the official tree drops hooks it does not ship
 REMOTE_HOOKS_FLOOR = 8
-SCOPED_HOOKS_FLOOR = 11  # the official tree does not ship verify-skills-lock
+SCOPED_HOOKS_FLOOR = 13  # the official tree does not ship verify-skills-lock
 TRACKED_SETTINGS_REGISTRATIONS_FLOOR = 2
 
 
@@ -117,7 +116,7 @@ def test_every_declared_hook_local_and_remote_has_a_scope_that_matches_the_tree(
     local, remote = _hooks(_config())
     assert len(local) >= LOCAL_HOOKS_FLOOR, (
         f"{len(local)} local hooks, below the {LOCAL_HOOKS_FLOOR} measured "
-        f"2026-09-21; hooks were removed from the commit gate")
+        f"2026-12-11; hooks were removed from the commit gate")
     assert len(remote) >= REMOTE_HOOKS_FLOOR, (
         f"{len(remote)} remote hooks, below the {REMOTE_HOOKS_FLOOR} measured "
         f"2026-09-21")
@@ -138,7 +137,7 @@ def test_every_declared_hook_local_and_remote_has_a_scope_that_matches_the_tree(
             vacuous.append(f"{hook['id']}: `files:` matches no tracked path")
     assert scoped >= SCOPED_HOOKS_FLOOR, (
         f"{scoped} hooks declare a `files:` pattern, below the "
-        f"{SCOPED_HOOKS_FLOOR} measured 2026-09-21; the loop above checked "
+        f"{SCOPED_HOOKS_FLOOR} measured 2026-12-11; the loop above checked "
         f"fewer gates than the config carries")
     assert not vacuous, "gate(s) scoped to nothing: " + "; ".join(vacuous)
 
@@ -394,7 +393,10 @@ _OUTBOUND_MCP_TOOLS = ("mcp__claude_ai_Gmail__send_message",
                        "mcp__hindsight-main__delete_document",
                        "mcp__drive__batchShareDocument",
                        "mcp__x__sendMessage",
-                       "mcp__claude_ai_Google_Calendar__create_event")
+                       "mcp__claude_ai_Google_Calendar__create_event",
+                       "mcp__claude_ai_Google_Drive__request_access",
+                       "mcp__zzqx__invite_to_meeting",
+                       "Monitor")  # not a connector: a harness tool whose command the release gate reads (HOS-566)
 
 
 def test_every_platform_template_routes_outbound_mcp_tools_to_the_dispatcher():
@@ -405,7 +407,9 @@ def test_every_platform_template_routes_outbound_mcp_tools_to_the_dispatcher():
     not see them; the Hindsight delete reached it only through the Hindsight
     matcher, where nothing gated it. MEASURED 2026-11-02 before HOS-324: the
     Google Calendar connector's `create_event` matched no matcher either, so a
-    calendar invitation reached no wall.
+    calendar invitation reached no wall. MEASURED 2026-12-11 before HOS-566: an access
+    request, an invitation and the Monitor tool matched no dispatcher matcher in
+    any template.
     """
     templates = sorted((ROOT / ".claude").glob("settings.local.*.json"))
     assert len(templates) >= 2, (

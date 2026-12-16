@@ -396,6 +396,22 @@ def save_answers(workspace_root: Path, state: dict) -> None:
         ) from e
 
 
+def _record_created(state: dict, workspace_root: Path, path: Path) -> None:
+    """Remember in `state` that this script created `path`, for `--reset` (HOS-574).
+
+    Kept as workspace-relative paths under `created_files`. A path outside the
+    workspace is a record in the data repository, which a reset never deletes,
+    and is not recorded.
+    """
+    try:
+        rel = _git_rel(workspace_root, path)
+    except ValueError:
+        return
+    created = state.setdefault("created_files", [])
+    if rel not in created:
+        created.append(rel)
+
+
 # ============================================================
 # Helpers / Utilities
 # ============================================================
@@ -903,7 +919,7 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--reset", action="store_true",
                         help="Revert touched files to git-index state; preserve answers.json")
     parser.add_argument("--force", action="store_true",
-                        help="Bypass safety checks on --reset (uncommitted changes)")
+                        help="Bypass safety checks: uncommitted changes on --reset, an already answered question on --skip")
     return parser
 
 
@@ -1262,6 +1278,7 @@ def cmd_question(args) -> int:
         out_path = _resolve_output_path(workspace_root, out_rel)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
+        existed = out_path.exists()
         if out_path.exists() and _text_or_none(out_path) == rendered:
             files_changed = 0
         else:
@@ -1273,6 +1290,8 @@ def cmd_question(args) -> int:
             finally:
                 tmp.unlink(missing_ok=True)
             files_changed = 1
+            if not existed:
+                _record_created(state, workspace_root, out_path)
 
         prev_entry = answers.get(q["id"], {})
         new_entry = {
@@ -1347,6 +1366,15 @@ def cmd_skip(args) -> int:
         return EXIT_UNKNOWN_ID
     state = load_answers(workspace_root)
     answers = state.setdefault("answers", {})
+    prev = answers.get(args.skip) or {}
+    if not getattr(args, "force", False) and (
+            prev.get("status") == "answered" or prev.get("draft") or prev.get("draft_previous")):
+        # HOS-574. A skip replaces the whole entry, so an approved draft and
+        # its earlier versions went with it. Refused unless --force says so.
+        print(f"ERROR: {args.skip} is already answered; skipping it would replace "
+              "the answer, an approved draft and its earlier versions included. "
+              "Re-run with --force to skip it anyway.", file=sys.stderr)
+        return EXIT_SCHEMA_ERROR
     answers[args.skip] = {
         "value": None,
         "status": "skipped",
@@ -1475,6 +1503,7 @@ def cmd_all(args) -> int:
         try:
             if path.exists() and _text_or_none(path) == new_bytes:
                 continue
+            existed = path.exists()
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(path.suffix + ".tmp")
             # See `_apply_placeholder_substitution` for why the finally is here.
@@ -1484,6 +1513,8 @@ def cmd_all(args) -> int:
             finally:
                 tmp.unlink(missing_ok=True)
             files_changed += 1
+            if not existed:
+                _record_created(state, workspace_root, path)
         except OSError as e:
             print(f"ERROR: write failed for {path}: {e}", file=sys.stderr)
             print(json.dumps({
@@ -1687,6 +1718,8 @@ def cmd_reset(args) -> int:
               f"restore them from. Refusing.", file=sys.stderr)
         return EXIT_SCHEMA_ERROR
 
+    created = set(state.get("created_files") or [])
+    left: list[str] = []
     errors = []
     for path in touched:
         rel = _git_rel(workspace_root, path)
@@ -1702,12 +1735,17 @@ def cmd_reset(args) -> int:
             if revert.returncode != 0:
                 errors.append({"file": rel, "reason": revert.stderr.strip()})
         elif check.returncode == 1:
-            # 1 is git's answer for "that path is not in the index", which is
-            # the only reading under which deleting the file is right: this run
-            # created it and there is nothing to revert to.
+            # 1 is git's answer for "that path is not in the index". HOS-574:
+            # that alone does not say this script created the file, so only a
+            # path recorded in `created_files` when it was written is deleted.
+            # Any other untracked match is left in place and named.
+            if rel not in created:
+                left.append(rel)
+                continue
             try:
                 if path.exists():
                     path.unlink()
+                created.discard(rel)
             except OSError as e:
                 errors.append({"file": rel, "reason": str(e)})
         else:
@@ -1729,14 +1767,15 @@ def cmd_reset(args) -> int:
                            f"{(check.stderr or '').strip()[:200]}"),
             })
 
+    state["created_files"] = sorted(created)
     state["applied_at"] = None
     save_answers(workspace_root, state)
 
     if errors:
-        print(json.dumps({"reset": True, "errors": errors, "data_outputs_kept": kept}))
+        print(json.dumps({"reset": True, "errors": errors, "data_outputs_kept": kept, "untracked_left": sorted(left)}))
         return EXIT_FILE_WRITE_ERROR
-    print(json.dumps({"reset": True, "files_reverted": len(touched),
-                      "data_outputs_kept": kept, "errors": []}))
+    print(json.dumps({"reset": True, "files_reverted": len(touched) - len(left),
+                      "data_outputs_kept": kept, "untracked_left": sorted(left), "errors": []}))
     return EXIT_OK
 
 

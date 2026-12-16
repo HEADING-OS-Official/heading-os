@@ -46,6 +46,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.utils.workspace import (  # noqa: E402
     get_routing_destination, load_routing_map,
 )
+from scripts.canopus_check import git_child_env  # noqa: E402
 
 # Invented lists, so nothing in this public repository restates what the live
 # ones route. ZZQX marks every invented value in this file.
@@ -327,7 +328,7 @@ def _git_tree(root: Path, files: dict[str, str], ignore: str | None = None) -> P
                  ["-c", "user.email=zzqx@zzqx", "-c", "user.name=zzqx",
                   "commit", "-qm", "zzqx", "--allow-empty"]):
         subprocess.run(["git", "-C", str(root), *argv], check=True,
-                       capture_output=True, timeout=120)
+                       capture_output=True, timeout=120, env=git_child_env())
     return root
 
 

@@ -62,10 +62,10 @@ The list below is the one definition of the agenda; never renumber it.
 
 ```
 1. Define the Value
-2. superpowers:brainstorming                 -> scope document
-3. superpowers:writing-plans                 -> plan
+2. prompt-refinement Phase 1 expansion       -> scope document
+3. /create-plan                              -> plan
 4. /scrutinize the plan, apply every finding -> the operator's commit
-5. superpowers:subagent-driven-development   -> implementation
+5. a yard runs /implement on the plan        -> implementation
 6. /scrutinize --relentless, apply every finding
 7. Production
 ```
@@ -132,8 +132,8 @@ Put that sha in the note as `approval_sha`.
 
 ## Step 5 — the separation is a dispatch
 
-`superpowers:subagent-driven-development` sends a fresh implementer per task plus
-a reviewer who did not write the code. The entity that decides what "done" means
+A yard is a fresh implementer, and `scripts/review-branch.py` in HELM is a reviewer
+who did not write the code. The entity that decides what "done" means
 is then not the entity that decides it is done. Executing the plan inline in the
 session that wrote it IS the gap. The note is a RECORD and never an agent input.
 Feeding it back hands a reviewer the previous author's framing, which destroys

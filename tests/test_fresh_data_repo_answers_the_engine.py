@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.workspace import get_workspace_root  # noqa: E402
+from scripts.canopus_check import git_child_env  # noqa: E402
 
 GUARD = Path("scripts") / "check-engine-data-names.py"
 #: The last engine commit before HOS-298 added the missing rows.
@@ -61,8 +62,9 @@ def test_the_guard_and_the_installer_refuse_the_same_installer_address(tmp_path)
         if (root / rel).is_file():
             (copy / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / rel, copy / rel)
-    subprocess.run(["git", "init", "-q"], cwd=copy, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=copy, check=True, timeout=120)
+    subprocess.run(["git", "init", "-q"], cwd=copy, check=True, env=git_child_env())
+    subprocess.run(["git", "add", "-A"], cwd=copy, check=True, timeout=120,
+                   env=git_child_env())
     env = dict(os.environ, HEADING_OS_DATA=str(tmp_path / "data"))
 
     def scaffold(target: str) -> subprocess.CompletedProcess:
@@ -79,7 +81,7 @@ def test_the_guard_and_the_installer_refuse_the_same_installer_address(tmp_path)
     assert text.count('(("personal", "threads"),') == 1
     installer.write_text(text.replace('(("personal", "threads"),',
                                       '(("elsewhere", "threads"),'), encoding="utf-8")
-    subprocess.run(["git", "add", "-A"], cwd=copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=copy, check=True, env=git_child_env())
 
     proc = _guard(root, copy, tmp_path / "data")
     assert proc.returncode == 1, proc.stdout + proc.stderr

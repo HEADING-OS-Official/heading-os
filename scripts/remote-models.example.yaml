@@ -1,0 +1,67 @@
+# Remote models of this workspace: one named role per task (HOS-609).
+#
+# This is the empty template of the remote models file, registry name
+# `remote-models`: field names and role names only, no values. Copy it to the
+# address `.venv/bin/python scripts/data-path.py path remote-models` prints and
+# fill in each role. Read by scripts/utils/remote_models.py; the full
+# explanation of every field, the rules and the trust check is in that
+# module's docstring, and docs/DEPLOYMENT.md has the steps.
+#
+# There are no built-in defaults: a role left empty makes its caller skip or
+# stop, as its `on_missing` says (absent: error). Check with
+# `.venv/bin/python scripts/models.py show`.
+# Merge keys (`<<:`) are not used here: a file holding one is refused whole.
+#
+# The fields of a role, each optional:
+#   id:          a fixed model id; it wins over `rule`
+#   rule:        newest-astra, or claude-family with `family`
+#   family:      opus, sonnet, haiku or fable (claude-family only)
+#   floor:       the id used only when the rule cannot be resolved
+#   route:       proxy (absent) or anthropic; the review-sonnet, review-opus,
+#                review-judge and claude-* roles are called through Anthropic
+#   private:     absent means true; only council-grok and
+#                hindsight-extract-backend may be false
+#   on_missing:  skip or error
+#   role:        a short label for `show`
+#   note:        free text
+#
+# The sections after `roles:` hold lists of model ids:
+#   benchmarks:  census-submodel-bench (in the order of its RUNNER_SLOTS) and
+#                hindsight-model-bench (its Kimi judge first)
+#   proxy:       kimi, the Kimi names scripts/utils/install_herdr_cliproxy.py writes
+
+roles:
+  council-gemini:
+  council-grok:
+  council-kimi:
+  council-kimi-reasoning:
+  council-chatgpt:
+  judge-kimi:
+  judge-chatgpt:
+  review-astra:
+  review-k3:
+  review-sonnet:
+  review-opus:
+  review-judge:
+  fallback-gemini:
+  fallback-kimi:
+  fallback-chatgpt:
+  claude-opus:
+  claude-sonnet:
+  claude-haiku:
+  claude-fable:
+  research-reasoner:
+  research-reasoner-degraded:
+  audit-reasoner:
+  sync-extractor:
+  hindsight-extract-backend:
+
+# The three lists ship empty ([]), never as an empty value: a list that is
+# written as null is refused, so a copied template must still install (code
+# review max, finding 3).
+benchmarks:
+  census-submodel-bench: []
+  hindsight-model-bench: []
+
+proxy:
+  kimi: []

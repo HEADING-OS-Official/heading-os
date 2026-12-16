@@ -45,11 +45,11 @@ contents, dir's concatenated code, or the diff for an execution target); the
 .venv/bin/python scripts/kimi-consult.py --mode critique \
   --draft '<code under review>' \
   --context '<review brief, see below>' \
-  --model k3 --reasoning-effort high --max-tokens 12000
+  --role judge-kimi --reasoning-effort high --max-tokens 12000
 ```
 
-Explicit `--model k3` (not `--get kimi` - the fast pin used elsewhere stays
-`kimi-for-coding`; code review benefits from k3's depth). k3 always thinks and
+The model is the `kimi_reasoning` pin (not `--get kimi` - the fast pin used elsewhere stays
+`kimi-for-coding`; code review benefits from the reasoning model's depth). It always thinks and
 ignores `--temperature`; give it head-room via `--max-tokens 12000` rather than
 trying to tune its effort with sampling flags.
 

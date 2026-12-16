@@ -77,17 +77,22 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def has_base(root: Path, base: str = DEFAULT_BASE) -> bool:
-    """True when *base* resolves. A clone with no upstream ref has no history delta."""
+    """True when *base* resolves. What an unresolved base means is the caller's
+    decision: `unpushed_blobs` then walks the whole history, the two
+    `published_*` readers below excuse nothing."""
     return _git(root, "rev-parse", "--verify", "-q", base).returncode == 0
 
 
 def unpushed_blobs(root: Path, base: str = DEFAULT_BASE) -> list[HistoryBlob]:
     """Every (path, blob) reachable from HEAD and not from *base*, deduplicated.
 
-    Returns `[]` when *base* or HEAD does not resolve: with no upstream ref there
-    is no history delta to speak of, and the caller's working-tree coverage is
-    the whole answer. That is a real emptiness, not a failure to look, which is
-    why it is a return and not a raise.
+    Returns `[]` when HEAD does not resolve: nothing is committed, so a push can
+    carry no history, and the caller's working-tree coverage is the whole
+    answer. When HEAD resolves and *base* does not (a first push to a new
+    remote, a remote added and not yet fetched, or a `git rev-parse` that
+    failed), the push carries the WHOLE history, so every commit reachable from
+    HEAD is walked. Until HOS-548 (2026-12-08) that case returned `[]` as well,
+    and a file committed and deleted again left the machine unread.
 
     Paths are POSIX and repo-relative. `-z` is load-bearing for the same reason
     `engine_guard.repo_carried_paths` needs it: without it git C-quotes any path
@@ -101,10 +106,11 @@ def unpushed_blobs(root: Path, base: str = DEFAULT_BASE) -> list[HistoryBlob]:
     already pushed and taking it would refuse a backup over published history
     forever.
     """
-    if not has_base(root, base) or not has_base(root, "HEAD"):
+    if not has_base(root, "HEAD"):
         return []
 
-    commits = _git(root, "rev-list", f"{base}..HEAD")
+    span = f"{base}..HEAD" if has_base(root, base) else "HEAD"
+    commits = _git(root, "rev-list", span)
     if commits.returncode != 0:
         raise HistoryUnavailable(
             f"git rev-list failed: "
@@ -321,8 +327,14 @@ def read_blob(root: Path, sha: str) -> bytes:
     return result.stdout
 
 
+def _above(rel: str) -> list[str]:
+    """Every directory path above *rel*: `a/b/c` gives `a` and `a/b`."""
+    parts = rel.split("/")
+    return ["/".join(parts[:n]) for n in range(1, len(parts))]
+
+
 def generations(blobs) -> list[list[HistoryBlob]]:
-    """Split *blobs* into groups within which no path appears twice.
+    """Split *blobs* into groups that can each be laid out as one tree.
 
     A scanner that takes file PATHS cannot be handed two versions of one path at
     once, so the history has to be laid out on disk in passes. Grouping by
@@ -330,16 +342,28 @@ def generations(blobs) -> list[list[HistoryBlob]]:
     largest number of versions any single file has in the range -- typically one,
     and two when a file was touched twice. Grouping by commit would have made it
     the commit count, which is unbounded for no gain.
+
+    A path and a directory above it cannot share a group either (HOS-548). `a`
+    as a file and `a/b` under it are both legal in one unpushed range, when a
+    file became a directory or the reverse, and one tree cannot hold both: the
+    layout raised `FileExistsError` or `IsADirectoryError` and every push
+    stopped on a traceback. `folders` holds, per group, every directory the
+    group's paths sit under.
     """
     groups: list[list[HistoryBlob]] = []
     taken: list[set[str]] = []
+    folders: list[set[str]] = []
     for blob in blobs:
-        for group, rels in zip(groups, taken, strict=True):
-            if blob.rel not in rels:
-                group.append(blob)
-                rels.add(blob.rel)
-                break
+        above = _above(blob.rel)
+        for group, rels, dirs in zip(groups, taken, folders, strict=True):
+            if blob.rel in rels or blob.rel in dirs or not rels.isdisjoint(above):
+                continue
+            group.append(blob)
+            rels.add(blob.rel)
+            dirs.update(above)
+            break
         else:
             groups.append([blob])
             taken.append({blob.rel})
+            folders.append(set(above))
     return groups

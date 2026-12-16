@@ -298,8 +298,9 @@ class ScanResult:
 
     `complete` is False the moment anything below could not be trusted: a
     missing or unresolvable scope root, an empty resolved root set, a
-    symlinked directory or path component, an `os.walk` error, a `stat()` or a
-    read that raised, or a failed cache write. Callers gate on `complete`,
+    symlinked directory, path component or tracked file, an `os.walk` error, a
+    `stat()` or a read that raised, or a failed cache write. Callers gate on
+    `complete`,
     never on whether `errors` is empty (see the module docstring).
 
     `files` holds only what this pass actually confirmed the current SHA-256
@@ -483,7 +484,11 @@ def scan(root: Path, cache: Path, *, roots: Iterable[str] | None = None,
     refused the same way: this workspace forbids symlinks, and a walk that
     quietly does not descend into one (the default, and always the right
     thing for `os.walk` to do) must not then report the pass that missed
-    whatever sits behind it as complete. A file whose (size, mtime_ns) differ
+    whatever sits behind it as complete. A symlinked FILE that this pass would
+    otherwise hash is refused the same way and is never read: a link's target
+    may sit anywhere, and hashing it would record foreign bytes under a tracked
+    path. A link with an untracked extension, or below an excluded directory,
+    is not looked at. A file whose (size, mtime_ns) differ
     between the stat taken before hashing and the one taken after is a write
     landing mid-walk: it is recorded in `skipped` (and its stale digest kept
     separately in `skipped_shas`, and its path preserved in the cache with a
@@ -573,6 +578,16 @@ def scan(root: Path, cache: Path, *, roots: Iterable[str] | None = None,
                         continue
                     candidate = True
                 try:
+                    if real.is_symlink():
+                        # A link is never a document here (HOS-537). `stat()` and
+                        # the read below follow it, so the bytes of its target,
+                        # wherever that lives, were hashed under this path and
+                        # the pass still said complete. Tested only for a path
+                        # this pass would hash, and inside the `try` because
+                        # `is_symlink()` can raise `OSError` itself.
+                        result.complete = False
+                        result.errors.append(f"symlinked file under a scope root, refused: {real}")
+                        continue
                     before = real.stat()
                 except OSError as exc:
                     result.complete = False

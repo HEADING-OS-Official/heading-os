@@ -28,7 +28,7 @@ except ImportError as _exc:
 
 # Binary/non-text extensions to skip
 SKIP_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".webp",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
     ".pdf", ".zip", ".tar", ".gz", ".7z", ".rar", ".exe", ".dll", ".so",
     ".woff", ".woff2", ".ttf", ".eot", ".otf",
     ".mp3", ".mp4", ".wav", ".avi", ".mov", ".mkv", ".webm",
@@ -173,19 +173,33 @@ def main():
         sys.exit(0)
 
     try:
-        count, report = scan_file(scan_path)
-        if count > 0:
-            basename = os.path.basename(file_path)
-            advise(
-                f"HIDDEN CHARACTER CONTAMINATION in {basename}. "
-                f"{report}. "
-                f"The file has already been written with hidden characters. "
-                f"Fix immediately: re-edit the file to remove the hidden characters."
-            )
+        # `strict=True`: a file that cannot be read or is not UTF-8 RAISES
+        # instead of answering a count of 0 (HOS-544). A UTF-16 or Latin-1
+        # file, and one this process may not read, used to produce the same
+        # silence as a clean scan.
+        count, report = scan_file(scan_path, strict=True)
     except Exception as e:
         # The path actually scanned, not the payload's spelling of it: naming a
         # path nothing opened is what made the gate above unreadable.
         print(f"[post-write-sanitize] Error scanning {scan_path}: {e}", file=sys.stderr)
+        # Said IN CONTEXT, like the two gates above: stderr on exit 0 never
+        # reaches the model, so this branch too was read as a pass.
+        advise(
+            f"HIDDEN CHARACTER SCAN DID NOT RUN on "
+            f"{os.path.basename(file_path)}: the file at {scan_path} could not "
+            f"be read as UTF-8 text or scanned ({type(e).__name__}: {e}). The "
+            f"file is UNVERIFIED, not clean. Scan it with the workspace "
+            f"sanitizer before treating it as checked."
+        )
+        sys.exit(0)
+    if count > 0:
+        basename = os.path.basename(file_path)
+        advise(
+            f"HIDDEN CHARACTER CONTAMINATION in {basename}. "
+            f"{report}. "
+            f"The file has already been written with hidden characters. "
+            f"Fix immediately: re-edit the file to remove the hidden characters."
+        )
 
     sys.exit(0)
 

@@ -5,7 +5,7 @@
 
 > Always-active rule for every natural-language prose output here: posts, emails, proposals, team messages, notes, plans, even casual chat replies. Not for code, config, JSON, machine logs, structured data tables, or quoted/cited third-party text.
 >
-> Last Updated: 2026-10-29
+> Last Updated: 2026-11-18
 > Last Verified: 2026-09-04
 >
 > **The rule in full (Step 0 table, each fundamental, the two-pass order, the carve-outs): `reference/humanization-rule-detail.md`; read it before any outbound voice pass.** Empirical basis and failure modes: `humanization-empirical-basis.md`, registry name `reference-docs`. Banned vocabulary: `reference/humanization-banned-vocabulary.md`. Mechanical audit: `scripts/humanization-check.py`.

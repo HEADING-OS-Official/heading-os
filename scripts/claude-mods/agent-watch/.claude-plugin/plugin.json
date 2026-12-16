@@ -5,5 +5,13 @@
   "author": {
     "name": "Misha Hanin"
   },
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "models_table": {
+      "type": "string",
+      "title": "Model price table",
+      "description": "Absolute path of the JSON table of model prices and context windows (registry name agent-watch-models in the data repository). Written by the installer. Empty: tokens are shown without cost or percentage.",
+      "default": ""
+    }
+  }
 }

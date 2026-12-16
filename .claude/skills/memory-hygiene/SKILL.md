@@ -1,6 +1,6 @@
 ---
 name: memory-hygiene
-description: Objective-defect detector for the memory ecosystem (auto-memory + Odin brain). Runs scripts/memory-hygiene.py, which flags ONLY mechanically-verifiable rot - dangling/circular superseded_by refs, orphan memory files (reachable through neither MEMORY.md nor the Hindsight bank `main`), and an over-budget MEMORY.md - into a dated report, and exits non-zero when any are present. It never mutates memory. Use when the user says "memory hygiene", "check memory health", "memory rot", "scan memory for defects", or wants to know whether the memory store has accumulated objective defects. Do NOT use to consolidate/merge/delete/reword memory (that is judgement - use /dream); or to recall a past fact (use /recall).
+description: "Run scripts/memory-hygiene.py, which reports mechanically verifiable defects of the memory store (dangling or circular superseded_by references, orphan files, an over-budget MEMORY.md) and never changes memory. Typed command only."
 disable-model-invocation: true
 argument-hint: ""
 allowed-tools: "Read, Bash(.venv/bin/python:*)"

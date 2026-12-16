@@ -28,13 +28,23 @@
     },
     {
       "path": "tests/conftest.py",
-      "statement": "os.environ[_key.strip()] = \"\"",
-      "reason": "Blanks every .env value that holds a Healthchecks ping URL, so a test that drives a daemon loop to completion cannot send real success pings to a live deadman check and hide a real outage."
+      "statement": "os.environ[_key] = \"\"",
+      "reason": "Blanks every .env value that holds a Healthchecks ping URL, and every inherited environment variable holding one (HOS-566), so a test that drives a daemon loop to completion cannot send real success pings to a live deadman check and hide a real outage."
     },
     {
       "path": "tests/conftest.py",
       "statement": "os.environ[\"WS_OVERLAY_WATCH_OWNER\"] = \"1\"",
       "reason": "Marks the outermost pytest as the owner of the overlay reachability ratchet, so child pytest runs that the suite spawns are not judged against the whole suite's frozen number."
+    },
+    {
+      "path": "tests/conftest.py",
+      "statement": "os.environ[\"WORKSPACE_ROOT\"] = \"\"",
+      "reason": "Blanks the workspace root override for the whole test session, so the tree-inspecting tests examine the checkout they sit in and not a checkout that a stray shell variable or a copied .env names. Blanked and not deleted, because load_env() uses setdefault and would restore a deleted name."
+    },
+    {
+      "path": "tests/conftest.py",
+      "statement": "os.environ[\"HEADING_OS_RELEASE_LOG\"] = \"\"",
+      "reason": "Blanks the release journal pin for the whole test session (HOS-566). `_release_log_path` in .claude/hooks/_dispatch.py honours an absolute HEADING_OS_RELEASE_LOG before its pytest check, so a value exported by the shell that started the run would receive the invented releases of the in-process release gate cases. Empty reads as unset there; a test whose subject is the journal sets it with monkeypatch, which still wins."
     }
   ]
 }

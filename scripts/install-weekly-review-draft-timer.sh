@@ -28,6 +28,27 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable the timer, stop a run in flight, remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" weekly-review-draft.timer -- weekly-review-draft.service
+    echo "  [ok] weekly-review-draft.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
@@ -45,25 +66,6 @@ fi
 TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable the timer, stop a run in flight, remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now weekly-review-draft.timer 2>/dev/null || true
-    systemctl --user stop weekly-review-draft.service 2>/dev/null || true
-    rm -f "$DEST_DIR/weekly-review-draft.service" "$DEST_DIR/weekly-review-draft.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] weekly-review-draft.timer uninstalled."
-    exit 0
-fi
 
 for unit in weekly-review-draft.service weekly-review-draft.timer; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -79,12 +81,9 @@ for unit in weekly-review-draft.service weekly-review-draft.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the calendar expression before enabling, rather than failing opaquely at enable.
-if ! systemd-analyze calendar "Fri *-*-* 18:00:00 $TZ_VALUE" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression 'Fri *-*-* 18:00:00 $TZ_VALUE'" >&2
-    echo "       used by $DEST_DIR/weekly-review-draft.timer; fix it there, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/weekly-review-draft.timer" "$TZ_VALUE" weekly-review-draft.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now weekly-review-draft.timer

@@ -1,15 +1,7 @@
 ---
 name: yt-pulse
 x-heading-requires: ["media"]   # F-7.1: optional-dependency extras this skill needs
-description: >
-  Domain-agnostic YouTube intelligence scanner. Searches YouTube for videos in any
-  topic area (AI, cybersecurity, markets, sailing, etc.), identifies trending
-  topics, ranks videos by engagement quality, deep-analyzes the top video with full
-  transcript extraction, and delivers an actionable intelligence brief in MD, HTML,
-  and PDF formats. Automates daily YouTube scanning. Use when the user says
-  "yt-pulse", "youtube pulse", "scan YouTube for", "what's trending on YouTube about",
-  "YouTube intel on", "find YouTube videos about", "what are creators talking about",
-  "youtube scan", or asks for YouTube content discovery and analysis in any domain.
+description: "YouTube intelligence scan for any topic: finds and ranks videos, analyzes the top one from its transcript and writes a brief in MD, HTML and PDF. Use when the user says \"yt-pulse\", \"youtube pulse\", \"scan YouTube for\", \"what's trending on YouTube about\", \"YouTube intel on\", \"find YouTube videos about\", \"what are creators talking about\" or \"youtube scan\"."
 argument-hint: "[query]"
 context: fork
 # Claude Code 2.1.218 made `context: fork` run in the BACKGROUND by default, and
@@ -19,7 +11,6 @@ context: fork
 # violation". Without this line the harness makes that violation structural.
 background: false
 allowed-tools: "WebSearch, WebFetch, Read, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -49,16 +40,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # YT Pulse - YouTube Intelligence Scanner
 
@@ -92,38 +74,7 @@ Per-channel cap, browser cookie sourcing (default: Brave ClaudeCode profile via 
 ## Pre-flight: VPN Check (MANDATORY, runs before Phase 0)
 
 Apply `reference/vpn-preflight.md` before any network operation in this skill.
-In short:
-
-1. Run a silent exit-IP check:
-
-   ```bash
-   .venv/bin/python -c "import urllib.request, json; r = urllib.request.urlopen('https://api.ipify.org?format=json', timeout=5); print(json.loads(r.read().decode())['ip'])"
-   ```
-
-2. Geolocate via `https://ipinfo.io/<ip>/json` -- look at the `org` field.
-3. Present the combined gate with AskUserQuestion:
-   > **Pre-flight check before `/yt-pulse`.** Current exit: `<IP>` (`<ORG>`, `<COUNTRY>`).
-   >
-   > 1. **VPN:** Confirm you are connected to **Proton VPN** (Amsterdam verified
-   >    working) or a residential proxy. If you are on Mullvad or bare ISP, the
-   >    transcript step will likely fall back to web search.
-   > 2. **Browser cookies:** For the authenticated path, close the cookie-source
-   >    browser (Brave by default) before proceeding. Chromium-family browsers
-   >    lock their cookie SQLite DB on Windows while running, blocking yt-dlp
-   >    from reading the ClaudeCode profile's YouTube session. Not fatal: the
-   >    skill falls back to unauthenticated yt-dlp when locked. But closing
-   >    it briefly enables the authenticated path and reduces bot-detection.
-
-   Options:
-   - `Yes, Proton VPN is active and browser is closed` -> proceed (best path)
-   - `Yes, Proton VPN is active (browser stays open)` -> proceed without cookies
-   - `No, let me switch VPN / close browser first` -> halt, wait for user
-   - `Skip the check this time` -> proceed, note fallback likelihood in brief
-
-4. Wait for explicit confirmation. Do NOT proceed on silence.
-
-Once confirmed within a session, do not re-fire for 30 minutes unless a prior run
-returned `IP_BLOCKED`.
+Wait for an explicit answer to the gate before the first network call. Do not proceed on silence.
 
 ---
 
@@ -155,7 +106,7 @@ returned `IP_BLOCKED`.
 Run the search script:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" && python ".claude/skills/yt-pulse/scripts/pulse.py" \
+cd "$(git rev-parse --show-toplevel)" && .venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" \
   --query "[user query]" \
   --timeframe [timeframe] \
   --max-results 50 \
@@ -163,12 +114,7 @@ cd "$(git rev-parse --show-toplevel)" && python ".claude/skills/yt-pulse/scripts
   --output "$PULSE_CACHE/search-results.json"
 ```
 
-The script uses YouTube's native date filter (server-side) in fast extract_flat mode. This means:
-- Videos come from YouTube's date filter: `24h` is "today", `7d` is "this week", `30d` is "this month"
-- `72h` has no filter of its own and also uses "this week", so a 72h scan can return videos up to 7 days old
-- Metadata includes: title, channel, view_count, duration, thumbnail
-- No upload_date per video (not needed - YouTube's filter handles it)
-- Fast execution (~5-10 seconds for 50 results)
+The script uses YouTube's own date filter. `72h` has no filter of its own and uses "this week", so a 72h scan can return videos up to 7 days old.
 
 Read the output JSON. Check `filtered_results`:
 - If 0: Report "No videos found in [timeframe] for '[query]'. Try expanding timeframe to 7d or adjusting the query." Stop.
@@ -181,13 +127,7 @@ Read the output JSON. Check `filtered_results`:
 
 Read all video titles and descriptions from `$PULSE_CACHE/search-results.json`.
 
-Cluster them into 3-5 hot topics:
-
-1. Read through all titles. Identify recurring themes, technologies, events, or concepts that multiple videos cover.
-2. Group videos by shared topic. A video can belong to multiple clusters.
-3. Name each cluster with a descriptive 2-4 word label.
-4. Count videos per cluster. Sort clusters by video count descending.
-5. Write a one-line description for each cluster explaining what creators are saying about it.
+Cluster them into 3-5 hot topics.
 
 The goal: answer "What is everyone talking about right now in [domain]?"
 
@@ -199,20 +139,14 @@ If `depth` is `quick`, skip to Phase 5 (generate brief with search results and c
 
 ### 3a. Select Top Video
 
-The search results are already sorted by engagement score. Take the #1 video.
-
-The engagement score formula (already computed by pulse.py):
-- Raw view count as primary signal (all videos are within the same timeframe)
-- Subscriber normalization when available (identifies breakout content from smaller channels)
-- Duration penalty for < 2 min (filters shorts/clickbait)
-- Duration boost for 5-20 min (rewards in-depth analysis)
+The search results are already sorted by engagement score. Take the #1 video. `references/configuration.md` describes the score.
 
 ### 3b. Extract Transcript
 
 Use the existing Playwright youtube command:
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" && python ".claude/skills/playwright/scripts/pw.py" youtube "[video_id]" \
+cd "$(git rev-parse --show-toplevel)" && .venv/bin/python ".claude/skills/playwright/scripts/pw.py" youtube "[video_id]" \
   -f json \
   -o "$PULSE_CACHE/top-video.json" \
   [--proxy "PROXY_URL" if pre-flight directed a proxy fallback]
@@ -237,40 +171,15 @@ Read the JSON output. Check for errors and follow this fallback chain:
 
 ### 3c. Analyze Content
 
-From the transcript (or description fallback), produce:
-
-1. **Key Takeaways** - 4-5 bullet points. Each should be a standalone insight, not a summary sentence. A reader should understand the video's value from these bullets alone.
-
-2. **Content Summary** - 2-3 paragraphs. Cover what the video argues or demonstrates, the evidence or examples used, and the creator's conclusions or predictions.
-
-3. **Notable Quotes** - 2-3 direct quotes from the transcript that capture the most insightful or provocative statements.
-
-4. **Watch Recommendation** - One of:
-   - **Must watch** - Groundbreaking content, directly relevant, high production quality
-   - **Watch if time permits** - Good content, somewhat relevant, worth 15-20 min
-   - **Skim transcript** - Useful information but can be absorbed from text
-   - **Skip** - Low value relative to time investment
+From the transcript, or the description fallback, write the Top Video block of `references/output-template.md`. It holds key takeaways, a content summary, notable quotes and a watch recommendation.
 
 ---
 
 ## Phase 4: Business Relevance Assessment
 
-Cross-reference the video content (and broader hot topics) against the company's context:
+Cross-reference the video content and the broader hot topics against the company's context. Take the product category, competitors, sector and markets from `business-info`, read under Instructions.
 
-**Check for**, taking the product category, competitors, sector and markets from `business-info` (read under Instructions):
-- Competitor mentions (the vendors `business-info` names, and others in the same category)
-- The company's own product category and the technologies it is built on
-- The infrastructure and policy topics of the company's sector
-- Markets where the company operates
-- AI/ML applied to the company's product category
-- Regulatory changes affecting the company's sector
-- Technologies that align with or threaten the product's architecture
-
-**Assign relevance score:**
-- **HIGH** - Directly discusses the company's product category, its competitors, or its target markets. Immediate business value.
-- **MEDIUM** - Discusses adjacent topics of the company's sector (its technology trends, policy, neighbouring categories) with indirect relevance.
-- **LOW** - General domain content with no clear connection to the company.
-- **NONE** - Completely unrelated to the company's business.
+**Assign relevance score:** HIGH, MEDIUM, LOW or NONE, by the criteria in `references/output-template.md`.
 
 If relevance is MEDIUM or above, generate 1-3 specific action items:
 - What should the operator do with this information?
@@ -307,11 +216,7 @@ Markdown template, HTML design system, and PDF conversion command - see `referen
 
 ## Voice Rules
 
-- **Hot Topics section**: Factual, objective. Report what creators are discussing, not opinions.
-- **Video analysis**: Analytical, third-person. Summarize arguments fairly.
-- **Business Relevance**: Direct, tactical, first-person ("you", "your"). Speak to the operator directly.
-- **Action items**: Imperative. Specific. Connected to real pipeline or strategy.
-- **Overall**: Hyphens only (never em-dashes). Product names styled exactly as the company writes them.
+- **Overall**: Product names styled exactly as the company writes them.
 
 ## Untrusted content
 

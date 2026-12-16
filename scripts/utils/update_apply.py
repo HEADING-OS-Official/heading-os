@@ -6,6 +6,11 @@ broken -- health passes on the new version, or the old version is restored.
 Before any of that, a component whose telemetry is not verified off is refused
 (`refused-telemetry`), so nothing is installed or updated against rule M056
 (HOS-412). A refusal touches no state and trips no breaker.
+
+A component whose `rollback_cmd` names `{prev}` is refused the same way
+(`refused-no-previous`) when its version probe answers nothing just before the
+update: with no previous version the second half of the invariant cannot be
+kept (HOS-549).
 """
 from __future__ import annotations
 
@@ -115,6 +120,12 @@ def _build_rollback(comp: Component, prev: str) -> Callable[[], None]:
     cmd = rb.replace("{prev}", prev)
 
     def _run() -> None:
+        if "{prev}" in rb and not prev:
+            # HOS-549: the command was run with an empty version all the same,
+            # and its exit 0 was reported as a restore.
+            raise RollbackFailed(
+                f"{comp.name}: no previous version was read before the update, so "
+                f"there is nothing to roll back to; the prior version was NOT restored")
         try:
             res = subprocess.run(["bash", "-c", cmd], check=False, timeout=600,
                                  capture_output=True, text=True)
@@ -185,6 +196,17 @@ def cmd_apply(args, components: list[Component], state_path: Path) -> int:
                 print(f"{comp.name}: {REFUSED_TELEMETRY} ({verdict}: {why})")
                 continue
             prev = resolve_current(comp)            # captured before the swap
+            # HOS-549: with no previous version there is nothing to roll back
+            # to, and the invariant above cannot be kept. Refused before the
+            # swap, like a telemetry refusal: no state touched, no breaker
+            # tripped. A component that would be skipped anyway, and a rollback
+            # that names no `{prev}`, go on as before.
+            needs_prev = "{prev}" in ((comp.apply or {}).get("rollback_cmd") or "")
+            if needs_prev and not prev and comp.tier != "observed" and not (comp.hold or comp.pin):
+                results[comp.name] = REFUSED_NO_PREVIOUS
+                print(f"{comp.name}: {REFUSED_NO_PREVIOUS} (the version probe answered nothing, "
+                      f"so a failed update could not be rolled back; nothing was changed)")
+                continue
             rollback = _build_rollback(comp, prev)
             # apply_one owns both failure paths: an apply-command failure/timeout
             # and a health-gate failure both invoke `rollback` -> "rolled-back",
@@ -213,14 +235,17 @@ def cmd_apply(args, components: list[Component], state_path: Path) -> int:
         results[comp.name] = result
     # A refusal leaves the component's entry exactly as it was: no status
     # failed, no breaker count. It is not in FAILED_RESULTS for that reason.
-    _mark_state(state_path, {n: r for n, r in results.items() if r != REFUSED_TELEMETRY},
+    _mark_state(state_path, {n: r for n, r in results.items()
+                             if r not in (REFUSED_TELEMETRY, REFUSED_NO_PREVIOUS)},
                 after)
     if any(r in FAILED_RESULTS for r in results.values()):
         return 1
     # A named apply that was refused says so in its exit code. `--auto` does
     # not: the nightly `check && apply --auto` would otherwise fail every night
     # while one component stays unverified; ops-radar carries that signal.
-    if not args.auto and REFUSED_TELEMETRY in results.values():
+    # A `refused-no-previous` under `--auto` has no such signal yet: its only
+    # trace is the line printed where it was refused (HOS-549).
+    if not args.auto and {REFUSED_TELEMETRY, REFUSED_NO_PREVIOUS} & set(results.values()):
         return 3
     return 0
 
@@ -231,6 +256,7 @@ def cmd_apply(args, components: list[Component], state_path: Path) -> int:
 # `result == "rolled-back"` in two places invites.
 FAILED_RESULTS = frozenset({"rolled-back", "rollback-failed", "error"})
 REFUSED_TELEMETRY = "refused-telemetry"
+REFUSED_NO_PREVIOUS = "refused-no-previous"
 
 
 def _mark_state(state_path: Path, results: dict[str, str],
@@ -336,7 +362,7 @@ def self_test() -> int:
             (root / f"{name}.ver").write_text("1.0.0\n", encoding="utf-8")
             return Component(
                 name=name, tier="auto", display=name,
-                current={"via": "shell", "cmd": probe or f"cat {ver}"},
+                current={"via": "shell", "cmd": (probe or "cat {f}").replace("{f}", ver)},
                 latest={"via": "pypi", "package": "example-invented"},
                 telemetry={"kind": "none", "evidence": "invented test component"},
                 apply={"cmd": apply_cmd.replace("{f}", ver),
@@ -347,7 +373,8 @@ def self_test() -> int:
             comp("ok-tool", "echo 1.1.0 > {f}"),
             comp("bad-tool", "echo 1.1.0 > {f}", health="false"),
             comp("noop-tool", "true"),
-            comp("mute-tool", "echo 1.1.0 > {f}", probe="true"),
+            comp("mute-tool", "echo 1.1.0 > {f}", probe="grep -vx 1.1.0 {f}"),
+            comp("blind-tool", "echo 1.1.0 > {f}", probe="true"),
         ]
         state = {"generated": "2026-01-01T00:00:00+00:00", "components": {
             c.name: {"display": c.name, "tier": "auto", "current": "1.0.0",
@@ -358,7 +385,11 @@ def self_test() -> int:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = cmd_apply(argparse.Namespace(auto=True, name=None), comps, sp)
         got = json.loads(sp.read_text(encoding="utf-8"))["components"]
-        ok, bad, noop, mute = (got[c.name] for c in comps)
+        ok, bad, noop, mute, blind = (got[c.name] for c in comps)
+        cases.append(("an update whose previous version was not read is refused, nothing changed",
+                      blind["current"] == "1.0.0" and blind["status"] == "pending-auto"
+                      and blind["fail_count"] == 0
+                      and (root / "blind-tool.ver").read_text(encoding="utf-8").strip() == "1.0.0"))
         cases.append(("an applied update records the version read after it, as current",
                       ok["current"] == "1.1.0" and ok["status"] == "current"
                       and ok["delta"] is False and ok["fail_count"] == 0))

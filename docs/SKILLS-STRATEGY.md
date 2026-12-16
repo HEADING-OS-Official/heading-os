@@ -19,7 +19,7 @@ Assistant:  Brief ready: 6 talking points, 4 likely questions, an accusation aud
 
 **What it needs.** Your people, pipeline, strategy and company records (fill them with `/setup-wizard`). Web research uses `scripts/firecrawl.py`, which needs `FIRECRAWL_API_KEY` in `.env` and the optional `research` package extra; before the first crawl the skill asks a VPN question and waits for your answer. PDF output uses `scripts/html-to-pdf.py`. If you keep an Odin brain, it also cites up to three matching Odin principles.
 
-**When not to use it.** For an internal meeting with no outside party, just ask. For a briefing with no named counterpart, use `/market-brief` or `/dashboard`. For raw background research on a person or company, use `/osint`. For a follow-up after the meeting, use `/follow-up`.
+**When not to use it.** For an internal meeting with no outside party, just ask. For a briefing with no named counterpart, use `/osint snapshot` or `/dashboard`. For raw background research on a person or company, use `/osint`. For a follow-up after the meeting, use `/email-draft follow-up`.
 
 ## /voss
 
@@ -61,7 +61,7 @@ Assistant:  Deep Think: second warehouse vs lease extension. 3 options, 7 assump
 
 ## /council
 
-Asks one or more other AI models for an independent opinion and shows their answers side by side with Claude's own view. It never merges them into one final answer: you decide. In independent mode (the default) the other models see only the question and the facts, never Claude's reasoning. In critique mode they stress-test a draft you give them. By default the only outside voice is Kimi on the `k3.1-pro` model. You add Gemini, Grok or ChatGPT with `--gemini`, `--grok`, `--chatgpt`, or all of them with `--all`. `--gemini-only`, `--grok-only`, `--kimi-only` and `--chatgpt-only` run exactly one voice, and `--no-gemini`, `--no-grok`, `--no-kimi` and `--no-chatgpt` drop one. A transcript is saved under the registry name `council-transcripts` unless you add `--no-log`. At the end it asks which answer landed best and records your one-word reply.
+Asks one or more other AI models for an independent opinion and shows their answers side by side with Claude's own view. It never merges them into one final answer: you decide. In independent mode (the default) the other models see only the question and the facts, never Claude's reasoning. In critique mode they stress-test a draft you give them. By default the only outside voice is Kimi on the `k3.1-pro` model. You add Gemini, Grok or ChatGPT with `--gemini`, `--grok`, `--chatgpt`, or all of them with `--all`. `--gemini-only`, `--grok-only`, `--kimi-only` and `--chatgpt-only` run exactly one voice, and `--no-gemini`, `--no-grok`, `--no-kimi` and `--no-chatgpt` drop one. Material marked `ceo-only` is left out of what goes to Grok, and to a Gemini model you have not named as trusted. A transcript is saved under the registry name `council-transcripts` unless you add `--no-log`. At the end it asks which answer landed best and records your one-word reply.
 
 **How to call it.** `/council [question]`, or `/council --critique [draft]`. Or say it in your own words, for example: "second opinion on this go-to-market call", "stress-test this draft with ChatGPT", "consult the council on this pricing decision".
 
@@ -120,7 +120,7 @@ Assistant:  On 2026-09-14 you agreed a 48-hour window for the northern routes (t
 
 Deck and update content built from your own company records, in three modes: `investor` writes a pitch deck for a fundraise with new investors, `update` writes a progress update for people already invested, and `keynote` writes a speaking deck for an event. The result is text for you to review. Nothing is rendered or sent, and no figure is invented.
 
-**How to call it.** `/pitch <investor|update|keynote>`, followed by the investor type, the period, or the event and topic. Without a mode word, the skill picks the mode from your request: raising money or meeting new investors is `investor`; a progress report to people already invested is `update`; a talk at an event, or to a government or VIP audience, is `keynote`. If more than one mode still fits, it asks you one question that names the modes, and waits. The old names `/investor-pitch`, `/investor-update` and `/keynote-deck` still work when you type them, and run the matching mode.
+**How to call it.** `/pitch <investor|update|keynote>`, followed by the investor type, the period, or the event and topic. Without a mode word, the skill picks the mode from your request: raising money or meeting new investors is `investor`; a progress report to people already invested is `update`; a talk at an event, or to a government or VIP audience, is `keynote`. If more than one mode still fits, it asks you one question that names the modes, and waits. The older commands `/investor-pitch`, `/investor-update` and `/keynote-deck` are removed and no longer work when typed: use `/pitch investor`, `/pitch update` and `/pitch keynote`.
 
 ### /pitch investor
 

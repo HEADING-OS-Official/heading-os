@@ -208,7 +208,21 @@ def survey(root: Path) -> dict:
         print(f"{YELLOW}map address unresolved ({type(exc).__name__}: {exc}); "
               f"the survey may count a previous map.{RESET}", file=sys.stderr)
         mine = None
-    files = [f for f in _walk(root) if mine is None or f.resolve() != mine]
+    files = []
+    for f in _walk(root):
+        if mine is not None:
+            # A path that cannot be resolved (a symlink loop, MEASURED 2026-12-15
+            # under an archived yard scratch) is not the map's own file, so it
+            # stays listed; the stat() below names it as unreadable (HOS-629).
+            try:
+                is_mine = f.resolve() == mine
+            except (RuntimeError, OSError) as exc:
+                print(f"{YELLOW}cannot resolve {f} ({type(exc).__name__}: {exc}); "
+                      f"kept in the survey.{RESET}", file=sys.stderr)
+                is_mine = False
+            if is_mine:
+                continue
+        files.append(f)
     companions = _companion_stems(files)
     # The manifest is LOCATED, never joined by hand -- which is the defect
     # family this whole migration is about. `resolve.manifest_dir()` is the

@@ -10,8 +10,12 @@ transcript persistence.
 Transport, auth, retry, and error classification all live in proxy_transport.call_model;
 this module is a thin delegate that owns only the Kimi-specific prompt/CLI surface.
 
-Update DEFAULT_MODEL when Moonshot ships a new flagship Kimi variant (via
-config/council-models.json, see scripts/council-models.py --set).
+The model is the role council-kimi of the remote models file (registry name
+`remote-models`), resolved when the call is made, never at import: --help
+makes no proxy probe (HOS-609). `--role` names another role, and `--model` an
+explicit id, which a private role still puts through the trust check
+(remote_models.assert_trusted) before it is sent. Change the role's model
+with scripts/models.py set council-kimi=<id>.
 
 The prompt is council-shaped: it carries the company context block and, by default,
 asks for 200-400 words. For an ENUMERATING task ("list every defect in this
@@ -21,7 +25,7 @@ file") pass `--length-hint ""` to drop that cap, and raise `--max-tokens` and
 Usage:
   python scripts/kimi-consult.py --mode independent --question "..." [--context "..."]
   python scripts/kimi-consult.py --mode critique    --draft "..."    [--context "..."]
-  python scripts/kimi-consult.py --mode independent --question "..." --model kimi-for-coding
+  python scripts/kimi-consult.py --mode independent --question "..." --role council-kimi-reasoning
   python scripts/kimi-consult.py --mode independent --question "list every defect" \
       --context "$(cat target.py)" --length-hint "" --max-tokens 32768 --timeout 900
 
@@ -45,17 +49,18 @@ from scripts.lib.council_cli import (  # noqa: E402
     DEFAULT_MAX_TOKENS,
     DEFAULT_TEMPERATURE,
 )
-from scripts.utils.council_models import get_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
 from scripts.utils.proxy_transport import call_model  # noqa: E402
 
 # ============================================================
 # Configuration
 # ============================================================
 
-# Resolved from config/council-models.json (single source of truth). Bump the
-# pin with: python scripts/council-models.py --set kimi=<new>. Falls back to the
-# baseline in scripts/utils/council_models.py if the config is missing.
-DEFAULT_MODEL = get_model("kimi")
+# The model is resolved when the call is made (`consult_kimi` with model None),
+# never at import, as in chatgpt-consult.py (HOS-609): the role council-kimi
+# of the remote models file names it. --help shows the default as None.
+DEFAULT_MODEL = None
+DEFAULT_ROLE = "council-kimi"
 
 
 # ============================================================
@@ -64,18 +69,23 @@ DEFAULT_MODEL = get_model("kimi")
 
 def consult_kimi(
     prompt: str,
-    model: str = DEFAULT_MODEL,
+    model: Optional[str] = DEFAULT_MODEL,
     temperature: float = DEFAULT_TEMPERATURE,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: Optional[str] = None,
     timeout: Optional[float] = None,
+    *,
+    role: str = DEFAULT_ROLE,
 ) -> str:
     """Send the council prompt to Kimi through the proxy; return the answer text.
 
     `timeout` overrides the proxy socket timeout (seconds). Leave None to inherit
-    proxy_transport.DEFAULT_TIMEOUT. The k3 reasoning voice on a large draft can
+    proxy_transport.DEFAULT_TIMEOUT. The Kimi reasoning voice on a large draft can
     exceed the default, so long critiques should pass a higher value.
     """
+    # An empty --model "" is no model (HOS-609 final round, CR3). Any role but
+    # this wrapper's own is checked as private (review round 1, 1:7).
+    model = remote_models.consult_model(model, role, default_role=DEFAULT_ROLE)
     kwargs = {"temperature": temperature, "max_tokens": max_tokens,
               "reasoning_effort": reasoning_effort}
     if timeout is not None:
@@ -91,9 +101,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse CLI arguments and validate mode-specific requirements."""
     return council_cli.parse_args(
         argv, prog="kimi-consult.py", voice="Kimi",
-        default_model=DEFAULT_MODEL, timeout_subject="k3 critique",
+        default_model=DEFAULT_MODEL, default_role=DEFAULT_ROLE, timeout_subject="Kimi reasoning critique",
         reasoning_efforts=["low", "high", "max"],
-        reasoning_help="k3 thinking effort (proxy request param); omit for kimi-for-coding")
+        reasoning_help="thinking effort of the reasoning model (proxy request param); omit for the fast role")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

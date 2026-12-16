@@ -9,15 +9,23 @@ StartLimitBurst=4
 Type=oneshot
 Restart=on-failure
 RestartSec=120
+# Exit 3: no queue call of the run was answered. No restart: nothing settles an
+# unanswered message any more, so a restart would repeat the run for as long as
+# the model stays unreachable and the start limit would not stop slow runs. The
+# unit fails, OnFailure alerts, and the next timer fire tries again (HOS-531).
+RestartPreventExitStatus=3
 WorkingDirectory={{WORKSPACE}}
 # Reads the operator's own mail cache, Telegram chats and Mattermost channels
 # (read only: nothing is sent, posted, deleted or marked read) and sends each new
 # message, with its earlier context, to the LOCAL model through the inference
 # queue, which refuses any provider but Lemonade. Writes only `commitments.db`
-# under the registry name `commitments`. A message the model did not answer is
-# retried on the next run, so a restart after a failed source read repeats no
-# finished work. Exits 1 when a source read fails, the queue refuses, or no
-# queue call of the run was answered.
+# under the registry name `commitments`. A message whose answer never arrived
+# (a timeout, a failed model call, a failed load) spends no retry attempt and is
+# tried again on every run, this unit's own restarts included, so a model outage
+# settles nothing; only an answer that arrived and could not be parsed counts
+# toward the three attempts. A restart after a failed source read repeats no
+# finished work. Exits 1 when a source read fails or the queue refuses, and 3
+# when queue calls were made and none was answered.
 ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/commitments.py extract
 Environment=TZ={{TZ}}
 Environment=PYTHONUNBUFFERED=1

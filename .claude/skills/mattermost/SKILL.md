@@ -11,7 +11,6 @@ description: >
   /email-draft).
 argument-hint: "[unread|read|search|send] [target] [text]"
 allowed-tools: "Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -22,7 +21,7 @@ x-heading-capability:
   how: >
     Run /mattermost, driving .claude/skills/mattermost/scripts/mattermost_client.py over the Mattermost REST API with a personal access token from .env. A send runs only in a turn where the operator's own words ask for it.
   when: >
-    Use to read or write in Mattermost as a user. For Telegram use /telegram, for email /email-draft or /email-respond; not for server administration or bulk export.
+    Use to read or write in Mattermost as a user. For Telegram use /telegram, for email /email-draft; not for server administration or bulk export.
 x-heading-routing:
   category: Communication
   triggers:

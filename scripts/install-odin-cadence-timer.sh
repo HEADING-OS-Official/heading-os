@@ -70,24 +70,46 @@ for unit in odin-cadence.service odin-cadence.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd
-# that rejects the trailing timezone, rather than failing opaquely at enable).
-if ! systemd-analyze calendar "Mon *-*-* 09:00:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/odin-cadence.timer to 'OnCalendar=Mon 09:00' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
-
-systemctl --user daemon-reload
-
 # RETIRED (ops-radar Decision 2): the standalone weekly Odin Telegram push is no
 # longer enabled. ops-radar folds the Odin collect/reflect signal into its daily
 # exception-driven push, so enabling this timer too would double-ping Telegram.
 # The unit files are still rendered above (harmless, and odin-cadence.py compute +
 # its /prime line stay intact); we just do not enable the timer. If a stale enabled
 # instance exists from a prior install, disable it.
-systemctl --user disable --now odin-cadence.timer 2>/dev/null || true
+#
+# The rendered calendar is checked FIRST, while the unit is still where
+# render_unit left it: a timer installed by `systemctl --user link` is rendered
+# onto the file the link points at and the link is kept, and the disable below
+# removes such a link (systemctl(1) for systemd 255, not measured here), so a
+# check after it read a missing path and died under set -e with no message of
+# its own (HOS-595 review, round 29); the check runs in a subshell
+# whose exit is kept: no timer is named, so on a rejection the helper advises
+# the drop-in alone, never an enable, and exits 6; that exit is taken only
+# after the disable, so a rejected calendar still cannot leave a stale instance
+# enabled.
+set +e
+(set -e; calendar_or_advise "$DEST_DIR/odin-cadence.timer" "$TZ_VALUE")
+calendar_rc=$?
+set -e
+
+# --no-reload: no reload may load the new units before their calendar passed,
+# or a rejected expression would replace the working schedule at once.
+# Checked: a failed disable stops here with systemctl's answer instead of
+# printing [ok] below. Asked only when the unit is on disk (a file, or a link,
+# dangling included): a first install whose calendar was rejected has none
+# (HOS-595 review, round 28).
+retired_timer="$DEST_DIR/odin-cadence.timer"
+if [[ -f "$retired_timer" || -L "$retired_timer" ]]; then
+    if ! retire_out="$(systemctl --user disable --no-reload --now odin-cadence.timer 2>&1)"; then
+        echo "  [fail] systemctl --user disable --no-reload --now odin-cadence.timer: $retire_out" >&2
+        exit 1
+    fi
+fi
+if ((calendar_rc)); then
+    exit "$calendar_rc"
+fi
+
+systemctl --user daemon-reload
 
 echo "  [ok] odin-cadence units rendered; weekly timer RETIRED (folded into ops-radar)."
 echo "       Install the replacement: scripts/install-ops-radar-timer.sh"

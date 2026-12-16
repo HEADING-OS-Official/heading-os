@@ -11,13 +11,17 @@ Transport, auth, retry, and error classification all live in proxy_transport.cal
 this module is a thin delegate that owns only the Gemini-specific prompt/CLI surface.
 The direct vendor SDK is no longer used - the proxy fronts the subscription instead.
 
-Update DEFAULT_MODEL when Google ships a new flagship tier (via
-config/council-models.json, see scripts/council-models.py --set).
+The model is the role council-gemini of the remote models file (registry name
+`remote-models`), resolved when the call is made, never at import: --help
+makes no proxy probe (HOS-609). `--role` names another role, and `--model` an
+explicit id, which a private role still puts through the trust check
+(remote_models.assert_trusted) before it is sent. Change the role's model
+with scripts/models.py set council-gemini=<id>.
 
 Usage:
   python scripts/gemini-consult.py --mode independent --question "..." [--context "..."]
   python scripts/gemini-consult.py --mode critique    --draft "..."    [--context "..."]
-  python scripts/gemini-consult.py --mode independent --question "..." --model gemini-3-flash
+  python scripts/gemini-consult.py --mode independent --question "..." --role council-gemini
 
 The parser and the exit-code contract (0 ok, 2 argument error or missing key,
 3 API call failed) are shared with the other wrappers in
@@ -39,17 +43,18 @@ from scripts.lib.council_cli import (  # noqa: E402
     DEFAULT_MAX_TOKENS,
     DEFAULT_TEMPERATURE,
 )
-from scripts.utils.council_models import get_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
 from scripts.utils.proxy_transport import call_model  # noqa: E402
 
 # ============================================================
 # Configuration
 # ============================================================
 
-# Resolved from config/council-models.json (single source of truth). Bump the
-# pin with: python scripts/council-models.py --set gemini=<new>. Falls back to
-# the baseline in scripts/utils/council_models.py if the config is missing.
-DEFAULT_MODEL = get_model("gemini")
+# The model is resolved when the call is made (`consult_gemini` with model None),
+# never at import, as in chatgpt-consult.py (HOS-609): the role council-gemini
+# of the remote models file names it. --help shows the default as None.
+DEFAULT_MODEL = None
+DEFAULT_ROLE = "council-gemini"
 
 
 # ============================================================
@@ -58,10 +63,12 @@ DEFAULT_MODEL = get_model("gemini")
 
 def consult_gemini(
     prompt: str,
-    model: str = DEFAULT_MODEL,
+    model: Optional[str] = DEFAULT_MODEL,
     temperature: float = DEFAULT_TEMPERATURE,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     timeout: Optional[float] = None,
+    *,
+    role: str = DEFAULT_ROLE,
 ) -> str:
     """Send the council prompt to Gemini through the proxy; return the answer text.
 
@@ -70,6 +77,9 @@ def consult_gemini(
     tells the operator to raise this exact flag, so every wrapper that can print
     that message has to accept it.
     """
+    # An empty --model "" is no model (HOS-609 final round, CR3). Any role but
+    # this wrapper's own is checked as private (review round 1, 1:7).
+    model = remote_models.consult_model(model, role, default_role=DEFAULT_ROLE)
     kwargs = {"temperature": temperature, "max_tokens": max_tokens}
     if timeout is not None:
         kwargs["timeout"] = timeout
@@ -84,7 +94,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse CLI arguments and validate mode-specific requirements."""
     return council_cli.parse_args(
         argv, prog="gemini-consult.py", voice="Gemini",
-        default_model=DEFAULT_MODEL, timeout_subject="critique")
+        default_model=DEFAULT_MODEL, default_role=DEFAULT_ROLE, timeout_subject="critique")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

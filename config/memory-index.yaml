@@ -74,7 +74,7 @@ api_key_env:
 # default is 5 minutes, and a working session pauses for longer than that
 # constantly, so the FIRST query after a pause paid a full model reload.
 # Measured 2026-08-22 on this machine: 7.00 s cold against 0.87 s warm — the
-# 6.1 s gap is bge-m3 being read back into video memory, nothing else. It hit
+# 6.1 s gap is the embedding model (local slot 2) being read back into video memory, nothing else. It hit
 # the `recall-inject` hook too, which fires on 80% of prompts.
 # Cost of holding it: 664 MB resident. Lower this to trade speed back for
 # memory; `0` restores ollama's unload-immediately behaviour, `-1` never unloads.
@@ -384,12 +384,12 @@ chunk:
   # 89,834, of which 81,054 were the appended list of 1,550 changed paths.
   #
   # Why 6000, and it is argued against the DENSEST content rather than the
-  # friendliest. The server's wall is bge-m3's 8192-token context and it
+  # friendliest. The server's wall is the embedding model's 8192-token context and it
   # REFUSES rather than truncating: HTTP 500, returned in 0.0s, so it is a
   # pre-flight length check and not a model timeout. The wall is in tokens, so
   # its position in characters depends entirely on what the characters are.
   # MEASURED 2026-09-24 by binary search against the live endpoint, single
-  # input, model bge-m3:
+  # input, the local slot 2 embedding model:
   #
   #     repeated ASCII letter        passes 40,000   fails 41,562
   #     Russian prose                passes 35,540   fails 35,698

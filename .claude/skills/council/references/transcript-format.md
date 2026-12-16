@@ -14,7 +14,7 @@ path, `{HHMMSS}` collision rule, slug rules, and the `--no-log` detection.
 `scripts/council-aggregate.py` finds each voice's answer with a regex on its
 `## <Voice>'s full response` heading, so a renamed or reordered heading drops
 that voice out of the comparative log in silence. The voice order matches
-`COUNCIL_PROVIDERS` in `scripts/utils/council_models.py`. ChatGPT was appended on
+`COUNCIL_PROVIDERS` in `scripts/utils/remote_models.py`. ChatGPT was appended on
 2026-09-11 rather than interleaved, so every earlier transcript still reads in
 the order it was written.
 

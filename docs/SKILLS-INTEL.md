@@ -1,6 +1,6 @@
 # Skills: Intelligence and research
 
-These ten skills gather outside information (world events, competitors, markets, people and companies, long documents, NotebookLM notebooks, YouTube) and weigh it against your own company records: `business-info`, `strategy`, `current-data`, `pipeline` and `voice-guide`. When a record is missing, the skill says so, suggests `/setup-wizard`, and carries on with a neutral frame rather than inventing anything. For the full index of skills and how a skill is called, see `SKILLS.md`. Sources come first.
+These eight skills gather outside information (world events, competitors, markets, people and companies, long documents, NotebookLM notebooks, YouTube) and weigh it against your own company records: `business-info`, `strategy`, `current-data`, `pipeline` and `voice-guide`. When a record is missing, the skill says so, suggests `/setup-wizard`, and carries on with a neutral frame rather than inventing anything. For the full index of skills and how a skill is called, see `SKILLS.md`. Sources come first.
 
 ## /ceo-intel
 
@@ -23,59 +23,15 @@ Assistant:  World Intelligence Brief, threat level ELEVATED. Five sections, thre
 
 **What it needs.** Your company records listed above, plus `search-domains`, `people` and, if you keep it, `market-intelligence`. `PERPLEXITY_API_KEY` for the deep research pass and `FIRECRAWL_API_KEY` for fetching full articles, both in `.env`. Firecrawl also needs the `research` extra (`uv sync --extra research`, see `INSTALL.md`). Before the first Firecrawl call the skill stops and asks you to confirm your VPN exit.
 
-**When not to use it.** For one company or person, use `/osint`. For a version you can share outside, use `/intel-briefing-newsletter`. For one sector or region, use `/market-brief`.
-
-## /competitor-intel
-
-Compares a named competitor with your own company and product. A deep run gives a company profile, a product comparison table, geographic overlap, an honest list of their strengths, their exploitable weaknesses, a win strategy and recommended actions. A quick run fits on one page. Pick by the stakes. Every material claim is graded Confirmed, Deduced or Hypothesized, and a Hypothesized weakness is never presented as fact.
-
-The skill also keeps a running case file for each competitor under the registry name `intel-cases`. On later runs it reads that file first and updates each theory's status. Nothing is erased. A disproved theory is marked Refuted with a one-line reason. The case file is built from a template in your data repository; on a fresh install without that template the skill says so and skips the case file. The brief itself is saved as `<competitor-slug>/YYYY-MM-DD_competitor-intel-quick.md` (or `-deep.md`) under the registry name `competitor-dossiers`, and the skill gives you its full path. It is internal and is not to be shared outside the company.
-
-**How to call it.** `/competitor-intel <company>`. The skill file also defines a depth of `quick` or `deep` (default `deep`). Or say it in your own words, for example: "competitor analysis of Acme Corp", "how does Acme Corp compare to us", "competing vendor Acme Corp".
-
-**Example.**
-
-```text
-You:        /competitor-intel Acme Corp
-Assistant:  Acme Corp vs. your product. Seven capability rows; you lead on
-            deployment model and data control, they lead on installed base.
-            Biggest weakness: no on-premises option (Confirmed, two sources).
-            Killer argument and three immediate actions follow. Case file
-            acme-corp.md created under intel-cases.
-```
-
-**What it needs.** Your company records, plus `search-domains`, `market-intelligence`, `competitor-dossiers` and `deliverable-documents` if you keep them. `FIRECRAWL_API_KEY` in `.env` and the `research` extra for the website crawl, with the VPN confirmation before it. The comparison columns for your side stay empty if `business-info` is missing.
-
-**When not to use it.** If the target is a person, use `/osint`. For market size, use `/market-brief`. If you say "versus" without naming the second party, the skill asks you who you mean before starting.
-
-## /market-brief
-
-Gives a fast brief on a region, country, sector or technology trend, seen from your company's position. The default `surface` depth gives three to five points: market size and growth, key drivers, your position and opportunity, and two or three actions. The `detailed` depth adds the main competitors, regulation, entry timing, recommended positioning, and risks with their mitigations. Every figure is sourced.
-
-If the topic falls inside what Polymarket covers (AI, big tech, elections, geopolitics, crypto, macro, global sports and corporate events), the brief adds a "Markets Are Pricing" table. That data is internal signal only. Never quote it outside. The skill file does not name a save location for this brief.
-
-**How to call it.** `/market-brief [topic]`. The skill file also defines a depth of `surface` (default) or `detailed`, and an optional purpose. Or say it in your own words, for example: "market for cold-chain logistics in Southeast Asia", "TAM for drone inspection", "sector overview of industrial IoT".
-
-**Example.**
-
-```text
-You:        /market-brief cold-chain logistics in Southeast Asia, detailed
-Assistant:  Market Brief: cold-chain logistics, Southeast Asia. Size and growth
-            with sources, four drivers, six competitors, a regulatory summary,
-            entry timing "next 12 months", and three risks with mitigations.
-            Your position: strongest in mid-size fleets. Missing record:
-            pipeline.
-```
-
-**What it needs.** Your company records, plus `search-domains` and, if present, `market-intelligence` and `geopolitical-landscape`. Nothing beyond the core install otherwise; it uses the built-in web search.
-
-**When not to use it.** For one named company, use `/competitor-intel` or `/osint`. For world events and geopolitics, use `/ceo-intel`. For deep, verified research on a public question, use `/deep-research-advance`.
+**When not to use it.** For one company or person, use `/osint`. For a version you can share outside, use `/intel-briefing-newsletter`. For one sector or region, use `/osint snapshot`.
 
 ## /osint
 
-The base investigation skill. It researches one target, a company, a person, a market or a technology, through several parallel search streams and writes an executive brief. Each finding carries a confidence tag (HIGH, MEDIUM, LOW or UNVERIFIED), an evidence grade and its source. The brief also lists intelligence gaps, business relevance and recommended next skills.
+The base investigation skill, with three outputs. `dossier`, the default, is the deep brief this section describes. `versus` compares a named competitor with your own company and product. `snapshot` is a fast brief on a market, sector or region. Without an output word, the skill picks from your request: a vendor compared with your product, a competitive landscape or a competitor's results is `versus`; a market, sector, region or market-size question is `snapshot`, unless you ask for deep research; everything else is `dossier`. The older commands `/competitor-intel` and `/market-brief` are removed and no longer work when typed: use `/osint versus` and `/osint snapshot`.
 
-Before searching, it turns the target name into a structured plan (official name, aliases, parent company, key people, social handles) and uses those as extra search terms. It checks your CRM and earlier dossiers for what you already hold, and keeps a case file per target under `intel-cases`, as `/competitor-intel` does. Output goes to a dated folder `YYYY-MM-DD-<target>` under the registry name `osint-dossiers`: `brief.md`, `research-notes.md` with the raw results, and a self-contained `report.html`. For a person without a CRM entry it suggests `/crm add`. You decide.
+A dossier researches one target, a company, a person, a market or a technology, through several parallel search streams and writes an executive brief. Each finding carries a confidence tag (HIGH, MEDIUM, LOW or UNVERIFIED), an evidence grade (Confirmed, Deduced or Hypothesized) and its source. The brief also lists intelligence gaps, business relevance and recommended next skills.
+
+Before searching, it turns the target name into a structured plan (official name, aliases, parent company, key people, social handles) and uses those as extra search terms. It checks your CRM and earlier dossiers for what you already hold, and keeps a running case file per target under the registry name `intel-cases`. On later runs it reads that file first and updates each theory's status. Nothing is erased. A disproved theory is marked Refuted with a one-line reason. The case file is built from a template in your data repository; on a fresh install without that template the skill says so and skips the case file. Output goes to a dated folder `YYYY-MM-DD-<target>` under the registry name `osint-dossiers`: `brief.md`, `research-notes.md` with the raw results, and a self-contained `report.html`. For a person without a CRM entry it suggests `/crm add`. You decide.
 
 **How to call it.** `/osint <target>`. The skill file defines mode (`company`, `person`, `market` or `technology`, detected automatically), depth (`standard`, `deep` or `maximum`, default `deep`), and an optional focus and context. Or say it in your own words, for example: "dig into Northwind Logistics", "who is Dana Whitfield", "due diligence on Acme Corp".
 
@@ -92,7 +48,53 @@ Assistant:  Person mode. Resolved: Dana Whitfield, COO at Northwind Logistics.
 
 **What it needs.** `search-domains`, `strategy`, `pipeline`, `people`, `business-info` and your CRM contacts. For the name resolution step, `TAVILY_API_KEY` (with `BRAVE_API_KEY` as fallback) and `ANTHROPIC_API_KEY`; without them it falls back to the literal target name and notes the gap. `FIRECRAWL_API_KEY` and the `research` extra for fetching pages. It asks you to confirm your VPN exit before reaching public sources.
 
-**When not to use it.** To find what you already know about a subject, use `/recall`. For a comparison with your product, use `/competitor-intel`. For a quick sector snapshot, use `/market-brief`. For world events, use `/ceo-intel`. For sanctions, breach and registry checks, follow up with `/osint-advanced`.
+**When not to use it.** To find what you already know about a subject, use `/recall`. For world events, use `/ceo-intel`. For sanctions, breach and registry checks, follow up with `/osint-advanced`.
+
+### /osint versus
+
+Compares a named competitor with your own company and product. A deep run gives a company profile, a product comparison table, geographic overlap, an honest list of their strengths, their exploitable weaknesses, a win strategy and recommended actions. A quick run fits on one page. Pick by the stakes. It runs the company search streams of a dossier and adds a crawl of the competitor's product and pricing pages. Every material claim is graded Confirmed, Deduced or Hypothesized, and a Hypothesized weakness is never presented as fact.
+
+It keeps the competitor's case file under `intel-cases`, the same way a dossier does. The brief is one file, with no research notes file and no HTML report. It is saved as `<competitor-slug>/YYYY-MM-DD_competitor-intel-quick.md` (or `-deep.md`) under the registry name `competitor-dossiers`, and the skill gives you its full path. It is internal and is not to be shared outside the company.
+
+**How to call it.** `/osint versus <company>`. The skill file also defines a depth of `quick` or `deep` (default `deep`). Or say it in your own words, for example: "competitor analysis of Acme Corp", "how does Acme Corp compare to us", "competing vendor Acme Corp". If you name no competitor, the skill asks which company to compare you against, and waits.
+
+**Example.**
+
+```text
+You:        /osint versus Acme Corp
+Assistant:  Acme Corp vs. your product. Seven capability rows; you lead on
+            deployment model and data control, they lead on installed base.
+            Biggest weakness: no on-premises option (Confirmed, two sources).
+            Killer argument and three immediate actions follow. Case file
+            acme-corp.md created under intel-cases.
+```
+
+**What it needs.** What a dossier needs, plus `current-data`, `voice-guide`, and `market-intelligence`, `competitor-dossiers` and `deliverable-documents` if you keep them. `FIRECRAWL_API_KEY` in `.env` and the `research` extra for the website crawl, with the VPN confirmation before it. The comparison columns for your side stay empty if `business-info` is missing.
+
+**When not to use it.** If the target is a person, use `/osint` with no output word. For market size, use `/osint snapshot`.
+
+### /osint snapshot
+
+Gives a fast brief on a region, country, sector or technology trend, seen from your company's position. The default `surface` depth gives three to five points: market size and growth, key drivers, your position and opportunity, and two or three actions. The `detailed` depth adds the main competitors, regulation, entry timing, recommended positioning, and risks with their mitigations. Every figure is sourced. It is short on purpose: it has no name resolution step, no search streams and no case file.
+
+If the topic falls inside what Polymarket covers (AI, big tech, elections, geopolitics, crypto, macro, global sports and corporate events), the brief adds a "Markets Are Pricing" table. That data is internal signal only. Never quote it outside. The brief is saved as `brief.md` in a dated folder under the registry name `osint-dossiers`, with no research notes file and no HTML report, and is checked for hidden characters.
+
+**How to call it.** `/osint snapshot [topic]`. The skill file also defines a depth of `surface` (default) or `detailed`, and an optional purpose. Or say it in your own words, for example: "market for cold-chain logistics in Southeast Asia", "TAM for drone inspection", "sector overview of industrial IoT".
+
+**Example.**
+
+```text
+You:        /osint snapshot cold-chain logistics in Southeast Asia, detailed
+Assistant:  Market Brief: cold-chain logistics, Southeast Asia. Size and growth
+            with sources, four drivers, six competitors, a regulatory summary,
+            entry timing "next 12 months", and three risks with mitigations.
+            Your position: strongest in mid-size fleets. Missing record:
+            pipeline. Saved brief.md under osint-dossiers.
+```
+
+**What it needs.** Your company records, plus `search-domains` and, if present, `market-intelligence` and `geopolitical-landscape`. It uses the built-in web search, and asks you to confirm your VPN exit before reaching public sources.
+
+**When not to use it.** For one named company, use `/osint versus` or `/osint` with no output word. For world events and geopolitics, use `/ceo-intel`. For deep, verified research on a public question, use `/deep-research-advance`.
 
 ## /osint-advanced
 
@@ -100,7 +102,7 @@ Queries specialised databases that `/osint` does not reach: sanctions lists, cor
 
 Output goes to a dated folder under the registry name `osint-advanced-reports`: `brief.md`, `tool-responses.md` with the raw answers, and `report.html` with the sanctions banner and a log of every tool tried.
 
-**How to call it.** `/osint-advanced <target>`, where the target can be a name, company, email, username, domain or region. The skill file also defines mode, a list of streams, and a depth of `quick` or `full`. Only the typed command starts it; plain words do not.
+**How to call it.** `/osint-advanced <target>`, where the target can be a name, company, email, username, domain or region. The skill file also defines mode, a list of streams, and a depth of `quick` or `full`. Only the typed command starts it; plain words do not. Before the first query it shows you the target, the mode, the streams it selected and each outside service that will receive the target's name, email address or username, and waits for your go.
 
 **Example.**
 
@@ -115,7 +117,7 @@ Assistant:  Company mode. Sanctions: CLEAR (OpenSanctions queried). Registry,
 
 **What it needs.** Keys in `.env` for the paid lookups, each optional: `OPENSANCTIONS_API_KEY`, `HUNTER_API_KEY`, `HIBP_API_KEY`, `VIRUSTOTAL_API_KEY` and `DEHASHED_API_KEY`. The skill calls them through its helper script, which lists its commands with `.venv/bin/python .claude/skills/osint-advanced/scripts/osint_api.py --help`. `OPENSANCTIONS_API_KEY` is read by that script but is not listed in `.env.example`, so add the line yourself. `FIRECRAWL_API_KEY` and the `research` extra serve as a fallback, with the VPN confirmation first.
 
-**When not to use it.** For a first look at any target, use `/osint`. For a comparison with your product, use `/competitor-intel`.
+**When not to use it.** For a first look at any target, use `/osint`. For a comparison with your product, use `/osint versus`.
 
 ## /deep-research-advance
 
@@ -166,7 +168,7 @@ Assistant:  Parsed 1 file, 14 pages (fresh parse). Either party may terminate
 
 Controls Google NotebookLM from the terminal. It creates notebooks, adds sources (web links, text, files), asks a notebook questions with citations, generates an audio overview (a podcast-style discussion of the sources), runs source discovery on a topic, writes briefing reports, and downloads results. Files are saved under the registry name `notebooklm-output`, sorted into `audio/`, `reports/`, `research/`, `queries/` and `downloads/`, with names like `YYYY-MM-DD-<slug>`.
 
-It relies on Google interfaces that are not officially documented, so it can break without warning. It checks your login before every action. If the login has expired it stops and asks you to run `nlm login` yourself, because that opens a browser. After a query or report it may suggest passing the result to `/odin` or `/zk`, but it never does so on its own.
+It relies on Google interfaces that are not officially documented, so it can break without warning. It checks your login before every action. If the login has expired it stops and asks you to run `nlm login` yourself, because that opens a browser. After a query or report it may suggest passing the result to `/odin` or `/zk`, but it never does so on its own. Adding a file uploads it to Google, so it adds a file from your data repository to a notebook only when you name that file.
 
 **How to call it.** `/notebooklm [status|create|add|query|audio|research|report|describe|download] [args]`. With no arguments it shows a menu of the nine modes. Or say it in your own words, for example: "create a notebook on port automation", "audio overview of that notebook", "add sources to notebook".
 

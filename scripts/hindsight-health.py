@@ -79,7 +79,6 @@ STATE = Path.home() / ".local" / "state" / "hindsight-health.json"
 SSH_TIMEOUT_S = 60
 # The memory server's firewall limits ssh connections per 30 seconds per address, so one refused connection is retried once after the window (HOS-460).
 SSH_RETRY_AFTER_S = 35
-EXTRACT_PRIMARY = "gpt-6.1-sol"
 HEADING = "HEADING OS memory server:\n- "
 # The problems only the laptop's view raises, by the text they start with, and the
 # presence resource each is gated as (HOS-475). The server's rules are not here.
@@ -194,7 +193,7 @@ def extraction_notice(failing_before: bool | None, unrecovered: dict | None,
         noun = "request" if count == 1 else "requests"
         return True, (f"- {count} extraction {noun} failed without an answer between "
                       f"{_utc(unrecovered['first'])} and {_utc(unrecovered['last'])} "
-                      f"({EXTRACT_PRIMARY} failed and the request did not end with status 200, "
+                      f"(the primary extraction model failed and the request did not end with status 200, "
                       f"or its result could not be matched)")
     if failing_before:
         return False, f"- no extraction request failed without an answer since {_utc(since)}"
@@ -391,7 +390,7 @@ def cmd_self_test(_args) -> int:
         ("unrecovered requests after a quiet window noticed with the count and both times",
          extraction_notice(False, f3, since)
          == (True, "- 3 extraction requests failed without an answer between 2026-11-20 15:01:10 UTC and "
-                   "2026-11-20 15:20:59 UTC (gpt-6.1-sol failed and the request did not end with status 200, "
+                   "2026-11-20 15:20:59 UTC (the primary extraction model failed and the request did not end with status 200, "
                    "or its result could not be matched)")),
         ("one unrecovered request uses the singular",
          extraction_notice(False, one, since)[1].startswith("- 1 extraction request failed without an answer between")),

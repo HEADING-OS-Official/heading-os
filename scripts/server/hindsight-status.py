@@ -21,13 +21,13 @@ mm_paused (mental models whose automatic refresh Hindsight paused after a failur
 banks, no window: bank, id, name, failed_at, last_refreshed_at; [] when none),
 backup_newest (newest pgBackRest backup label and stop time), backup_status,
 verify_result (systemd Result of the weekly verify unit), extraction_failures (failure LINES
-of the primary extraction entry, gpt-6.1-sol, since `--since`, from the proxy journal),
+of the primary extraction entry (its model: EXTRACT_PRIMARY in SETTINGS) since `--since`, from the proxy journal),
 extraction_failure_first and extraction_failure_last (UTC times of the first and last of
-them, null when there were none), extraction_unrecovered (requests gpt-6.1-sol failed that
+them, null when there were none), extraction_unrecovered (requests the primary model failed that
 did not end with status 200, or a failure line with no request id to match its result),
 extraction_unrecovered_first and extraction_unrecovered_last (UTC times of their final
 lines, or of the failure line when it has no id; null when there were none), and
-extraction_recovered (requests gpt-6.1-sol failed that still ended with status 200 after
+extraction_recovered (requests the primary model failed that still ended with status 200 after
 failover). A request is counted in the window its final line falls in; the journal is read
 from LOOKBACK_S before `--since` so a failure just before the window is matched, and a
 request whose failure and final line are more than LOOKBACK_S apart can be missed. Which
@@ -127,7 +127,11 @@ PULSE_URL_FILE = Path("/etc/hindsight/pulse-url")  # Healthchecks.io ping URL, 0
 # A second token holding whitespace ("[warn ]") or no second token means no id.
 PROXY_UNIT = "cliproxyapi.service"
 EXTRACT_PRIMARY_ENTRY = "hs-extract-1-sol"
-EXTRACT_PRIMARY = "gpt-6.1-sol"
+# The model the primary entry is expected to name: EXTRACT_PRIMARY=<id> in SETTINGS, the id of
+# the role hindsight-extract-backend of the remote models file on the laptop (HOS-609: no
+# model name is written in code). Unset, the entry's failures are counted whatever model they
+# name; set, a failure naming another model raises, as before.
+EXTRACT_PRIMARY_KEY = "EXTRACT_PRIMARY"
 LOOKBACK_S = 900
 _UPSTREAM_FAILED = re.compile(r"upstream execution failed: provider=(\S+) model=(\S+)")
 _BRACKETS = re.compile(r"\[([^\]]*)\]")
@@ -184,8 +188,9 @@ def _is_primary_failure(line: str) -> bool:
     provider, model = m.groups()
     if provider.removeprefix("openai-compatible-") != EXTRACT_PRIMARY_ENTRY:
         return False
-    if model != EXTRACT_PRIMARY:
-        raise ValueError(f"{EXTRACT_PRIMARY_ENTRY} failed with model {model}, expected {EXTRACT_PRIMARY}")
+    expected = extract_primary()
+    if expected is not None and model != expected:
+        raise ValueError(f"{EXTRACT_PRIMARY_ENTRY} failed with model {model}, expected {expected}")
     return True
 
 
@@ -454,12 +459,29 @@ def pulse(snap: dict, url_file: Path, dry_run: bool) -> int:
         return 0 if r.status == 200 else 1
 
 
-def cert_path() -> Path | None:
+def _setting(key: str) -> str | None:
+    """The value of `KEY=` in SETTINGS, stripped; None when the file or the key is absent."""
     if SETTINGS.exists():
         for line in SETTINGS.read_text(encoding="utf-8").splitlines():
-            if line.startswith("CERT="):
-                return Path(line.split("=", 1)[1].strip())
+            if line.startswith(f"{key}="):
+                return line.split("=", 1)[1].strip() or None
     return None
+
+
+def cert_path() -> Path | None:
+    value = _setting("CERT")
+    return Path(value) if value else None
+
+
+# The self-test sets this to an invented id; None reads SETTINGS.
+_EXTRACT_PRIMARY_OVERRIDE: str | None = None
+
+
+def extract_primary() -> str | None:
+    """The model the primary extraction entry is expected to name, or None (see EXTRACT_PRIMARY_KEY)."""
+    if _EXTRACT_PRIMARY_OVERRIDE is not None:
+        return _EXTRACT_PRIMARY_OVERRIDE
+    return _setting(EXTRACT_PRIMARY_KEY)
 
 
 def run(cmd: list[str], **kw) -> str:
@@ -520,16 +542,19 @@ def self_test() -> int:
         """One invented `journalctl -o json` record, `second` seconds after 2026-01-01 10:00 UTC."""
         return json.dumps({"MESSAGE": message, "__REALTIME_TIMESTAMP": str((1767261600 + second) * 1_000_000)})
 
-    # Invented journal text in the shape of conductor_execution.go:2450/2453.
+    # Invented journal text in the shape of conductor_execution.go:2450/2453, with
+    # invented model ids: the primary entry is expected to name model-primary.
+    global _EXTRACT_PRIMARY_OVERRIDE
+    _EXTRACT_PRIMARY_OVERRIDE = "model-primary"
     ok_line = '[aaaa0001] [info ] [gin_logger.go:114] 200 |  7.8s | 127.0.0.1 | POST "/v1/chat/completions"'
     codex_fail = ("[aaaa0002] [warn ] [conductor_execution.go:2450] 502 |  916ms | "
-                  "upstream execution failed: provider=codex model=gpt-6.1-sol auth=x err=overloaded")
+                  "upstream execution failed: provider=codex model=model-primary auth=x err=overloaded")
     sol_fail = ("[aaaa0003] [warn ] [conductor_execution.go:2450] 503 |  3ms | "
-                "upstream execution failed: provider=hs-extract-1-sol model=gpt-6.1-sol auth=x err=auth_unavailable")
+                "upstream execution failed: provider=hs-extract-1-sol model=model-primary auth=x err=auth_unavailable")
     sol_fail_prefixed = sol_fail.replace("provider=hs-extract-1-sol", "provider=openai-compatible-hs-extract-1-sol")
     sol_fail_no_status = ("[aaaa0004] [warn ] [conductor_execution.go:2453] "
-                          "upstream execution failed: provider=hs-extract-1-sol model=gpt-6.1-sol auth=x duration=2m0s err=timeout")
-    luna_fail = sol_fail.replace("hs-extract-1-sol model=gpt-6.1-sol", "hs-extract-2-luna model=gpt-6-luna")
+                          "upstream execution failed: provider=hs-extract-1-sol model=model-primary auth=x duration=2m0s err=timeout")
+    luna_fail = sol_fail.replace("hs-extract-1-sol model=model-primary", "hs-extract-2-luna model=model-second")
     both = "\n".join([jr(0, ok_line), jr(61, codex_fail), jr(62, sol_fail), jr(70, ok_line),
                       jr(125, sol_fail_prefixed), jr(180, sol_fail_no_status)])
     no_primary = "\n".join([jr(0, ok_line), jr(1, codex_fail), jr(2, luna_fail), jr(3, ok_line)])
@@ -537,7 +562,7 @@ def self_test() -> int:
     # Invented lines in the shape HELM measured 2026-11-22 (invented ids, no real key).
     def fail_id(rid: str) -> str:
         return (f"[2026-01-01 10:00:00] [{rid}] [warn ] [conductor_execution.go:3101] 408 |  4.5s | "
-                "upstream execution failed: provider=openai-compatible-hs-extract-1-sol model=gpt-6.1-sol "
+                "upstream execution failed: provider=openai-compatible-hs-extract-1-sol model=model-primary "
                 "auth=api_key=xxxx...xxxx err=stream closed")
 
     def final(rid: str, status: str = "200") -> str:
@@ -636,7 +661,7 @@ def self_test() -> int:
         ("unparseable failure line refused",
          extraction_raises(jr(0, ok_line) + "\n" + jr(1, "upstream execution failed: something else"))),
         ("primary entry on another model refused",
-         extraction_raises(jr(0, sol_fail.replace("model=gpt-6.1-sol", "model=gpt-6-luna")))),
+         extraction_raises(jr(0, sol_fail.replace("model=model-primary", "model=model-second")))),
         ("--since converted for journalctl",
          journal_since("2026-11-20T19:00:00+04:00") == "2026-11-20 15:00:00 UTC"),
         ("a failover that ended 200 is recovered, not unrecovered",

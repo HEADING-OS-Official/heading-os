@@ -10,7 +10,7 @@ scripts/sanitize-text.py is now a thin wrapper over this module.
 Functions:
   sanitize(text) -> str          Strip invisible chars from text.
   scan(text, filename, out)      Print findings to `out`, return count.
-  scan_file(path) -> (int, str)  Read file, return (count, formatted report).
+  scan_file(path) -> (int, str)  Read file, return (count, report); raises if unreadable.
 
 Constants:
   INVISIBLE_CHARS  Characters removed entirely.
@@ -73,6 +73,24 @@ INVISIBLE_CHARS = (
 REPLACE_MAP = {
     " ": " ",  # Non-breaking space -> regular space
 }
+
+# HOS-550 (2026-12-08): the characters `.claude/rules/hidden-chars.md` bans by
+# "ordinary spaces" and "all other invisible Unicode" that neither table held,
+# so `scan` printed "Clean" over them and `sanitize` left them in place.
+# Written as codepoints through chr(), so an editor that normalises invisible
+# characters cannot drop them and this file gains no new invisible byte.
+#   removed:  the tag block U+E0000 to U+E007F (invisible copies of ASCII) and
+#             the two Hangul fillers U+115F and U+3164.
+#   replaced by an ordinary space: the fixed-width spaces U+2000 to U+200A
+#             (the figure space U+2007 among them), the narrow no-break space
+#             U+202F and the ideographic space U+3000.
+# NOT added, each a decision: the variation selectors (U+FE00 to U+FE0F), which
+# ordinary emoji carry; U+205F, U+1680, U+2800, U+1160 and U+FFA0, which the
+# finding did not name. What this costs legitimate text: a flag emoji spelled
+# with tag characters is reported and loses its tags when cleaned, and CJK text
+# that uses the ideographic space is reported and gets an ordinary space.
+INVISIBLE_CHARS += chr(0x115F) + chr(0x3164) + "".join(chr(c) for c in range(0xE0000, 0xE0080))
+REPLACE_MAP.update({chr(c): " " for c in (*range(0x2000, 0x200B), 0x202F, 0x3000)})
 
 INVISIBLE_PATTERN = re.compile("[" + re.escape(INVISIBLE_CHARS) + "]")
 REPLACE_PATTERN = re.compile("[" + re.escape("".join(REPLACE_MAP.keys())) + "]")
@@ -206,20 +224,27 @@ def scan(text: str, filename: str = "stdin", out=None) -> int:
     return len(findings)
 
 
-def scan_file(path) -> Tuple[int, str]:
+def scan_file(path, strict: bool = True) -> Tuple[int, str]:
     """Read a file, scan it, return (count, formatted_report).
 
     Designed for in-process invocation from PostToolUse hooks. The report
     string matches the CLI output; callers can forward it as feedback to
-    Claude when contamination is detected. Returns (0, "") if the file
-    does not exist or cannot be decoded (caller treats as clean).
+    Claude when contamination is detected.
+
+    A file that is not there, cannot be read or is not UTF-8 RAISES
+    (`OSError` or `UnicodeDecodeError`), so "not scanned" can never be read
+    as "scanned, none found". That was opt-in under HOS-544 and is the
+    default since HOS-571. `strict=False` answers `(0, "")` for such a file
+    and is for a caller that has already said so itself.
     """
     path = Path(path)
-    if not path.is_file():
+    if not strict and not path.is_file():
         return 0, ""
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
+        if strict:
+            raise
         return 0, ""
 
     buf = io.StringIO()

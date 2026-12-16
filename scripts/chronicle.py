@@ -116,7 +116,9 @@ _COMPLETION_PATH = {
 
 # How long one summary may wait in the local inference queue (HOS-438), loading
 # its model included: the whole call, checked between requests.
-QUEUE_TIMEOUT_S = 900
+# Raised from 900 under HOS-523 so that one model load (MEASURED 2026-12-07:
+# 92 s) plus one chat call of inference_queue.CHAT_TIMEOUT fits.
+QUEUE_TIMEOUT_S = 1200
 
 
 def _empty_slot(slot: int) -> bool:
@@ -214,9 +216,14 @@ NUM_CTX = 32_768
 # OpenAI-compatible surface as top-level fields. num_predict was 400, which fit
 # a gist and topics. The reply now also carries the reasoning, the rejected
 # options and the open questions, and a reply cut mid-JSON parses as nothing at
-# all -- the session would be dropped rather than thinned.
+# all -- the session would be dropped rather than thinned. Raised from 900
+# under HOS-584, after a busy session's reply was cut at 900 (finish_reason
+# length). MEASURED 2026-12-09: 103 rows (84 answered), 1 ended length, max
+# stop completion_tokens 845; fitted decode 0.126 s/token (R2 0.657, below the
+# 0.7 trust bar), so the cap is the fallback 1024, whose bound from the
+# slowest long reply is 713 s <= 720 s.
 TEMPERATURE = 0.2
-NUM_PREDICT = 900
+NUM_PREDICT = 1024
 
 # A session with less than this much user+assistant text is mechanical
 # (a bare /clear, an aborted boot) and produces no entry (CAP-1).
@@ -869,12 +876,14 @@ def _completion_request(provider: str, model: str, prompt: str) -> dict:
     been read, which as of 2026-09-23 they have not.
     """
     # The `thinking` value of slot GENERATE_MODEL_SLOT (slot 1, HOS-488) in the
-    # models file (HOS-485): absent, each branch sends exactly what it always
-    # sent; present, it sets thinking for this slot.
+    # models file (HOS-485): present, it sets thinking for this slot; absent, the
+    # Lemonade branch sends no switch and the ollama branch sends `think` False.
+    # On the Lemonade branch every request that does not switch thinking off
+    # also carries the fixed low reasoning effort (HOS-559). The ollama branch
+    # is unchanged.
     from scripts.utils import local_models
     from scripts.utils.inference_host import GENERATE_MODEL_SLOT
 
-    think = local_models.thinking(GENERATE_MODEL_SLOT)
     if provider == PROVIDER_LEMONADE:
         request = {
             "model": model,
@@ -883,14 +892,13 @@ def _completion_request(provider: str, model: str, prompt: str) -> dict:
             "temperature": TEMPERATURE,
             "stream": False,
         }
-        if think is not None:
-            request["chat_template_kwargs"] = {"enable_thinking": think}
+        request.update(local_models.request_fields(GENERATE_MODEL_SLOT))
         return request
     return {
         "model": model,
         "prompt": prompt,
         "stream": False,
-        "think": bool(think),
+        "think": bool(local_models.thinking(GENERATE_MODEL_SLOT)),
         "options": {"temperature": TEMPERATURE, "num_predict": NUM_PREDICT,
                     "num_ctx": NUM_CTX},
     }
@@ -997,6 +1005,13 @@ def summarize(body: str, timeout: int = 300) -> dict | None:
 
 def _summary_from(provider: str, parsed, body: str) -> dict | None:
     """`summarize`'s result from a parsed completion response; its three shapes."""
+    if provider == PROVIDER_LEMONADE and isinstance(parsed, dict):
+        choices = parsed.get("choices") or [{}]
+        if isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length":
+            # Name the cause: a reply cut mid-JSON otherwise parses as nothing
+            # and the session reads as "no summary" (HOS-584).
+            print(f"{RED}  reply cut at NUM_PREDICT={NUM_PREDICT} tokens "
+                  f"(finish_reason length){RESET}", file=sys.stderr)
     obj = _extract_json(_completion_text(provider, parsed))
     if not obj:
         return None
@@ -1173,6 +1188,10 @@ def capped_marker(newest_processed: str, failed_dates: list[str]) -> str:
 
     `<` is the filter, so a cutoff EQUAL to the failed date leaves that session
     selectable while everything genuinely older stays covered.
+
+    Since HOS-534 `cmd_build` passes in the same list the last-write days of the
+    sessions a `--limit` run did not reach, for the same reason: a mark raised
+    past them hid them from every later plain build.
     """
     if not failed_dates:
         return newest_processed
@@ -1269,9 +1288,26 @@ def cmd_build(args: argparse.Namespace) -> int:
             written += 1
         newest_processed = max(newest_processed or sdate, sdate)
 
+    # What `--limit` cut off (HOS-534). `select_sessions` walks newest first and
+    # stops at the limit, so the sessions it never reached are OLDER than the
+    # ones processed, and a marker raised to the newest processed date hid them
+    # from every later plain build. Their last-write days (UTC, the clock the
+    # filter in `select_sessions` compares) cap the marker exactly as a failed
+    # session's date does. The marker is still never lowered: a session written
+    # before an existing marker stays behind it, and the notice below counts those.
+    left_days: list[str] = []
+    if args.limit and len(selected) >= args.limit:
+        taken = set(selected)
+        left_days = [
+            datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).date().isoformat()
+            for p in select_sessions(sessions_dir, args.since, args.backfill, 0)
+            if p not in taken
+        ]
+
     if not args.dry_run and newest_processed:
-        # High-water = newest session actually processed, NOT wall-clock now, so a
-        # partial/limited run never orphans older, still-unprocessed sessions (H3).
+        # High-water = newest session actually processed, NOT wall-clock now (H3).
+        # H3 also claimed that this alone keeps a limited run from orphaning older
+        # sessions. It did not (HOS-534); `left_days` above is what does.
         #
         # H3 only covered a run that STOPPED early. It did not cover a run that
         # kept going past a failure, and sessions are walked newest-first, so a
@@ -1285,10 +1321,17 @@ def cmd_build(args: argparse.Namespace) -> int:
         # The mark is capped at the OLDEST failure instead. `<` is the filter, so
         # a cutoff EQUAL to that date keeps the failed session selectable, and
         # anything genuinely older than it stays covered.
-        newest_processed = capped_marker(newest_processed, failed_dates)
+        newest_processed = capped_marker(newest_processed, failed_dates + left_days)
         prev = read_marker()
         if prev is None or newest_processed > prev:
             write_marker(newest_processed)
+
+    if left_days:
+        mark = read_marker()
+        hidden = sum(1 for d in left_days if mark is not None and d < mark)
+        print(f"  {YELLOW}{len(left_days)} session(s) not reached because of --limit {args.limit}; "
+              f"marker: {mark or 'none'}; {hidden} of them are older than the marker and need "
+              f"--since or --backfill{RESET}")
 
     # The two skip counts are named the way their per-session lines are, so a
     # reader can reconcile the summary against the log above it line for line.

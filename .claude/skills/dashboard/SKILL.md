@@ -8,7 +8,6 @@ metadata:
   version: "1.1"
 context: fork
 allowed-tools: "Bash(.venv/bin/python:*), Read"
-model: sonnet
 x-heading-capability:
   what: >
     Generates the daily CEO Morning Dashboard - a single-page HTML + PDF briefing
@@ -33,23 +32,11 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # CEO Morning Dashboard
 
 Generate the daily CEO Morning Dashboard -- a single-page operational briefing aggregating CRM health, pipeline, calendar, email, strategy, and data freshness.
-
-## Trigger Phrases
-"dashboard", "morning dashboard", "daily brief"
 
 ## Execution
 
@@ -95,7 +82,7 @@ silent fall back to Inter.
 
 If the operator requests a live sea state update, run a quick WebSearch for:
 - the company's product category and sector, in the words `business-info` uses, latest news and developments
-- Key regions ([priority regions]) telecom news
+- telecom news for the priority regions `business-info` names
 
 Add a brief 2-3 sentence sea state note to the summary.
 
@@ -111,7 +98,3 @@ Add a brief 2-3 sentence sea state note to the summary.
 | Metrics | `current-data` | Headcount, product, market data |
 | Freshness | `Last verified:` headers of `pipeline`, `current-data`, `strategy` and `people` | Data age tracking |
 | Capture Payoff (R10) | `knowledge-base` + `scripts/odin-cadence.py --json` | Signals captured in the last 7 days + episode clusters ripe to promote to an Odin principle. CEO-only: the panel auto-hides on a workspace with no Odin brain. |
-
-## Output Location
-
-`YYYY-MM-DD/morning-dashboard.html` under `dashboard` (+ `.pdf`)

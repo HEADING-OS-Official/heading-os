@@ -1,7 +1,7 @@
 ---
 name: linkedin
 # Russian on purpose: the description names the Russian archive triggers.
-description: "LinkedIn content, in three modes. post: draft one standalone post in the operator's voice (\"linkedin post\", \"draft a post about\", \"write a post\"). series: plan three or more posts with one arc and a publishing order, when the ask names a week, a plan or a post count (\"linkedin series\", \"content series\", \"plan posts for the week\"). archive: file a piece already published from linkedin-drafts into the archive; auto-fires on English or Russian \"I published it on LinkedIn\" phrasing (\"live on linkedin\", \"опубликовал на linkedin\", \"выложил на linkedin\"). Do NOT use for LinkedIn analytics or profile and banner questions (just answer), or for other platforms."
+description: "LinkedIn content, in three modes. post: draft one post in the operator's voice (\"linkedin post\", \"draft a post about\", \"write a post\"). series: plan three or more posts with one arc (\"linkedin series\", \"content series\", \"plan posts for the week\"). archive: file a published piece from linkedin-drafts into the archive (\"live on linkedin\", \"опубликовал на linkedin\", \"выложил на linkedin\"). Do NOT use for LinkedIn analytics or profile questions, or for other platforms."
 argument-hint: "[post|series|archive] [topic, theme or slug]"
 allowed-tools: "Read, Bash(.venv/bin/python:*), AskUserQuestion"
 metadata:
@@ -59,5 +59,3 @@ One skill, three modes. Each mode's whole procedure is in its reference file.
 - `post`: read `references/post.md` and follow it.
 - `series`: read `references/series.md` and follow it.
 - `archive`: read `references/archive.md` and follow it.
-
-The aliases `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` run the same three modes.

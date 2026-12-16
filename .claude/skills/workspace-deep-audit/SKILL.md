@@ -1,19 +1,6 @@
 ---
 name: workspace-deep-audit
-description: >
-  EXPLICIT INVOCATION ONLY -- never auto-trigger. Comprehensive deep audit of
-  the entire workspace producing an 8-section report (executive summary,
-  methodology, inventory matrix, architectural findings, Context7 validation,
-  2026 best-practices gap analysis, competitive mapping, prioritized
-  recommendations). This is the heaviest workspace skill - dispatches up to 7
-  parallel inventory agents, runs Context7 validation on every external pin,
-  scores 34 best-practice points, produces a markdown + branded HTML artifact.
-  Use only when CEO explicitly invokes /workspace-deep-audit, says "deep audit",
-  "run a full audit", "audit the entire workspace", or "do the same deep audit".
-  Use --vs flag to produce a delta report comparing against a previous audit
-  (computes before/after deltas explicitly). Use --mode=quick to skip
-  competitive + best-practices analysis (cuts runtime ~50%). Use --focus to
-  scope to a single subsystem.
+description: "Deep audit of the entire workspace as an 8-section report in markdown and branded HTML, with --vs for a delta against an earlier audit, --mode=quick and --focus. Typed command only."
 disable-model-invocation: true
 argument-hint: "[--mode={full|quick|focus}] [--focus={skills|rules|deps|security|architecture|observability}] [--vs=<previous_audit_path>]"
 allowed-tools: "Read, Write, Edit, Glob, Grep, Bash(.venv/bin/python:*), Bash(git:*), Bash(wc:*), Bash(du:*), Bash(pre-commit:*), Agent, WebSearch, WebFetch"
@@ -51,24 +38,9 @@ x-heading-routing:
 
 # Workspace Deep Audit
 
-CEO-only manual gate. Produces the v1/v2-equivalent comprehensive workspace audit on demand — same 8-section format, same level of detail, same evidence-backed claim discipline. Never auto-triggers. This is the skill the CEO invokes when a major milestone, strategic decision, or demonstrable artifact requires a full re-audit of the entire ecosystem.
+CEO-only manual gate. Produces the comprehensive 8-section workspace audit on demand, with evidence-backed claims. Never auto-triggers.
 
 **This skill is read-only against the workspace.** It produces output files under the `workspace-deep-audit` registry name and logs to `threads-business` but never modifies any workspace infrastructure (rules, skills, scripts, configs, datastore). Fix-application belongs to `/scrutinize`, not here.
-
-## When to Use
-
-- Major workspace milestone (post-sprint, post-rollout, end of quarter, before strategic decision)
-- Producing a demonstrable artifact of work done (board presentation, partner pitch, internal review)
-- Detecting drift over time (run quarterly + use `--vs=<prev_audit>` to surface deltas)
-- Categorical positioning question (where does the workspace stand vs the public landscape)
-
-## When NOT to Use
-
-- Single-skill check → `scripts/artifact-evaluator.py`
-- Specific fix scrutiny → `/scrutinize`
-- Overdue manual actions → `/radar`
-- Morning operational brief → `/dashboard`
-- End-of-week CEO review → `/weekly-review`
 
 ## Arguments
 
@@ -79,13 +51,6 @@ CEO-only manual gate. Produces the v1/v2-equivalent comprehensive workspace audi
 | `--mode=focus` | — | requires `--focus={subsystem}`; produces single-subsystem deep dive |
 | `--focus={subsystem}` | — | `skills` / `rules` / `deps` / `security` / `architecture` / `observability` |
 | `--vs=<path>` | — | Delta mode — compare current state against the previous audit at `<path>`; output explicit before/after tables |
-
-Example invocations:
-
-- `/workspace-deep-audit` — full audit (default)
-- `/workspace-deep-audit --mode=quick` — fast 6-section pass
-- `/workspace-deep-audit --vs=<workspace-deep-audit>/2026-05-14_audit_workspace-deep-overview.md` — delta vs v1
-- `/workspace-deep-audit --mode=focus --focus=security` — security-only deep dive
 
 ## Phase 0 — Scope & Baseline
 
@@ -99,17 +64,7 @@ Confirm before proceeding only if `--mode=full` (the heaviest path). For `--mode
 
 Dispatch parallel inventory agents per `references/inventory-streams.md`. Each agent is read-only, returns inline JSON-shaped summary, writes nothing. Concurrency cap: 5 per wave — if all 7 streams needed, batch as 5 + 2. Dispatch each wave in one message. When a result has not arrived, say which streams are outstanding and continue when each arrives. Dispatch the second wave after the first wave's results are in.
 
-Streams:
-
-1. **Skills inventory** — count by category, line counts, frontmatter compliance, references/ coverage, evals/ coverage, x-heading-routing metadata
-2. **Rules inventory** — count, Last Verified dates, scope (always-active / path-scoped / contextual), drift detection
-3. **Hooks inventory** — PreToolUse checks, PostToolUse advisors, pre-commit IDs, hook timing
-4. **Scripts inventory** — count, sizes, naming-convention compliance, utility coverage, top-10 largest
-5. **Dependencies + Context7 validation** — every pin checked against latest; surface CRITICAL/HIGH/MEDIUM outdated
-6. **Knowledge / Memory / CRM / DataStore inventory** — counts, freshness, schema compliance
-7. **Security posture** — defense-in-depth layer audit, secrets scan summary, adversarial CI status, outbound-send gate audit
-
-See `references/inventory-streams.md` for each stream's full agent prompt.
+The seven streams: skills, rules, hooks, scripts, dependencies with Context7 validation, the knowledge and data stores, and security posture.
 
 ## Phase 2 — Architectural Analysis
 
@@ -133,22 +88,15 @@ Produce:
 
 ## Phase 3 — Context7 Validation
 
-For every line in `requirements.txt`, run a Context7 lookup. Cross-reference against `daemons/*/requirements.txt` files too. Categorize as CRITICAL (outdated 10+ minors or with security implications), HIGH (1+ major behind), MEDIUM (routine bump), or CURRENT.
+For every line in `requirements.txt`, run a Context7 lookup. Categorize as CRITICAL (outdated 10+ minors or with security implications), HIGH (1+ major behind), MEDIUM (routine bump), or CURRENT.
 
-Pattern: use `mcp__plugin_context7_context7__resolve-library-id` then `query-docs` to extract latest version. Cache results within the audit session — same package referenced multiple places only fetched once.
+Pattern: run `.venv/bin/python scripts/context7.py "<package>" --list`. It prints the matching libraries and up to five versions that Context7 holds for each. Report a package with no version in that output as UNVALIDATED. Cache results within the audit session — same package referenced multiple places only fetched once.
 
 Produce: 4-section validation table (CRITICAL, HIGH, MEDIUM, NEW dependencies).
 
 ## Phase 4 — Best Practices Gap Analysis (skip on `--mode=quick`)
 
-Score the workspace against the 34-point 2026 best-practices rubric in `references/best-practices-rubric.md`. Six categories:
-
-1. Anthropic Official Guidance (7 points)
-2. Skill & Agent Design (7 points)
-3. Cost Optimization (5 points)
-4. Observability & Eval (5 points)
-5. Security & Compliance (6 points)
-6. Governance & Human Control (4 points)
+Score the workspace against the 34-point 2026 best-practices rubric in `references/best-practices-rubric.md`, which holds the six categories.
 
 Each point gets LEAD / MATCH / GAP / N/A. Compute total LEAD%, MATCH%, GAP%, N/A%. If `--vs` is set, also produce the v(prev)→v(current) delta column.
 
@@ -232,20 +180,13 @@ Append a log entry to the active audit thread (or open one if none exists) at `{
 ## Voice Rules
 
 - Write the report in the operator's working language; the template is English.
-- Direct, evidence-backed claims only. Every claim cites a count, a commit hash, a Context7-validated pin, or a live-run output.
-- Explicit before/after deltas in `--vs` mode. Never paper over a regression.
-- No marketing language. Engineering audit register: "Workspace v2 added 2 PreToolUse checks. State is now 7 checks." Not "Workspace v2 substantially enhances the workspace's security posture with cutting-edge guardrails."
-- Hyphens single only (no `--`); em-dashes acceptable when matching detector-tested prose discipline.
 
 ## NEVER
 
-- NEVER auto-trigger this skill from natural language. Explicit `/workspace-deep-audit` or CEO-typed equivalent only.
 - NEVER modify any workspace file during audit. This is read-only. Fix-application is `/scrutinize`'s job.
 - NEVER skip Context7 validation. If Context7 is unreachable, report the gap explicitly and proceed with what can be validated.
 - NEVER reuse a cached best-practices rubric older than 90 days without surfacing the staleness in the output.
 - NEVER fabricate competitor information. The 14-platform baseline is sourced and version-stamped; if competitor data is needed beyond the baseline, run live WebSearch and cite.
-- NEVER inflate findings. If the workspace has zero P0 items, the report says so. Honesty floor matches `/devil` discipline.
-- NEVER claim "demonstrable" without backing every claim with a hash / count / pin / run output.
 - NEVER write the report while a dispatched agent is outstanding.
 - NEVER trigger this skill recursively. If a recommendation surfaces "run a deeper audit on subsystem X," that's a `--mode=focus` invocation by the CEO, not an inline re-entry.
 
@@ -253,19 +194,9 @@ Append a log entry to the active audit thread (or open one if none exists) at `{
 
 | Failure | Detection | Recovery |
 |---|---|---|
-| Context7 unreachable | resolve-library-id returns error | Report dependencies as "UNVALIDATED - Context7 unavailable"; proceed |
 | Parallel agent timeout | Agent returns blank or error | Re-dispatch single agent serially; if still fails, mark that stream as INCOMPLETE in output |
-| Rubric / baseline stale | mtime check > 90 days | Run refresh sweep, propose updates inline, proceed |
-| Output path collision | File exists at declared path | Append `-v{N+1}` suffix until unique |
 | Hidden char scan fails | sanitize-text.py reports findings | Auto-fix via sanitize-text.py + re-scan; if persists, surface and stop |
-| Audit thread missing | thread file not found | Open new thread via `/thread` semantics |
 | `--vs` baseline malformed | Cannot extract baseline tables | Report degraded mode (no deltas), proceed with absolute numbers only |
-
-## Cost Discipline
-
-Full mode dispatches up to 7 parallel agents in Phase 1 + 1 synthesis in Phase 2. Typical run consumes 200K-500K input tokens (depending on workspace size) and 30K-60K output tokens. With prompt caching adopted, repeated runs against an unchanged workspace cost ~30-50% of first-run. Langfuse observability records the trace if enabled.
-
-Use `--mode=quick` when cost matters more than depth. Use `--mode=focus` for targeted re-audits without the full inventory.
 
 ## Confirmation Line
 

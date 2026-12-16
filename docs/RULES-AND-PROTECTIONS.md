@@ -21,7 +21,7 @@ These files load into every session. You do not call them. You notice them in ho
 
 File: `.claude/rules/prompt-refinement.md`.
 
-**What it asks of Claude.** When a request is ambiguous, multi-step, irreversible, or changes the shape of a task, Claude does not start at once. It restates the request as a full instruction, opening with "It looks like you want me to do the following:", and lists the objective, scope, deliverables, constraints, assumptions and open questions. The last part is a short `Measure:` block (see "Measurable execution" below). Then it stops and waits.
+**What it asks of Claude.** When a request is ambiguous, multi-step, irreversible, or changes the shape of a task, Claude does not start at once. It restates the request as a full instruction, opening with "It looks like you want me to do the following:", and lists the objective, scope, deliverables, constraints, assumptions and open questions. The last part is a short `Measure:` block (see "The Measure block" below). Then it stops and waits.
 
 A direct, plain request or a question is done at once, with no stop.
 
@@ -33,9 +33,9 @@ A direct, plain request or a question is done at once, with no stop.
 - A direct answer to a question Claude asked, or a one-step correction such as a rename, also skips the stop.
 - `.venv/bin/python scripts/prompt-archive.py list` shows this session's saved instructions in order. `latest` prints the newest one's path.
 
-### Measurable execution
+### The Measure block
 
-File: `.claude/rules/measurable-execution.md`.
+File: `.claude/rules/prompt-refinement.md`, section "The Measure block". It used to be a rule file of its own; that file is removed and its content lives in the rule above.
 
 Every expanded task from the rule above ends with a `Measure:` block. It always names the check that defines "done", for example a test exit code, a count, or a file that exists and passes its audit. When the task has a clear end condition, Claude may also propose a ready-to-paste `/goal <condition>`. When the task repeats or needs polling, it may propose `/loop <interval> <prompt>`. These are proposals only. Claude never starts `/loop` or `/goal` by itself. You can accept, change or replace the metric at the approval stop.
 
@@ -90,7 +90,7 @@ Generated text must contain only visible characters, ordinary spaces and newline
 
 File: `.claude/rules/voice.md`.
 
-Claude states only what it knows and says when it is unsure. It asks clarifying questions in one block when a gap would change the result, and goes ahead when the task is plain. It answers in the language of your message. Internal dates use `YYYY-MM-DD`, and times use the timezone in `HEADING_OS_TZ` (UTC when unset). In prose it writes, it uses no em-dash and no `--` as punctuation. Text it only edits, and quotations, keep their original punctuation.
+Claude states only what it knows and says when it is unsure. It answers in the language of your message. Internal dates use `YYYY-MM-DD`, and times use the timezone in `HEADING_OS_TZ` (UTC when unset). In prose it writes, it uses no em-dash and no `--` as punctuation. Text it only edits, and quotations, keep their original punctuation.
 
 One part of this rule is about structure: Claude must not create, change or delete workspace infrastructure (rules, skills, scripts, config, reference files, templates) without your approval. It proposes the change and waits. Output files that skills produce are exempt.
 
@@ -98,7 +98,7 @@ One part of this rule is about structure: Claude must not create, change or dele
 
 File: `.claude/rules/voss.md`.
 
-Any message Claude drafts for you follows a few habits from Chris Voss's negotiation method: acknowledge the other person's likely concern before making your point, ask "how" and "what" questions instead of giving demands, use precise numbers rather than round ones, and do not split the difference. `/voss` and `/meeting-prep` build a full plan for one conversation.
+Any message Claude drafts for you follows Chris Voss's negotiation method. One habit is always in force: precise numbers rather than round ones, in pricing, timelines and terms. The rest of the method (naming the other person's likely concern before making your point, asking "how" and "what" questions instead of giving demands, never splitting the difference) is in `reference/voss-negotiation.md`, which Claude reads before it drafts a sensitive or high-stakes message. `/voss` and `/meeting-prep` build a full plan for one conversation.
 
 ### Terminology
 
@@ -150,7 +150,7 @@ File: `.claude/rules/lific.md`. Applies only if you use Lific (`LIFIC.md`).
 
 File: `.claude/rules/security.md`.
 
-No password, key, token or session data goes into any file git tracks, in the engine or in the data repository. Keys belong in the gitignored `.env`, account passwords in a password manager, OAuth tokens and sessions in the gitignored `.sessions/` folder. Two commit-time protections can be switched off by hand, and the rule forbids both: `git commit --no-verify` (or `-n`), and setting `core.hooksPath`. If a secret is ever committed, rotate it first, then remove it from history, then record the incident under the registry name `security-incidents`.
+No password, key, token or session data goes into any file git tracks, in the engine or in the data repository. Keys belong in the gitignored `.env`, account passwords in a password manager, OAuth tokens and sessions in the gitignored `.sessions/` folder. Two commit-time protections can be switched off by hand, and the rule forbids both: `git commit --no-verify` (or `-n`), and setting `core.hooksPath`. If a secret is ever committed, rotate it first, then remove it from history. The full order, with the steps for a blocked commit and the rotation table, is in `reference/security-incident-response.md`, which Claude reads before it acts; it ends with recording the incident under the registry name `security-incidents`.
 
 ## Path-scoped rules
 

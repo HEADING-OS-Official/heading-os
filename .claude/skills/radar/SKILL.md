@@ -1,6 +1,6 @@
 ---
 name: radar
-description: Manual-actions + silent-health detector. Runs scripts/ops-radar.py, which surfaces which high-consequence MANUAL actions are objectively overdue (backup, weekly-review, Odin collect/reflect) and which machine-domain states have degraded (model server down, memory-index stale), self-healing the latter (Tier A) and nudging only on exception for the former (Tier B), counts-only. Use when the user says "radar", "ops radar", "what's overdue", "what do I need to run", "what am I forgetting", or wants to ack/silence a known item or toggle crunch-mode. Do NOT use for a full morning brief (use /dashboard or /prime), or for naming the single next action (use /next) - the radar FEEDS those, it does not replace them.
+description: "Run scripts/ops-radar.py: list the manual actions that are overdue and the machine states that degraded, self-heal the latter, and take an ack or the crunch toggle. Typed command only."
 disable-model-invocation: true
 argument-hint: "[ack <key> | crunch on|off]"
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
@@ -67,7 +67,7 @@ State the posture: "N item(s) due" or "all clear". Never invent an item the scri
 .venv/bin/python scripts/ops-radar.py ack <key> [--ttl 24h|7d]
 ```
 
-Silences that one signal until the TTL expires OR its severity band worsens (worsening always re-surfaces it). Confirm what was acked and for how long. Valid keys: any key the detector prints. Today `KNOWN_KEYS` in `scripts/ops-radar.py` holds `backup`, `weekly_review`, `odin_cadence`, `queue`, `ollama`, `ollama_accel`, `memory_index`, `router_accuracy`, `restart_loop`, `exchange_sync`, `unit_drift`, `hosts_pin`, `ollama_autoheal` and `memory_index_autoheal`; an unknown key exits 2.
+Silences that one signal until the TTL expires OR its severity band worsens (worsening always re-surfaces it). Confirm what was acked and for how long. Valid keys are `KNOWN_KEYS` in `scripts/ops-radar.py`; an unknown key exits 2 and prints the list.
 
 ## Phase 3 - Crunch-mode
 

@@ -21,6 +21,22 @@ import re
 import subprocess
 from pathlib import Path
 
+#: HOS-598: the ONE alphabet of a yard branch name, as a regex fragment: a
+#: lower-case letter or digit, then lower-case letters, digits and hyphens.
+#: `scripts/yard.py create` refuses any other name, and every reader of the
+#: relayed merge sentence (`MERGE_SENTENCE` in scripts/herdr-relay.py,
+#: `_hc_relay_re()` in .claude/hooks/_dispatch.py, `_relay_words()` in
+#: scripts/utils/checkpoint_autonomy.py) accepts exactly it. No `.` or `_`:
+#: MEASURED 2026-12-12, none of the 446 yard names in main's merge subjects
+#: holds either, and herdr-core cannot type `_`. No upper case: herdr-core types
+#: none, and only a Herdr TUI workspace id (`w4Z`), never a branch, held one.
+#: The release gate's carve-out (`_RELAY_MERGE_SENTENCE_RE`) is a neutraliser,
+#: not an acceptor, and deliberately consumes a WIDER token; it must consume
+#: every name of this alphabet whole (tests/test_yard_containment.py).
+YARD_BRANCH = r"[a-z0-9][a-z0-9-]*"
+YARD_BRANCH_RE = re.compile(YARD_BRANCH)
+#: herdr-core's terminal-name limit, which a coded branch also is (HOS-392).
+HC_NAME_MAX = 32
 #: An argument that is a bare code, e.g. `w100`.
 CODE_RE = re.compile(r"^w[0-9]+$")
 #: A branch (or slug) that already carries a code.

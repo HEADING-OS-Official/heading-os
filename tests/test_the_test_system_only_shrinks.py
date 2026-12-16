@@ -87,6 +87,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils import test_tree  # noqa: E402
+from scripts.canopus_check import git_child_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 BUDGET = "scripts/check-test-budget.py"
@@ -140,7 +141,7 @@ def ceilings() -> tuple[str, ...]:
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=str(repo), check=True,
-                   capture_output=True, text=True, timeout=120)
+                   capture_output=True, text=True, timeout=120, env=git_child_env())
 
 
 def _fixture(tmp_path: Path) -> Path:
@@ -206,8 +207,9 @@ def test_every_ceiling_the_gate_declares_actually_refuses(ceilings, tmp_path):
     """
     repo = _fixture(tmp_path)
     unenforced: list[str] = []
+    original = _budget(repo)
     for key in ceilings:
-        budget = _budget(repo)
+        budget = dict(original)
         budget[key] -= 1
         (repo / "config/test-budget.json").write_text(
             json.dumps(budget, indent=2) + "\n", encoding="utf-8")

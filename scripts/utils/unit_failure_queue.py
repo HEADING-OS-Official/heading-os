@@ -5,11 +5,18 @@ with the decision that a 10-minute grouping window still meets "at once" (M004
 item 3). Six units failing within 23 minutes used to send six messages; now
 `scripts/unit-failure-alert.py` QUEUES each failure here while the daemon
 watchdog is running, and the watchdog, which already runs a pass every two
-minutes and sends alerts, is the only process that DRAINS the queue: once the
+minutes and sends alerts, DRAINS the queue on its own pass: once the
 oldest entry is `DRAIN_AGE_S` old, every queued entry goes out as one alert.
 With a two-minute pass the oldest failure waits at most 10 minutes. When the
 watchdog is not running, the unit-failure alert sends directly as before, so a
 first failure alert is delayed at most by the grouping and never dropped.
+
+One more drain since HOS-549: an alert run that sends directly because no
+watchdog pass is recent (or because the failed unit is the watchdog) also
+sends whatever is still queued, `drain(..., force=True)`. Before that, a
+failure queued shortly before the watchdog stopped waited, unseen, until a
+watchdog pass ran again. What is left: with the watchdog stopped and no
+further unit failing, no process runs that could send a queued entry.
 
 State, under the runtime address `runtime:unit-failure-alert/state`:
 
@@ -207,8 +214,12 @@ def build_message(entries: list[dict]) -> tuple[str, str]:
     return fit(_units_summary(units), detail)
 
 
-def drain(send: Callable[[str, str], bool], now: datetime) -> int:
+def drain(send: Callable[[str, str], bool], now: datetime, *, force: bool = False) -> int:
     """Send every queued failure as one alert once the oldest is DRAIN_AGE_S old.
+
+    With `force`, whatever is queued is sent now, whatever its age: for the
+    alert script's direct send, which runs when no watchdog pass is recent, so
+    nothing else would send these entries (HOS-549).
 
     Returns how many entries were sent, 0 when nothing was due, the lock was
     not held or `send` returned False (the entries stay for the next pass). The
@@ -232,7 +243,7 @@ def drain(send: Callable[[str, str], bool], now: datetime) -> int:
             # An unreadable time counts as due: the loud direction.
             return float("inf") if at is None else (now - at).total_seconds()
 
-        if not any(age(e) >= DRAIN_AGE_S for e in entries):
+        if not force and not any(age(e) >= DRAIN_AGE_S for e in entries):
             return 0
         entries.sort(key=age, reverse=True)
         summary, detail = build_message(entries)

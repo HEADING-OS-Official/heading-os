@@ -390,18 +390,37 @@ def print_verbose(metrics):
         print(f"  {d['company']:40s}  {stage_display:12s}  {val:>12s}  weighted: {wval:>12s}")
 
 
+# The two lines by which the block `generate_summary` writes is recognised: the
+# first row of its table, and the start of its closing note (both variants).
+SUMMARY_TABLE_HEADER = "| Metric | Value |"
+SUMMARY_NOTE_PREFIX = "> Auto-generated totals."
+
+
 def replace_summary_block(content: str, summary_text: str) -> str:
-    """Swap the "## Pipeline Summary" section for a fresh one, losing nothing.
+    """Swap the block this tool wrote under "## Pipeline Summary" for a fresh one.
 
-    The section ends where the next one begins -- the next top-level heading, or
-    the `---` rule that precedes it -- and only at end-of-file when the summary
-    genuinely IS the last section.
+    Only lines the tool itself writes are replaced, and the end of the block is
+    found by their shape, never by the next heading:
 
-    Until 2026-08-23 the boundary was a lookahead naming two specific headings
-    with `\\Z` as the fallback. Rename or reorder either heading and the lazy body
-    ran to the end of the file, so a routine `--update` silently deleted every
-    section below the summary. The heading names were never the boundary; the
-    next heading is.
+    1. the heading line `## Pipeline Summary`;
+    2. then, after any empty lines, the table: it counts only when its first
+       line is `| Metric | Value |`, and it runs for as long as lines start
+       with `|`;
+    3. then, after any empty lines, one line that starts with
+       `> Auto-generated totals.`.
+
+    The block ends directly after the last of these that is present. A step
+    that is absent ends it earlier, and the empty lines before an absent step
+    are not part of it: a heading followed by a table that is not the tool's
+    is a block of one line. Everything after the block is returned byte for
+    byte, whatever it is: a `---` rule, a heading of any level, a table, text.
+
+    Until HOS-536 the block ran to the next line starting with `## `, or to the
+    end of the file when there was none, so a file whose deal tables sat under
+    `###` headings or under no heading lost them on a routine `--update`, and a
+    line written by hand between the summary and the next `## ` heading was
+    replaced with it. Known limit: a pipe row placed directly under the tool's
+    table, with no line between, is read as part of that table.
     """
     start = re.search(r"^## Pipeline Summary[ \t]*$", content, flags=re.M)
     if start is None:
@@ -412,16 +431,23 @@ def replace_summary_block(content: str, summary_text: str) -> str:
             return content[:at] + "\n" + summary_text + content[at:]
         return summary_text + "\n" + content
 
-    nxt = re.search(r"^## ", content[start.end():], flags=re.M)
-    if nxt is None:
-        end = len(content)                       # the summary really is last
-    else:
-        end = start.end() + nxt.start()
-        # Give back the `---` rule and blank lines that belong to the NEXT
-        # section, so the replacement does not swallow its separator.
-        tail = content[:end]
-        stripped = tail.rstrip()
-        end = len(stripped) - len("---") if stripped.endswith("---") else len(stripped)
+    lines = content[start.start():].splitlines(keepends=True)
+
+    def skip_blank(i: int) -> int:
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        return i
+
+    used = 1                                     # the heading line
+    i = skip_blank(1)
+    if i < len(lines) and lines[i].strip() == SUMMARY_TABLE_HEADER:
+        while i < len(lines) and lines[i].lstrip().startswith("|"):
+            i += 1
+        used = i
+        i = skip_blank(i)
+        if i < len(lines) and lines[i].startswith(SUMMARY_NOTE_PREFIX):
+            used = i + 1
+    end = start.start() + sum(len(line) for line in lines[:used])
     return content[:start.start()] + summary_text + content[end:]
 
 

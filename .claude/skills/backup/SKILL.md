@@ -1,24 +1,27 @@
 ---
 name: backup
 disable-model-invocation: true
-description: Backup the entire workspace to GitHub. EXPLICIT INVOCATION ONLY - never auto-trigger from natural language.
-argument-hint: "(no arguments)"
+description: Backup the entire workspace to GitHub, or with the argument pull fast-forward both clones from GitHub and push nothing. EXPLICIT INVOCATION ONLY - never auto-trigger from natural language.
+argument-hint: "[pull]"
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
-  version: "1.4"
-allowed-tools: "Bash(.venv/bin/python scripts/push-all.py:*)"
-model: haiku
+  version: "1.5"
+allowed-tools: "Bash(.venv/bin/python scripts/push-all.py:*), Bash(git -C * pull --ff-only)"
 x-heading-capability:
   what: >
     Commits the engine and the data repository and pushes both to their private
     GitHub origin/main through `scripts/push-all.py`, so the workspace is backed
-    up off-machine.
+    up off-machine. With the argument pull it fast-forwards both clones from
+    GitHub instead, and commits and pushes nothing.
   how: >
-    Explicit invocation only - type /backup (no arguments); never auto-triggers.
-    It runs `scripts/push-all.py` and reports what each repository pushed.
+    Explicit invocation only - type /backup; never auto-triggers. With no
+    argument it runs `scripts/push-all.py` and reports what each repository
+    pushed. /backup pull runs `git pull --ff-only` on the engine clone and on
+    the data repository and shows each result.
   when: >
-    Use to save the whole workspace to GitHub.
+    Use to save the whole workspace to GitHub, and with pull to fetch the
+    latest engine and data before a session.
 x-heading-routing:
   category: Operations
   triggers:
@@ -28,6 +31,8 @@ x-heading-routing:
   router: manual
 ---
 Backup the entire workspace to GitHub.
+
+One argument exists. With no argument this skill backs up, by every section below except the last. With `pull` it only pulls: follow the section `## pull` at the end of this file and no other section. With any other argument, say that `pull` is the only argument, and stop.
 
 ## CEO two-part topology (engine + data): use `push-all.py`
 
@@ -50,9 +55,10 @@ pushes the rebuildable index, which sits in the gitignored
 runtime address `runtime:memory-index/cache`. The DATA overlay is pushed FIRST. The engine's pre-push hook runs the full suite inside the push, and data
 is the only half that cannot be reconstructed.
 
-**The operator typing `/backup` is the authorisation for this commit and push,
-and nothing else is.** The skill carries `disable-model-invocation: true`, so the
-model cannot reach it. Never commit or push on a message that did not invoke it.
+**The operator typing `/backup` with no argument is the authorisation for this
+commit and push, and nothing else is.** `/backup pull` authorises neither. The
+skill carries `disable-model-invocation: true`, so the model cannot reach it.
+Never commit or push on a message that did not invoke it.
 
 **Exit `3` means at least one repository was skipped. Read the HEADLINE, not the
 code, because it has two shapes and they mean opposite things to the operator.**
@@ -99,3 +105,26 @@ secret scan and the `[0 0]` verification.
 Important:
 - Commit messages carry no `Co-Authored-By` trailer, in any form. Strip one from a prepared message before committing.
 - Never pass `--no-verify`.
+
+## pull
+
+`/backup pull` fetches. It commits nothing and pushes nothing, and it runs none of the commands of the sections above. The typed command contains the word `backup`, and the release gate accepts that word as permission to push. So this section alone keeps a pull from becoming a push: after step 2, stop. To back up, the operator types `/backup` with no argument. `/sync` is the short name of this form.
+
+1. Resolve the engine root (the workspace you launched from) and the data root
+   (the `.heading-os-data` sibling, or `HEADING_OS_DATA` if set).
+2. Run `git -C <engine-root> pull --ff-only` and
+   `git -C <data-root> pull --ff-only`. Show each result. Fast-forward only, so a
+   divergent local history surfaces as a plain error instead of an implicit merge.
+3. If a pull fails, explain plainly and suggest a fix:
+   - `git pull` non-fast-forward: "Local history diverged - reconcile manually
+     (`git -C <root> status`) before pulling again; /backup pull will not force or merge."
+   - Git auth: "GH_TOKEN missing or expired - check the engine `.env`."
+
+Never:
+
+- Never delete files as part of a pull.
+- Never force, merge, rebase or reset to make a pull succeed, and never pass `--no-verify`.
+
+First-run record recovery after a clean deploy is a separate one-shot:
+`.venv/bin/python scripts/import-legacy-records.py --from <old-records-path>` (local,
+non-destructive). It is not part of a pull.

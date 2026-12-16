@@ -30,6 +30,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -61,11 +62,10 @@ JUDGE_INSTRUCTION = (
 # the order the collision map prints.
 OVERLAP_CLUSTERS: dict[str, tuple[str, ...]] = {
     "recall": ("recall", "census", "odin", "zk"),
-    "email": ("email-draft", "email-respond", "follow-up", "ceo-to-ceo",
-              "corporate-letter"),
+    "email": ("email-draft", "corporate-letter"),
     "handover": ("handover", "clear-handover", "second-wind"),
     "status": ("dashboard", "next", "prime"),
-    "intel": ("osint", "competitor-intel", "market-brief", "meeting-prep"),
+    "intel": ("osint", "meeting-prep"),
     "corporate": ("corporate-letter", "proposal", "partnership-doc",
                   "official-doc", "xpager"),
 }
@@ -354,11 +354,16 @@ class CompetitiveSnapshot:
     the triggers.json of every selected skill that contributed cases. The
     prompt, the vocabulary and the cases are all derived from these bytes, and
     the provenance check compares these bytes, not the disk after the fact.
+
+    `closed` names every skill whose SKILL.md sets `disable-model-invocation:
+    true`. Such a skill is not in the listing, so no case that expects it can
+    be measured, and its triggers.json is neither read nor sent (HOS-574).
     """
     router_text: str
     listing: tuple[tuple[str, str], ...]
     cases_by_skill: dict[str, list[dict]]
     captured: dict[Path, bytes] = field(repr=False)
+    closed: tuple[str, ...] = ()
 
     @property
     def vocabulary(self) -> set[str]:
@@ -385,6 +390,7 @@ def competitive_snapshot(router_file: Path, skills: list[str]) -> CompetitiveSna
     raw = read_no_follow(router_file)
     captured[router_file] = raw
     listing: list[tuple[str, str]] = []
+    closed: list[str] = []
     for skill_dir in sorted(SKILLS_DIR.iterdir()):
         skill_md = skill_dir / "SKILL.md"
         if not skill_dir.is_dir() or not skill_md.is_file():
@@ -400,11 +406,14 @@ def competitive_snapshot(router_file: Path, skills: list[str]) -> CompetitiveSna
             raise InvalidSkillMetadata(
                 f"{skill_md}: disable-model-invocation is {flag!r}, not a boolean")
         if flag:
+            closed.append(skill_dir.name)
             continue
         captured[skill_md] = body
         listing.append((skill_dir.name, description_from_text(text)))
     cases_by_skill: dict[str, list[dict]] = {}
     for name in skills:
+        if name in closed:
+            continue
         path = SKILLS_DIR / name / "triggers.json"
         if not path.is_file():
             continue
@@ -416,7 +425,7 @@ def competitive_snapshot(router_file: Path, skills: list[str]) -> CompetitiveSna
             captured[path] = body
             cases_by_skill[name] = cases
     return CompetitiveSnapshot(raw.decode("utf-8"), tuple(listing),
-                               cases_by_skill, captured)
+                               cases_by_skill, captured, tuple(closed))
 
 
 def competitive_system_text(router_text: str,
@@ -538,10 +547,17 @@ def dirty_sources() -> list[str]:
     # differing only by that byte come back as two records in bytes mode and as
     # one under `text=True`. The refusal has to NAME a file the operator can
     # open, and a translated name is not that file.
-    proc = subprocess.run(
-        ["git", "status", "--porcelain", "-z", "--no-renames", "--", *rel],
-        cwd=str(ROOT), capture_output=True, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "-z", "--no-renames", "--", *rel],
+            cwd=str(ROOT), capture_output=True, check=False,
+        )
+    except OSError as exc:
+        # git could not be run at all: the same "git cannot answer" as a
+        # failing status, so the same [] the docstring promises, said.
+        print(f"router_payload: git could not be run ({exc}); no source reported dirty",
+              file=sys.stderr)
+        return []
     if proc.returncode != 0:
         return []
     decoded = proc.stdout.decode("utf-8", "surrogateescape")

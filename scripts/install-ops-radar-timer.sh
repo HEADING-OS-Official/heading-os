@@ -7,7 +7,7 @@
 #
 # Renders scripts/templates/systemd/ops-radar.{service,timer} (substituting
 # {{WORKSPACE}}, {{PYTHON}}, {{TZ}}, {{TOOLPATH}}) into ~/.config/systemd/user/, then enables the
-# daily timer. The timer fires 08:00 in the configured timezone (HEADING_OS_TZ,
+# daily timer. The timer fires 07:50 in the configured timezone (HEADING_OS_TZ,
 # default UTC) independent of any Claude Code session and runs
 # scripts/ops-radar-notify.py, which auto-heals Tier-A (restarts the model server
 # only when it is a declared Ollama, otherwise names the program and host to
@@ -78,14 +78,9 @@ for unit in ops-radar.service ops-radar.timer; do
         -e "s|{{TOOLPATH}}|${TOOL_PATH}|g"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd
-# that rejects the trailing timezone, rather than failing opaquely at enable).
-if ! systemd-analyze calendar "*-*-* 08:00:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/ops-radar.timer to 'OnCalendar=*-*-* 08:00' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/ops-radar.timer" "$TZ_VALUE" ops-radar.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now ops-radar.timer

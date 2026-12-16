@@ -494,11 +494,14 @@ components:
       cmd: '. "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use --silent default >/dev/null 2>&1 && npm ls -g --depth=0 @marp-team/marp-cli'
 
   pen-cli:
-    tier: notify
+    # Frozen by the operator's decision of 2026-12-07: watched only and never
+    # applied, because its telemetry cannot be switched off or verified off (the
+    # evidence line below). Uninstalling it is not part of that decision.
+    tier: observed
     display: Pencil CLI (npm)
     telemetry:
       kind: unknown
-      evidence: "@pen.dev/cli 0.3.17 (author High Agency, Inc., UNLICENSED), obfuscated bundle dist/index.mjs, read by HELM 2026-11-23: it carries an event buffer flushed over RPC ('analytics.flush.error'), a 'get-device-id' call, 'sceneManager.telemetry' calls and the analytics RPCs 'GetUserAnalytics' and 'GetTeamAnalytics' under the 'aiserver.v1' namespace, and it names the host 'api2.cursor.sh'. The only environment variables it reads are PEN_API_BASE, PEN_AGENT_API_KEY and PENCIL_CURSOR_HTTP*; no opt-out variable was found. No workspace code calls pen-cli. Keeping it frozen or uninstalling it is the operator's decision."
+      evidence: "@pen.dev/cli 0.3.17 (author High Agency, Inc., UNLICENSED), obfuscated bundle dist/index.mjs, read by HELM 2026-11-23: it carries an event buffer flushed over RPC ('analytics.flush.error'), a 'get-device-id' call, 'sceneManager.telemetry' calls and the analytics RPCs 'GetUserAnalytics' and 'GetTeamAnalytics' under the 'aiserver.v1' namespace, and it names the host 'api2.cursor.sh'. The only environment variables it reads are PEN_API_BASE, PEN_AGENT_API_KEY and PENCIL_CURSOR_HTTP*; no opt-out variable was found. No workspace code calls pen-cli. Frozen by the operator's decision of 2026-12-07 (HOS-520)."
     current:
       via: shell
       cmd: '. "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use --silent default >/dev/null 2>&1 && npm ls -g --depth=0 --json @pen.dev/cli'
@@ -506,11 +509,6 @@ components:
     latest:
       via: npm
       package: "@pen.dev/cli"
-    apply:
-      cmd: '. "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use --silent default >/dev/null 2>&1 && npm install -g @pen.dev/cli@latest'
-      rollback_cmd: '. "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use --silent default >/dev/null 2>&1 && npm install -g @pen.dev/cli@{prev}'
-    health:
-      cmd: '. "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use --silent default >/dev/null 2>&1 && npm ls -g --depth=0 @pen.dev/cli'
 
   npm:
     tier: notify
@@ -1140,12 +1138,16 @@ components:
     # scripts/updaters/hindsight_plugin_update.py packs the npm release into
     # scratch and refuses it unless its sha512 equals the registry's
     # `dist.integrity`; a release that changes hooks/hooks.json is refused and
-    # reported, because a new hook set needs a human look. Otherwise the
-    # installed directory and the skill file are kept under dated backup
-    # names, the package replaces them, the install origin is carried over and
-    # ~/.hindsight/coding-agent.json is never touched. Safe because every hook
-    # script must pass `node --check`, and otherwise the backups are put back
-    # and the operator is notified.
+    # reported, because a new hook set needs a human look. A release whose
+    # skill files sit in a layout the script does not know is refused and
+    # reported the same way. Otherwise the installed directory and each skill
+    # file the release replaces are kept under dated backup names, the package
+    # replaces them, the install origin is carried over and
+    # ~/.hindsight/coding-agent.json is never touched. A release that does not
+    # carry a plugin script the hooks in the user settings run is refused and
+    # reported too. Safe because every hook script, and every plugin script
+    # the user settings run, must pass `node --check`, and otherwise the
+    # backups are put back and the operator is notified.
     tier: auto
     display: Hindsight coding-agents plugin
     telemetry:

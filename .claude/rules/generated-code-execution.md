@@ -7,7 +7,7 @@ paths:
 
 # Executing Model-Written Code - the /census carve-out
 
-Last Updated: 2026-08-13
+Last Updated: 2026-10-25
 Last Verified: 2026-08-13
 
 Path-scoped rule. Loads when work touches the `/census` engine, its sandbox, or

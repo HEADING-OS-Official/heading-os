@@ -1,4 +1,4 @@
-<!-- version: 1.1.0 | last-updated: 2026-10-29 -->
+<!-- version: 1.2.0 | last-updated: 2026-12-07 -->
 # Voss Negotiation Principles - Universal Communication Layer
 
 Last Verified: 2026-05-15
@@ -9,16 +9,12 @@ Christopher Voss's tactical empathy methodology applies to ALL outgoing communic
 
 When drafting any communication on the operator's behalf:
 
-- **Label before logic.** Acknowledge the recipient's likely emotional state or concerns before your point: "It sounds like..." before "Here's what we propose..."
-- **Calibrated questions over demands.** "How would you like to...?" or "What would work best for you?", not "You need to..."
-- **Seek "That's Right", not "Yes".** Frame summaries that show you understand their world, not just their words.
-- **Accusation audit for sensitive topics.** When delivering bad news, pushing back or making a difficult ask, preemptively address what they might be thinking negatively.
 - **Precise numbers.** Never use round numbers in pricing, timelines or terms: $347,850 not $350,000; 17 days not "a couple weeks."
-- **Never split the difference.** Compromise is lazy; find creative solutions that give both sides what they actually need.
+- **Everything else** (labels, calibrated questions, "That's Right", the accusation audit, never splitting the difference): read the reference below before drafting a sensitive or high-stakes message.
 
 ## The two playbooks (on demand)
 
 - **Preparing a meeting or call** (counterpart negotiator type, accusation-audit items, three calibrated questions, hidden Black Swans): `/meeting-prep` and `/voss` run it; the checklist is in `reference/voss-negotiation.md`.
-- **Facing resistance**, in this order: label the emotion, ask a calibrated question, mirror their key words and pause, summarize toward "That's Right".
+- **Facing resistance:** the four steps and their order are in `reference/voss-negotiation.md` § Facing resistance: the order.
 
 Full framework: `reference/voss-negotiation.md`

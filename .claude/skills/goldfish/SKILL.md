@@ -1,17 +1,10 @@
 ---
 name: goldfish
 description: >
-  Zero-context review of one artifact. Dispatches the read-only `goldfish`
-  agent, which starts without this conversation, without the instruction files
-  and without memory, and reads only the artifact and a written standard.
-  Modes: plan (a plan before approval), reader (would a stranger act on it
-  correctly: a yard brief, a handoff, a report, a proposal or tender answer),
-  ready (Zero-Decision Rule for a brief or an execution plan), proposal (the
-  Heilmeier catechism for an initiative, investment or business decision),
-  drift (a document's claims about the present against the code), code (a
-  diff, blind to its intent). The author then triages each finding as FIX, CONTEST or
-  ESCALATE. Use when the user says "goldfish", "fresh-eyes review", "cold
-  read", "would a stranger understand this". Do NOT use
+  Zero-context review of one artifact by the read-only `goldfish` agent, which
+  reads only the artifact and a written standard. Modes: plan, reader, ready,
+  proposal, drift, code. Use when the user says "goldfish", "fresh-eyes review",
+  "cold read", "would a stranger understand this". Do NOT use
   for a principal review gate with refutation (use /scrutinize), for outside
   model opinions (use /council), or for structure edits to a draft (use
   /editorial-review).
@@ -43,11 +36,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # /goldfish - zero-context review
 
@@ -129,7 +118,7 @@ the whole report.
 
 ## Voice
 
-Write findings as statements. Use hyphens, never double dashes. Follow
+Write findings as statements. No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`). Follow
 `.claude/rules/terminology.md` in prose that reaches the operator.
 
 ## NEVER

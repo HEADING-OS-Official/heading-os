@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.utils.secret_patterns import REQUIRED_SUBSTRING, iter_patterns
 
@@ -71,6 +72,7 @@ RULE_FLOOR = 17
 # case read its sample out of the gate instead of restating a key header here.
 PEM_RULE = "PEM private key"
 MARKDOWN_LABEL_RULE = "Plaintext password in markdown"
+ENV_ASSIGNMENT_RULE = "Password in environment variable assignment"
 
 # Characters a generated sample draws on where a rule allows a choice. Chosen to
 # carry the workspace's grep sentinel, so every byte this file writes to disk is
@@ -242,9 +244,14 @@ def test_the_pem_rule_fires_on_a_header_and_not_from_inside_a_longer_token(
     either lookaround removed on its own, a dash added to either lookaround,
     and the leading class narrowed to letters.
 
+    HOS-566 (2026-12-11): three header kinds the rule did not know, built from the
+    generated sample's own delimiters, were passed before the fix (this
+    function's second red half).
+
     NOT CLAIMED. Nothing about the embedded copy of this rule in
     `.claude/hooks/_dispatch.py`, which is a separate wall edited by hand in the
-    same change and driven by nothing here.
+    same change and driven by nothing here; its text is held equal to this one
+    by the list comparison in the environment-password function.
     """
     matching = [s for description, s in samples if description == PEM_RULE]
     assert len(matching) == 1, (
@@ -261,11 +268,17 @@ def test_the_pem_rule_fires_on_a_header_and_not_from_inside_a_longer_token(
     # same header against one more delimiter dash on either side. A dash is the
     # literal's OWN delimiter, so it is deliberately not in either lookaround,
     # and these two cases are what stop it being added there later.
+    lead = sample[:sample.index("BEGIN ") + len("BEGIN ")]
+    tail = sample[sample.rindex("KEY") + len("KEY"):]
+    kinds = tuple((label, lead + kind + "PRIVATE " + "KEY" + extra + tail)
+                  for label, kind, extra in (("a DSA header", "DSA ", ""),
+                                             ("an encrypted header", "ENCRYPTED ", ""),
+                                             ("a PGP header", "PGP ", " BLOCK")))
     missed = [label for label, text in (
         ("on its own line", sample + "\nZZQXsyntheticbodyZZQX"),
         ("with a sixth leading dash", "-" + sample),
         ("with a sixth trailing dash", sample + "-"),
-    ) if verdict(text) != 1]
+    ) + kinds if verdict(text) != 1]
     assert not missed, (
         "the gate passed a file carrying the key header shape this rule exists "
         "for: " + ", ".join(missed))
@@ -391,9 +404,258 @@ def test_the_gate_is_registered_in_the_config_that_arms_it(samples):
 
     Registration only. Whether the registration's `files:` pattern selects
     anything is `scripts/check-gate-integrity.py`'s, and it runs on every commit.
+
+    The config is PARSED and the hooks that run the gate are counted (HOS-545).
+    Until then this searched the file's text for the script's name, which also
+    stands in two comments there. MEASURED 2026-12-08 on scratch copies of the
+    config: the old assertion passed with the hook removed, with its `entry:`
+    line commented out, and with the hook registered twice.
     """
-    config = CONFIG.read_text(encoding="utf-8")
-    assert "secret-scanner.py" in config, (
-        f"secret-scanner.py is not registered in {CONFIG.name}, so nothing runs "
-        f"it at commit time and the cases above prove only that the gate exists "
-        f"on disk")
+    parsed = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    found = [hook.get("id") for repo in parsed.get("repos") or []
+             for hook in repo.get("hooks") or []
+             if "scripts/secret-scanner.py" in str(hook.get("entry", "")).split()]
+    assert len(found) == 1, (
+        f"{len(found)} hook(s) in {CONFIG.name} have an entry that runs "
+        f"scripts/secret-scanner.py ({found}); exactly one is expected. With "
+        f"none, nothing runs the gate at commit time and the cases above prove "
+        f"only that the gate exists on disk")
+
+
+def test_the_environment_password_rule_refuses_a_quoted_or_punctuated_value_in_both_copies(
+        samples, tmp_path, monkeypatch):
+    """HOS-532: a quoted password, or one with punctuation early in it, is refused.
+
+    Until HOS-532 the rule read a value only when its first eight characters
+    came from a class with no quote, dot, slash, colon, comma, parenthesis,
+    question mark or tilde in it, so a password written in quotes passed the
+    commit gate and the write gate. Eleven of the twelve refused cases below
+    were seen passing both walls before the fix, which is this function's red
+    half; the unquoted one was refused before and after.
+
+    BOTH COPIES ARE DRIVEN, through their real entry points: the scanner as a
+    subprocess, asserted by exit code, and `check_prevent_secrets` in
+    `.claude/hooks/_dispatch.py`, loaded by path, asserted by its verdict. And
+    the two lists are compared, entry by entry and in order: since the
+    2026-09-21 test-suite split nothing did, so an edit made in one copy only
+    was caught by a reader or not at all.
+
+    THE VARIABLE NAME IS NOT WRITTEN DOWN. It is read out of the sample the
+    module fixture generated from this rule's own compiled form. Every value
+    is invented, carries the grep sentinel and is joined from pieces at run
+    time, so no line of this file is a line the rule matches.
+
+    The honest half comes first and holds before and after: an empty value, a
+    short one, a placeholder behind a quote, a shell reference, a lookup in
+    code.
+
+    NOT CLAIMED. Nothing about the redactor, the dossier, or how narrowly the
+    rule fires beyond these cases. An unquoted dollar-name, a bare name and a
+    call whose name alone has eight characters were refused before this
+    change and still are; none is driven here.
+    """
+    import importlib.util
+
+    from scripts.utils.secret_patterns import SECRET_PATTERNS
+
+    monkeypatch.syspath_prepend(str(ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "heading_dispatch_secret_rules",
+        ROOT / ".claude" / "hooks" / "_dispatch.py")
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    hook.WORKSPACE = ROOT
+
+    engine = [(p.pattern, p.flags, d) for p, d in SECRET_PATTERNS]
+    embedded = [(p.pattern, p.flags, d) for p, d in hook.SECRET_PATTERNS]
+    assert len(engine) >= RULE_FLOOR
+    drifted = sorted({row[2] for row in set(engine) ^ set(embedded)})
+    assert engine == embedded, (
+        "the rule list embedded in .claude/hooks/_dispatch.py is not the list "
+        "in scripts/utils/secret_patterns.py, in text, flags or order, so the "
+        f"write gate and the commit gate refuse different shapes: {drifted}")
+    assert hook.REQUIRED_SUBSTRING == REQUIRED_SUBSTRING, (
+        "the two copies of the prefilter table differ")
+
+    matching = [s for description, s in samples
+                if description == ENV_ASSIGNMENT_RULE]
+    assert len(matching) == 1, (
+        f"the gate carries {len(matching)} rules described "
+        f"{ENV_ASSIGNMENT_RULE!r}; this function drives exactly one and tests "
+        f"nothing at any other count")
+    name = matching[0].split("=", 1)[0].strip()
+    assert name and name.replace("_", "").isalnum(), (
+        "no variable name could be read out of the generated sample")
+
+    core = "zzqx" + "7Q" * 6
+    lead = "7Q"
+    probe = tmp_path / "planted.txt"
+
+    def line(value: str) -> str:
+        return name + "=" + value + "\n"
+
+    def gate(text: str) -> subprocess.CompletedProcess:
+        probe.write_text(text, encoding="utf-8")
+        return _run(str(probe))
+
+    def hook_blocks(text: str) -> bool:
+        verdict = hook.check_prevent_secrets({
+            "tool_name": "Write", "cwd": str(tmp_path),
+            "tool_input": {"file_path": str(probe), "content": text}})
+        return bool(verdict) and verdict.get("decision") == "block"
+
+    passed = [
+        ("an empty value", ""),
+        ("empty quotes", '""'),
+        ("a short value", core[:7]),
+        ("a short quoted value", '"' + core[:7] + '"'),
+        ("a short punctuated value", lead + "." + "zzqx"),
+        ("a double-quoted placeholder", '"' + "your-zzqx-value" + '"'),
+        ("a single-quoted placeholder", "'" + "changeme" + "'"),
+        ("a placeholder before a full stop", "placeholder-zzqx" + "."),
+        ("a quoted variable reference", '"' + "$" + "ZZQX_OTHER_NAME" + '"'),
+        ("a short variable reference", "$" + "ZZQX"),
+        ("a brace reference", "$" + "{ZZQX_OTHER_NAME}"),
+        ("a quoted brace reference", '"' + "$" + "{ZZQX_OTHER_NAME}" + '"'),
+        ("a command substitution", "$" + "(zzqx-tool --show)"),
+        ("an environment lookup", "os.environ[" + '"ZZQX_NAME"' + "]"),
+        ("a function lookup", "os.getenv(" + '"ZZQX_NAME"' + ")"),
+        ("an attribute", "cfg.zzqx_value"),
+        ("a short call", "getpass()"),
+    ]
+    assert len(passed) == 17
+    honest = gate("".join(line(value) for _label, value in passed))
+    wrongly_blocked = [label for label, value in passed
+                       if hook_blocks(line(value))]
+    assert honest.returncode == 0 and not wrongly_blocked, (
+        "a line that holds no password was refused. The commit gate, over all "
+        f"seventeen honest lines in the order listed:\n{honest.stdout}\n"
+        f"{honest.stderr}\nThe write gate blocked: {wrongly_blocked}")
+
+    refused = [
+        ("unquoted", core),
+        ("double-quoted", '"' + core + '"'),
+        ("single-quoted", "'" + core + "'"),
+        ("quoted, a marker word and then a real tail",
+         '"' + "changeme" + core + '"'),
+        ("a marker word, a full stop and then a real tail",
+         "example" + "." + lead + core),
+    ] + [(f"punctuated with {mark!r}", lead + mark + core)
+         for mark in "./:,(?~"]
+    assert len(refused) == 12
+    missed_by_gate = [label for label, value in refused
+                      if gate(line(value)).returncode != 1]
+    missed_by_hook = [label for label, value in refused
+                      if not hook_blocks(line(value))]
+    probe.unlink(missing_ok=True)
+    assert not missed_by_gate and not missed_by_hook, (
+        "a password-shaped value passed. The commit gate passed: "
+        f"{missed_by_gate}. The write gate passed: {missed_by_hook}")
+
+
+def test_the_write_gate_scans_a_path_that_climbs_out_of_an_exempt_directory(
+        samples, tmp_path, monkeypatch):
+    """HOS-541: `..` after an exempt directory no longer carries the exemption.
+
+    Until HOS-541 `_secrets_path_allowed` in `.claude/hooks/_dispatch.py`
+    exempted a path by its opening characters, with backslashes folded and
+    nothing else collapsed. A path that began in the fixture directory or the
+    session directory of this checkout and then climbed out with `..` was
+    never scanned, while the file written lay outside that directory. The six
+    refused cases below were all seen passing the write gate before the fix,
+    which is this function's red half.
+
+    The write gate is driven through its entry, `check_prevent_secrets`,
+    loaded by path and asserted by its verdict. It only decides: no file named
+    here is created. The planted line is the one the neighbouring function
+    builds, the variable name read out of the generated sample and an invented
+    value joined from pieces, so no line of this file is a line a rule matches.
+
+    The honest half comes first and holds before and after: a real fixture, a
+    climb that stays inside the fixture directory, a session file, and an
+    environment file reached through a climb.
+
+    HOS-566 (2026-12-11): a relative path is judged where the session stands; the
+    three relative cases from another directory, or from none, were exempt
+    before the fix. A `~/` path written from inside the fixture directory was
+    scanned on main and exempt in the first draft of that fix, which joined it
+    onto the cwd (found by /security-review); a leading `~` is now expanded
+    first, as the harness expands it.
+
+    NOT CLAIMED. Nothing about a symbolic link (the collapse is lexical), the
+    commit gate (it reads files, not paths), or the crashed-wall repair door,
+    which shares the collapse and is not driven here.
+    """
+    import importlib.util
+
+    monkeypatch.syspath_prepend(str(ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "heading_dispatch_secret_paths",
+        ROOT / ".claude" / "hooks" / "_dispatch.py")
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    hook.WORKSPACE = ROOT
+
+    matching = [s for description, s in samples
+                if description == ENV_ASSIGNMENT_RULE]
+    assert len(matching) == 1, (
+        f"the gate carries {len(matching)} rules described "
+        f"{ENV_ASSIGNMENT_RULE!r}; this function plants exactly one sample "
+        f"and tests nothing at any other count")
+    name = matching[0].split("=", 1)[0].strip()
+    planted = name + "=" + "zzqx" + "7Q" * 6 + "\n"
+    here = ROOT.as_posix()
+
+    def hook_blocks(path: str, cwd: str | None = None) -> bool:
+        verdict = hook.check_prevent_secrets({
+            "tool_name": "Write", "cwd": str(tmp_path) if cwd is None else cwd,
+            "tool_input": {"file_path": path, "content": planted}})
+        return bool(verdict) and verdict.get("decision") == "block"
+
+    assert hook_blocks(here + "/config/zzqx-planted.yaml"), (
+        "the planted line is not refused in an ordinary file of this "
+        "checkout, so nothing below tests anything")
+
+    exempt = [
+        ("a fixture", here + "/tests/security/zzqx-fixture.py"),
+        ("a fixture, relative", "tests/security/zzqx-fixture.py"),
+        ("a climb that stays inside the fixture directory",
+         here + "/tests/security/sub/../zzqx-fixture.py"),
+        ("a session file", here + "/.sessions/zzqx-session.json"),
+        ("an environment file reached through a climb", here + "/sub/../.env"),
+    ]
+    assert len(exempt) == 5
+    wrongly_blocked = [label for label, path in exempt
+                       if hook_blocks(path, here if label == "a fixture, relative" else None)]
+    assert not wrongly_blocked, (
+        f"a path the write gate exempts was refused: {wrongly_blocked}")
+
+    climbing = here + "/tests/security/../../config/zzqx-planted.yaml"
+    scanned = [
+        ("the fixture directory, then two climbs into config", climbing),
+        ("the same path with backslashes", climbing.replace("/", "\\")),
+        ("the same path, relative",
+         "tests/security/../../config/zzqx-planted.yaml"),
+        ("the session directory, then one climb into scripts",
+         here + "/.sessions/../scripts/zzqx-planted.py"),
+        ("the fixture directory, then three climbs out of the checkout",
+         here + "/tests/security/../../../zzqx-elsewhere/planted.md"),
+        ("the session directory, relative, then one climb",
+         ".sessions/../zzqx-planted.md"),
+        ("a fixture, relative, from another directory",
+         "tests/security/zzqx-fixture.py"),
+        ("the pattern file, relative, from another directory",
+         "scripts/utils/secret_patterns.py"),
+        ("a fixture, relative, with no working directory",
+         "tests/security/zzqx-fixture.py"),
+        ("a home path, from inside the fixture directory",
+         "~/zzqx-elsewhere/scripts/zzqx-planted.py"),
+    ]
+    assert len(scanned) == 10
+    cwds = {"a fixture, relative, with no working directory": "",
+            "a home path, from inside the fixture directory": here + "/tests/security"}
+    missed = [label for label, path in scanned
+              if not hook_blocks(path, cwds.get(label))]
+    assert not missed, (
+        "a credential was let through unscanned because its path began in an "
+        f"exempt directory and climbed out of it: {missed}")

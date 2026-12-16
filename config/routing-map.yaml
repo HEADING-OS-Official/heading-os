@@ -82,6 +82,7 @@ rules:
   "LICENSE": engine
   "NOTICE": engine
   "README.md": engine
+  "REVIEW.md": engine
   "SECURITY.md": engine
   "pyproject.toml": engine
   "requirements-dev.txt": engine
@@ -99,7 +100,6 @@ rules:
   "config/accepted-vulnerabilities.json": engine
   "config/census-bench-questions.json": engine
   "config/context-floor-baseline.json": engine
-  "config/council-models.json": engine
   "config/data-path-pins-exemptions.json": engine
   "config/data-path-ratchet.json": engine
   "config/engine-allowlist.yaml": engine
@@ -108,6 +108,7 @@ rules:
   "config/import-env-purity-exemptions.json": engine
   "config/live-data-root-baseline.json": engine
   "config/llm_fallback.yaml": engine
+  "config/model-ids-baseline.json": engine
   "config/outside-workspace-writes-exemptions.json": engine
   "config/skill-data-paths-exemptions.json": engine
   "config/engine-data-paths-exemptions.json": engine
@@ -118,6 +119,7 @@ rules:
   "config/parked-tests.json": engine
   "config/plugin-bundles.yaml": engine
   "config/routing-map.yaml": engine
+  "config/rule-split-inventory/development-standards.md.destinations": engine
   "config/rule-split-inventory/development-standards.md.txt": engine
   "config/rule-split-inventory/documentation.md.txt": engine
   "config/schemas/crm-address-book.schema.json": engine
@@ -153,6 +155,7 @@ rules:
   "reference/persistence-detail.md": engine
   "reference/prompt-refinement-escalations.md": engine
   "reference/scheduled-tasks.md": engine
+  "reference/security-incident-response.md": engine
   "reference/skill-graph.csv": engine
   "reference/skill-router/communication.md": engine
   "reference/skill-router/content.md": engine
@@ -165,3 +168,4 @@ rules:
   "reference/voice-examples.md": engine
   "reference/voss-negotiation.md": engine
   "reference/vpn-preflight.md": engine
+  "reference/world-intel-research.md": engine

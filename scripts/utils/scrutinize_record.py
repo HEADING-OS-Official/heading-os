@@ -11,7 +11,8 @@ code.
 verdict is still supplied by the running session, because that judge IS the
 running session. What it makes is omission VISIBLE: `validate()` fails when a
 run has no `pass_start` row, when a report's `Refutation:` header claims a pass
-it has too few verdict rows for, and when a declared skip carries no matching
+over more findings than its verdict rows name (distinct finding ids since
+HOS-550; it counted rows until then), and when a declared skip carries no matching
 `degraded` row. Any claim stronger than "visible" is false and must not appear
 here or in the skill's documentation.
 
@@ -403,6 +404,12 @@ def validate(*, run_id: str, report_path: Path) -> list[str]:
 
     claim = match.group("value").strip()
     verdict_rows = [r for r in rows if r.get("kind") == "verdict"]
+    # HOS-550: the pass is measured in FINDINGS judged, not in rows. One finding
+    # takes several verdict rows (one per judge family, and a 2.5b ruling after
+    # its 2.5a row), so six rows over three findings used to satisfy a report
+    # of six judged findings. A verdict row that names no finding counts for
+    # none: it cannot show which finding was judged.
+    judged_ids = {str(r["finding_id"]) for r in verdict_rows if r.get("finding_id")}
 
     if _SKIP_RE.search(claim):
         if not any(r.get("kind") == "degraded" for r in rows):
@@ -417,9 +424,12 @@ def validate(*, run_id: str, report_path: Path) -> list[str]:
                 f"carries no 'Findings:' line, so the judged count cannot be "
                 f"established and the {len(verdict_rows)} verdict row(s) cannot "
                 f"be reconciled against anything")
-        elif len(verdict_rows) < judged:
+        elif len(judged_ids) < judged:
+            unnamed = sum(1 for r in verdict_rows if not r.get("finding_id"))
             defects.append(
                 f"'Refutation: {claim}' claims a pass over {judged} judged finding(s) "
-                f"but the run holds {len(verdict_rows)} verdict row(s)")
+                f"but the run holds a verdict for {len(judged_ids)} distinct "
+                f"finding(s): {len(verdict_rows)} verdict row(s), {unnamed} of them "
+                f"naming no finding")
 
     return defects

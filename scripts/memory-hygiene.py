@@ -63,7 +63,7 @@ from scripts.utils.memory_health import (  # noqa: E402
     scan_dangling_links,
 )
 from scripts.utils.content_denylist import INDEX_FILE_NAMES
-from scripts.utils.data_path import data_path
+from scripts.utils.data_path import DataPathError, data_path, data_write_dir
 from scripts.utils.workspace import data_overlay_present, get_default_tz, get_workspace_root, load_env
 
 ROOT = get_workspace_root()
@@ -636,6 +636,26 @@ def write_report(text: str, generated_dt: datetime) -> Path:
     return path
 
 
+#: The last-run record's file name. `scripts/prime-health-parallel.py` repeats
+#: this literal, because a hyphenated file cannot be imported from.
+LAST_RUN_FILE = "last-run.json"
+
+
+def write_last_run(record: dict) -> Path:
+    """Write the last-run record the `/prime` memory panel reads.
+
+    One small JSON object per run: when it ran, how it ended, the defect count
+    and how many gate categories were evaluated. Replaced whole each time.
+    Catches nothing; the caller reports a failed write.
+    """
+    path = data_write_dir("runtime:memory-hygiene/state") / LAST_RUN_FILE
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -648,13 +668,26 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else "")
     parser.add_argument("--json", action="store_true", help="Emit the structured result as JSON")
     parser.add_argument("--quiet", action="store_true", help="Print only the one-line summary")
-    parser.add_argument("--no-report", action="store_true", help="Do not write the report file (stdout only)")
+    parser.add_argument("--no-report", action="store_true", help="Do not write the dated report file (stdout only); the last-run record is still written")
     args = parser.parse_args()
 
     try:
         result = gather()
     except Exception as exc:  # noqa: BLE001 - degrade clearly per console-first, never silently swallow
         print(f"{RED}ERROR{RESET}: memory-hygiene failed: {exc}", file=sys.stderr)
+        # The class name only: the message can carry a path.
+        try:
+            write_last_run({
+                "generated": datetime.now(get_default_tz()).isoformat(timespec="seconds"),
+                "status": "error",
+                "gate_count": None,
+                "categories_evaluated": None,
+                "categories_total": None,
+                "note": exc.__class__.__name__,
+            })
+        except (OSError, TypeError, ValueError, DataPathError) as exc:
+            print(f"{RED}ERROR{RESET}: memory-hygiene could not write its "
+                  f"last-run record: {exc.__class__.__name__}: {exc}", file=sys.stderr)
         return 2
 
     # The floor, BEFORE a report is written. A report headed "0 objective
@@ -699,6 +732,18 @@ def main() -> int:
                   file=sys.stderr)
             print(f"{RED}A private data overlay is present, so an unread corpus "
                   f"is a setup defect, not a clean one.{RESET}", file=sys.stderr)
+        try:
+            write_last_run({
+                "generated": datetime.now(get_default_tz()).isoformat(timespec="seconds"),
+                "status": "refused",
+                "gate_count": None,
+                "categories_evaluated": n_eval,
+                "categories_total": cov["categories_total"],
+                "note": "the corpus was not read or no gate category was evaluated",
+            })
+        except (OSError, TypeError, ValueError, DataPathError) as exc:
+            print(f"{RED}ERROR{RESET}: memory-hygiene could not write its "
+                  f"last-run record: {exc.__class__.__name__}: {exc}", file=sys.stderr)
         return 2
 
     now = datetime.now(get_default_tz())
@@ -802,7 +847,31 @@ def main() -> int:
         print(f"{RED}memory-hygiene exits 2 (script error): the scan finished "
               f"and the report did not. The defect count above stands and is "
               f"not what this exit code is about.{RESET}", file=sys.stderr)
+        try:
+            write_last_run({
+                "generated": generated_iso,
+                "status": "error",
+                "gate_count": gate_count,
+                "categories_evaluated": n_eval,
+                "categories_total": cov["categories_total"],
+                "note": "the scan finished and the report did not",
+            })
+        except (OSError, TypeError, ValueError, DataPathError) as exc:
+            print(f"{RED}ERROR{RESET}: memory-hygiene could not write its "
+                  f"last-run record: {exc.__class__.__name__}: {exc}", file=sys.stderr)
         return 2
+    try:
+        write_last_run({
+            "generated": generated_iso,
+            "status": "defects" if gate_count > 0 else "ok",
+            "gate_count": gate_count,
+            "categories_evaluated": n_eval,
+            "categories_total": cov["categories_total"],
+            "note": "",
+        })
+    except (OSError, TypeError, ValueError, DataPathError) as exc:
+        print(f"{RED}ERROR{RESET}: memory-hygiene could not write its "
+              f"last-run record: {exc.__class__.__name__}: {exc}", file=sys.stderr)
     return 1 if gate_count else 0
 
 

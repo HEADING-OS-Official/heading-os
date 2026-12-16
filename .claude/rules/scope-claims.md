@@ -6,7 +6,7 @@ paths:
 
 # A Tool Says Only What Its Method Established
 
-Last Updated: 2026-08-31
+Last Updated: 2026-12-07
 Last Verified: 2026-08-31
 
 Path-scoped rule. Loads when work touches a script or a hook. Governs the
@@ -50,8 +50,8 @@ Three obligations, in order of preference:
    that stops being fixed.
 2. **Name what you left out.** A narrowed check that prints like a complete one
    is the same defect wearing a different hat, so report the drop count:
-   `turn-check` says "3 changed file(s) written by another session, not
-   checked". Silence about an exclusion reads as coverage.
+   `turn-check` says "3 changed file(s) written by another session, or
+   edited here through Bash, not checked". Silence about an exclusion reads as coverage.
 3. **Fail toward over-reporting, never toward silence.** When the evidence is
    unavailable -- an unreadable transcript, an unparseable plugin record --
    widen back to everything and say the state is unknown. `files_written()`

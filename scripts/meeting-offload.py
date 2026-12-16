@@ -33,7 +33,8 @@ Settings (.env or environment):
     MEETING_OFFLOAD_AUDIO       opus (default) or copy
     MEETING_OFFLOAD_ENGINE      faster-whisper (default) or lemonade
     MEETING_OFFLOAD_ANALYSIS    server (default: summary on the server) or laptop
-                                (summary through the local inference queue)
+                                (summary through the local inference queue, by the
+                                model in slot 1 of the models file `local-models`)
     MEETING_OFFLOAD_MODEL       the server's language model (default: slot 1 of the models file
                                 `local-models`; with both empty the run stops with exit 2)
     MEETING_OFFLOAD_TRANSCRIPT_CAP  characters of transcript given to the model (default 24000)
@@ -42,6 +43,9 @@ Ledger: SQLite `offload.db` under `runtime:meeting-loop/state`, one row per
 attempt; a recording's key is (path, size, mtime) and its current row is the
 one with the highest attempt. Statuses: unknown_meeting, extracted, submitted,
 collected, failed, gave_up (after 3 failed attempts; never retried by itself).
+A finished job whose summary or follow-up is missing files no meeting folder
+and no draft on attempts 1 and 2; attempt 3 files them once, with a placeholder
+for what is missing (HOS-535).
 A failed row whose event no longer matches becomes unknown_meeting with its
 attempt and its error kept; the next attempt, with a new job id, starts only
 once an event matches.
@@ -49,8 +53,8 @@ Local files (the recording copy while extracting, the audio, job.json, the
 collected result) live under `runtime:meeting-loop/cache`.
 
 Exit codes: 0 the run finished (a recording that failed is retried next run);
-1 the recordings folder is set but missing, or the inference queue refused in
-laptop analysis; 2 a bad argument or setting.
+1 the recordings folder is set but missing, or in laptop analysis the inference
+queue refused or slot 1 of the models file is empty; 2 a bad argument or setting.
 """
 from __future__ import annotations
 
@@ -467,14 +471,35 @@ def collect_one(tp: Transport, cfg: dict, conn, row, cache: Path, tz, own, deadl
         return "failed"
     ev = ML.event_text(event)
     if analysis != "server":
+        # HOS-539: `ML.ask` takes the model as its third argument and the two calls below gave
+        # two, so this branch raised TypeError. The local queue gets slot 1 of the models file,
+        # as the meeting loop does and as the request body's `thinking` already follows;
+        # MEETING_OFFLOAD_MODEL names the server's model and is not used here.
+        local_model = LM.model(MODEL_SLOT)
+        if not local_model:
+            raise ML.Stop("slot 1 of the models file `local-models` is empty; laptop analysis cannot run")
         summary = ML.ask(ML.fill(ML.SUMMARY_PROMPT.read_text(encoding="utf-8"),
-                                 {"event": ev, "transcript": cap(text, cfg["cap"])}), deadline)
+                                 {"event": ev, "transcript": cap(text, cfg["cap"])}), deadline, local_model)
         followup = ML.ask(ML.fill(ML.FOLLOWUP_PROMPT.read_text(encoding="utf-8"),
-                                  {"event": ev, "summary": summary or ML.NO_ANSWER}), deadline) if summary else None
+                                  {"event": ev, "summary": summary or ML.NO_ANSWER}), deadline,
+                          local_model) if summary else None
     event_start = event["start"].isoformat()
     atomic_write_text(data_write_dir("runtime:meeting-loop/cache") / f"{path.stem}.txt",
                       f"Subject: {event['subject'] or 'unknown'}\nEvent-Start: {event_start or 'unknown'}\n"
                       f"Recording: {path.name}\n\n{text}", mode=0o600)
+    complete = bool(summary and followup)
+    if not complete and row["attempt"] < MAX_ATTEMPTS:
+        # HOS-535: an attempt that will be repeated files nothing. Before it, every failed
+        # attempt filed its own meeting folder and draft, so one recording left up to three
+        # copies. The transcript is already in the cache file written above.
+        print(f"meeting-offload: job {job}: summary or follow-up missing on attempt {row['attempt']} of "
+              f"{MAX_ATTEMPTS}; nothing filed, retried by a later run", file=sys.stderr)
+        update(conn, job, "failed", error="summary or follow-up missing",
+               subject=event["subject"], event_start=event_start)
+        drop_local(cache, job, row["audio_name"])
+        return "failed"
+    # Complete, or the last attempt: filed once. On the last attempt the folder carries the
+    # placeholder for what is missing, the row is failed, and the next run marks it gave_up.
     name = f"{start:%Y-%m-%d-%H%M}_meeting-{ML.slug(event['subject'])}"
     folder = ML.new_folder(data_write_dir("deliverables"), name)
     atomic_write_text(folder / "transcript.md", f"# Transcript: {event['subject']}\n\nRecording: {path.name}\n"
@@ -484,7 +509,6 @@ def collect_one(tp: Transport, cfg: dict, conn, row, cache: Path, tz, own, deadl
     draft = ML.new_folder(data_write_dir("drafts"), f"{name}-followup")
     atomic_write_text(draft / "followup.md", f"# Follow-up draft (not sent): {event['subject']}\n\n"
                                             f"{followup or ML.NO_ANSWER}\n")
-    complete = bool(summary and followup)
     ML.append_state({"path": row["path"], "size": row["size"], "mtime": row["mtime"],
                      "status": "done" if complete else "failed", "subject": event["subject"],
                      "event_start": event_start, "processed_at": datetime.now(tz).isoformat(timespec="seconds"),

@@ -201,6 +201,17 @@ if [[ "${1:-}" == "--check" || "${1:-}" == "check" ]]; then
     exit 1
 fi
 
+# Uninstall path: disable + remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" "$UNIT_NAME.timer" -- "$UNIT_NAME.service"
+    echo "  [ok] $UNIT_NAME.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
@@ -218,16 +229,6 @@ fi
 
 # Unit timezone: HEADING_OS_TZ, else the workspace resolver, else UTC.
 TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
-
-# Uninstall path: disable + remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now "$UNIT_NAME.timer" 2>/dev/null || true
-    systemctl --user stop "$UNIT_NAME.service" 2>/dev/null || true
-    rm -f "$DEST_DIR/$UNIT_NAME.service" "$DEST_DIR/$UNIT_NAME.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] $UNIT_NAME.timer uninstalled."
-    exit 0
-fi
 
 for unit in "$UNIT_NAME.service" "$UNIT_NAME.timer"; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -275,14 +276,9 @@ for unit in "$UNIT_NAME.service" "$UNIT_NAME.timer"; do
         -e "s|{{TOOLPATH}}|${TOOL_PATH}|g"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd that
-# rejects the trailing timezone, rather than failing opaquely at enable).
-if ! systemd-analyze calendar "*-*-* 01:30:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/$UNIT_NAME.timer to 'OnCalendar=*-*-* 01:30' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/$UNIT_NAME.timer" "$TZ_VALUE" "$UNIT_NAME.timer"
 
 # Mechanism 2 of 3: enable, so WantedBy=timers.target starts the timer at boot.
 systemctl --user daemon-reload

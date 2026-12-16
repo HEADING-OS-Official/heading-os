@@ -1,6 +1,6 @@
 # Skills
 
-A skill is a ready-made procedure HEADING OS follows for one kind of job: preparing a meeting, drafting a reply, researching a company, writing a weekly review. HEADING OS Official ships 66 skills, plus 8 older names kept as typed shortcuts into three of them (see the content and strategy tables below). This page explains how to call them and lists every one, grouped by what it is for. Each group has its own page with the full description of each skill: what it does, how to call it, an example, what it needs, and when to use another skill instead.
+A skill is a ready-made procedure HEADING OS follows for one kind of job: preparing a meeting, drafting a reply, researching a company, writing a weekly review. HEADING OS Official ships 61 skills. Several of them take a mode word after the command, and the older one-purpose commands those modes replaced are removed (see "Some skills have modes" below). This page explains how to call them and lists every one, grouped by what it is for. Each group has its own page with the full description of each skill: what it does, how to call it, an example, what it needs, and when to use another skill instead.
 
 ## How to call a skill
 
@@ -17,7 +17,7 @@ There are two ways.
 
 **Some skills start only from the typed command.** Plain words never reach them. Many of them commit, push, clear the session, or run a long and costly job that you should decide to start yourself, on purpose, every single time; the others simply run when you type their name. That is deliberate. They are marked "typed only" in the tables below. At the time of writing they are `/backup`, `/brain-audit`, `/burst`, `/calibrate`, `/canopus`, `/clear-handover`, `/context7`, `/devil`, `/docparse`, `/dream`, `/google-contacts`, `/handover`, `/memory-hygiene`, `/osint-advanced`, `/pencil-export`, `/playwright`, `/prime`, `/radar`, `/scrutinize`, `/second-wind`, `/sentinel`, `/setup-browser-cookies`, `/setup-wizard`, `/sync`, `/teach` and `/workspace-deep-audit`.
 
-**Some skills have modes.** `/pitch`, `/image` and `/linkedin` each take a mode word after the command, such as `/pitch investor` or `/linkedin post`. Without one, the skill picks the mode from your request, or asks you when more than one fits. The eight older names these three replaced (`/investor-pitch`, `/investor-update`, `/keynote-deck`, `/image-prompt`, `/flux-image`, `/linkedin-post`, `/linkedin-series` and `/linkedin-archive`) still work when you type them, and run the matching mode; plain words do not reach them.
+**Some skills have modes.** `/email-draft`, `/pitch`, `/image` and `/linkedin` each take a mode word after the command, such as `/email-draft reply`, `/pitch investor` or `/linkedin post`. `/osint` takes an output word the same way: `/osint versus` or `/osint snapshot`. Without the word, the skill picks from your request; the four with modes ask you when more than one fits. The older one-purpose commands are removed and no longer work when typed: use the mode instead. `/email-respond`, `/follow-up` and `/ceo-to-ceo` are now `/email-draft reply`, `/email-draft follow-up` and `/email-draft peer`. `/competitor-intel` and `/market-brief` are now `/osint versus` and `/osint snapshot`. `/investor-pitch`, `/investor-update` and `/keynote-deck` are now `/pitch investor`, `/pitch update` and `/pitch keynote`. `/image-prompt` and `/flux-image` are now `/image prompt` and `/image generate`. `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` are now `/linkedin post`, `/linkedin series` and `/linkedin archive`. `/event-debrief` is removed with no replacement command; `SKILLS-COMMUNICATION.md` shows what `/crm log` and `/email-draft follow-up` do after an event. A request in plain words still reaches the right mode.
 
 ## What skills need
 
@@ -37,9 +37,7 @@ Full descriptions: [SKILLS-INTEL.md](SKILLS-INTEL.md)
 | Skill | What it does |
 |---|---|
 | `/ceo-intel` | A confidential world and geopolitical brief, framed for your company. |
-| `/competitor-intel` | A named competitor compared with your company and product. |
-| `/market-brief` | A brief on a region, country, sector or technology trend, from your company's position. |
-| `/osint` | The base investigation skill: a dossier on a company, person, market or technology, with sources and confidence. |
+| `/osint` | The base investigation skill, with three outputs: `dossier` (the default: a brief on a company, person, market or technology, with sources and confidence), `versus` (a named competitor compared with your company and product), `snapshot` (a fast brief on a region, country, sector or technology trend, from your company's position). |
 | `/osint-advanced` | Specialised databases `/osint` does not reach: sanctions lists, registries, breach data, threat intelligence. Typed only. |
 | `/deep-research-advance` | A deep, fact-checked report on a public question. |
 | `/docparse` | Answers questions about a PDF, DOCX, PPTX or XLSX with citations to the exact place on the page. Typed only. |
@@ -53,10 +51,7 @@ Full descriptions: [SKILLS-COMMUNICATION.md](SKILLS-COMMUNICATION.md)
 
 | Skill | What it does |
 |---|---|
-| `/email-draft` | A new email from you to a named person. |
-| `/email-respond` | A reply to an email you received. |
-| `/follow-up` | A follow-up email after a meeting or event. |
-| `/ceo-to-ceo` | A letter to another company's CEO, written as one peer to another. |
+| `/email-draft` | One email in your voice, in four modes: `new` (a new email from you to a named person), `reply` (a reply to an email you received), `follow-up` (a follow-up to one person after a meeting or event), `peer` (a letter to another company's CEO, written as one peer to another). |
 | `/telegram` | Reads and writes Telegram as your own account. Sends only on your order. |
 | `/mattermost` | Reads and writes Mattermost as your own account. Sends only on your order. |
 | `/crm` | Your personal CRM: one card per person, open commitments, an interaction log, and who is due a call. |
@@ -68,8 +63,8 @@ Full descriptions: [SKILLS-CONTENT.md](SKILLS-CONTENT.md)
 
 | Skill | What it does |
 |---|---|
-| `/linkedin` | LinkedIn in three modes: `post` (one post in your voice), `series` (a plan for several connected posts), `archive` (files a piece you have just published). The old names `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` still work when typed. |
-| `/image` | Images in two modes: `prompt` (a prompt for an AI image tool, to go with text you just wrote), `generate` (real image files from a prompt, through Replicate). The old names `/image-prompt` and `/flux-image` still work when typed. |
+| `/linkedin` | LinkedIn in three modes: `post` (one post in your voice), `series` (a plan for several connected posts), `archive` (files a piece you have just published). |
+| `/image` | Images in two modes: `prompt` (a prompt for an AI image tool, to go with text you just wrote), `generate` (real image files from a prompt, through Replicate). |
 | `/design` | Branded visuals: social graphics, infographics, mockups, logos. |
 | `/marp` | Slides from Markdown, rendered to PDF and HTML. |
 | `/pptx-generator` | PowerPoint decks and LinkedIn carousels in your brand. |
@@ -87,7 +82,7 @@ Full descriptions: [SKILLS-STRATEGY.md](SKILLS-STRATEGY.md)
 | `/council` | Independent opinions from other AI models, beside Claude's own. |
 | `/odin` | A private advisor with his own knowledge base, built from what you give him to learn. |
 | `/recall` | What your workspace already knows about something, with the file each answer came from. |
-| `/pitch` | Deck and update content from your records, in three modes: `investor` (an investor pitch deck), `update` (a progress update for your current investors), `keynote` (the slide structure and script of a talk). The old names `/investor-pitch`, `/investor-update` and `/keynote-deck` still work when typed. |
+| `/pitch` | Deck and update content from your records, in three modes: `investor` (an investor pitch deck), `update` (a progress update for your current investors), `keynote` (the slide structure and script of a talk). |
 
 ## Daily operations: sessions, planning and records
 
@@ -100,7 +95,6 @@ Full descriptions: [SKILLS-DAILY.md](SKILLS-DAILY.md)
 | `/dashboard` | The morning one-page dashboard. |
 | `/radar` | Which important manual actions are overdue, and which health checks have degraded. Typed only. |
 | `/weekly-review` | The weekly review, compared with last week. |
-| `/event-debrief` | A structured debrief from your notes after an event. |
 | `/thread` | The running record of a matter that spans weeks. |
 | `/zk` | Your knowledge base of small linked notes. |
 | `/teach` | Teaches you a new topic over several sessions, as a course kept in your data repository. Adapted from Matt Pocock's `teach` skill (MIT License). Typed only. |
@@ -124,8 +118,8 @@ Full descriptions: [SKILLS-SYSTEM.md](SKILLS-SYSTEM.md)
 |---|---|
 | `/setup-wizard` | Personalises a fresh installation with 18 questions. Typed only. |
 | `/calibrate` | Learns from the current session and proposes improvements. Typed only. |
-| `/backup` | Commits and pushes both repositories to their private GitHub remotes. Typed only. |
-| `/sync` | Pulls both repositories, then backs them up. Typed only. |
+| `/backup` | Commits and pushes both repositories to their private GitHub remotes. `/backup pull` only pulls both from GitHub. Typed only. |
+| `/sync` | The short name of `/backup pull`: pulls both repositories from GitHub, and commits and pushes nothing. Typed only. |
 | `/devil` | Argues against a claim or decision on purpose. Typed only. |
 | `/burst` | The same content written several ways, to compare. Typed only. |
 | `/editorial-review` | A structural edit of a long draft: order, gaps, repetition. |
@@ -137,14 +131,15 @@ Full descriptions: [SKILLS-SYSTEM.md](SKILLS-SYSTEM.md)
 | `/memory-hygiene` | Finds provable defects in the memory store and fixes none of them. Typed only. |
 | `/dream` | A careful tidy-up of the memory store, with your approval. Typed only. |
 | `/workspace-deep-audit` | A full audit of your installation in an eight-section report. Typed only. |
+| `/protect-html` | A password-protected copy of an HTML file. Described in `WHATS-NEW.md`, under 3.5.0, not on the group page. |
 
 ## Skills from plugins
 
-Claude Code plugins add skills of their own, named `plugin:skill`, such as `superpowers:brainstorming`. They are not listed here. HEADING OS never picks a plugin skill from plain words, even when your message matches its description closely, so call one by its full name when you want it. `INSTALL.md`, "Plugins", shows how to install the plugins the engine enables.
+Claude Code plugins add skills of their own, named `plugin:skill`, such as `claude-security:scan`. They are not listed here. HEADING OS never picks a plugin skill from plain words, even when your message matches its description closely, so call one by its full name when you want it. `INSTALL.md`, "Plugins", shows how to install the plugins the engine enables.
 
 ## Adding your own skill
 
-A skill is one folder under `.claude/skills/` in the engine, holding a `SKILL.md` file. The `skill-creator` plugin, enabled in `.claude/settings.json`, writes and tests one with you, step by step, from a description of the job in your own words. Then regenerate the matching table, so that plain-words requests can reach the new skill and the router knows which phrases belong to it:
+A skill is one folder under `.claude/skills/` in the engine, holding a `SKILL.md` file. The `skill-creator` plugin writes and tests one with you, step by step, from a description of the job in your own words. It is switched off by default in `.claude/settings.json`: to use it, set `"skill-creator@claude-plugins-official": true` under `enabledPlugins` in the untracked `.claude/settings.local.json`, install it as `INSTALL.md`, "Plugins", shows, and start a new session. Then regenerate the matching table, so that plain-words requests can reach the new skill and the router knows which phrases belong to it:
 
 ```bash
 .venv/bin/python scripts/generate-skill-router.py

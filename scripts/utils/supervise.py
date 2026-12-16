@@ -205,13 +205,30 @@ def run_supervised(
         passes its own directory.
     """
     start = time.monotonic()
-    if log_dir is None:
-        # Local import: `data_path` pulls in the workspace seam, and this module
-        # is imported by the push path before anything else needs it.
-        from scripts.utils.data_path import data_write_dir
-        log_dir = data_write_dir("runtime:scratch/logs")
-    log_fd, log_path = tempfile.mkstemp(prefix="supervise-", suffix=".log",
-                                        dir=log_dir)
+    # Guarded like the spawn below: the contract is a VERDICT DICT, and a log
+    # folder that cannot be resolved or made raised before any verdict existed.
+    try:
+        if log_dir is None:
+            # Local import: `data_path` pulls in the workspace seam, and this module
+            # is imported by the push path before anything else needs it.
+            from scripts.utils.data_path import data_write_dir
+            log_dir = data_write_dir("runtime:scratch/logs")
+        log_fd, log_path = tempfile.mkstemp(prefix="supervise-", suffix=".log",
+                                            dir=log_dir)
+    except (OSError, RuntimeError) as exc:  # RuntimeError: DataPathError
+        verdict = {
+            "state": "failed",
+            "exit_code": None,
+            "postcondition_ok": None,
+            "elapsed_s": round(time.monotonic() - start, 1),
+            "stalled_s": 0.0,
+            "tail": "",
+            "reason": f"could not create the run's log in {log_dir}: {exc}",
+            "log_path": "",
+            "label": label,
+        }
+        _write_status(status_path, verdict)
+        return verdict
 
     # The spawn is guarded, because the function's contract is a VERDICT DICT
     # and `Popen` raises before any verdict exists. Measured 2026-08-30:

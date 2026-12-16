@@ -68,7 +68,11 @@ def send_due(today: date, send_fn, due=None) -> list[str]:
             _log(f"send raised for {rec['id']} ({type(exc).__name__}: {exc})")
             ok = False
         if ok:
-            rs.mark_fired(rec["id"], today)
+            try:
+                rs.mark_fired(rec["id"], today)
+            except rs.StoreLocked as exc:
+                # Sent but not marked: it stays due and goes out again on the next run.
+                _log(f"{rec['id']} sent but not marked fired ({exc}); the next run sends it again")
             sent.append(rec["id"])
     return sent
 

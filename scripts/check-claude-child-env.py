@@ -27,6 +27,11 @@ That call must carry `env=` (or `extra_env=`) whose value is a call to
 binds to such a call and that the function never mutates; anything else
 fails closed.
 
+An argv written as an argument default or inside a decorator is read in the
+scope where the `def` stands. No call receives it there, so it is a finding:
+write the argv in the function body. A `lambda` is read as part of the scope
+it stands in (HOS-533).
+
 FAILS CLOSED. An argv the check cannot follow to a call is a finding, not a
 pass, unless `EXEMPT` below names it with a reason; an `EXEMPT` entry that
 matches nothing is a finding too.
@@ -61,7 +66,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("scripts/setup.py", "PREREQUISITES"):
         "a table of version checks; step_check_prereqs launches each entry through run_cmd, "
         "passing claude_child_env() for the claude row",
-    ("scripts/utils/council_models.py", "VERDICT_CHOICES"):
+    ("scripts/utils/remote_models.py", "VERDICT_CHOICES"):
         "the names of model families, not an argv",
     ("scripts/utils/scrutinize_record.py", "JUDGE_FAMILIES"):
         "the names of model families, not an argv",
@@ -76,10 +81,11 @@ def _is_claude_head(node: ast.AST) -> bool:
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         return (name in ("which", "_tool") and any(
             isinstance(a, ast.Constant) and a.value == "claude" for a in node.args))
-    if isinstance(node, ast.Name):
-        return node.id.lower().startswith("claude") and not node.id.lower().startswith("claude_md")
-    if isinstance(node, ast.Attribute):
-        return node.attr.lower() == "claude"
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        # One rule for `claude_bin` and `self.claude_bin` (HOS-533: an attribute
+        # used to count only when it was spelled exactly `claude`).
+        name = (node.id if isinstance(node, ast.Name) else node.attr).lower()
+        return name.startswith("claude") and not name.startswith("claude_md")
     return False
 
 
@@ -136,7 +142,13 @@ def _env_is_helper(env: ast.AST, scope: "_Scope") -> bool:
 
 
 class _Scope:
-    """One function body (or the module body), without the functions nested in it."""
+    """One function body (or the module body), without the bodies of the functions nested in it.
+
+    A nested `def` gives this scope its decorators and argument defaults, which
+    run where the `def` stands. A `lambda` is read as part of this scope
+    (HOS-533: before it, an argv in a default, a decorator or a lambda was in
+    no scope and the check never saw it).
+    """
 
     def __init__(self, name: str, body: list[ast.stmt]):
         self.name = name
@@ -144,12 +156,14 @@ class _Scope:
         stack = list(body)
         while stack:
             node = stack.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                continue  # its own scope
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Its body is its own scope; what it evaluates here is not.
+                stack.extend(node.decorator_list)
+                stack.extend(node.args.defaults)
+                stack.extend(d for d in node.args.kw_defaults if d is not None)
+                continue
             self.nodes.append(node)
-            for child in ast.iter_child_nodes(node):
-                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    stack.append(child)
+            stack.extend(ast.iter_child_nodes(node))
         self.bound: dict[str, list[ast.AST]] = {}
         for node in self.nodes:
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:

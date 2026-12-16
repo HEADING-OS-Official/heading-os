@@ -119,10 +119,26 @@ def _brief_marker() -> str | None:
 
 @contextlib.contextmanager
 def _session_claim(lock: Path):
-    """Yield True when this run owns the session, False when another run does."""
+    """Yield True when this run owns the session, False when another run does.
+
+    The lock is created with its owner's PID already in it (HOS-570): the PID
+    goes into a private file beside the lock, and that file is hard-linked to
+    the lock's name. `os.link` refuses a name that exists, so the claim is as
+    exclusive as `O_EXCL` was, and no run can read the lock empty, take it for
+    one a dead run left, and remove it while its owner is alive.
+    """
+    mine = lock.with_name(f"{lock.name}.{os.getpid()}.tmp")
     for _ in range(2):
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(mine, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, str(os.getpid()).encode())
+            finally:
+                os.close(fd)
+            try:
+                os.link(mine, lock)
+            finally:
+                mine.unlink(missing_ok=True)
         except FileExistsError:
             try:
                 holder = int(lock.read_text().strip() or "0")
@@ -135,8 +151,6 @@ def _session_claim(lock: Path):
                 return
             lock.unlink(missing_ok=True)   # left by a run that died; take it over
             continue
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
         try:
             yield True
         finally:

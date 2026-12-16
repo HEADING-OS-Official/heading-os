@@ -271,8 +271,18 @@ def set_frontmatter_field(text: str, key: str, value: str) -> str:
       `crm-health.frontmatter_end` had both defects, was fixed on its own, and
         wrote the reason down. The fix never reached the other two.
 
-    The value is substituted through a callable, so a backslash or a ``\\1`` in
-    it cannot be read as a regex group reference.
+    A value that runs over SEVERAL LINES is replaced whole (HOS-550): the key
+    line and every line under it that still belongs to its value, which is an
+    indented line, a ``- item`` line at the margin under a key with no value on
+    its own line, and any blank or margin-comment line between two such lines.
+    Until then only the key line was replaced, so setting a field whose old
+    value was a block list left the old items under the new one-line value,
+    and the block stopped being YAML. A flow value that continues on a line at
+    the margin is not recognised and is still cut at its first line.
+
+    The value is placed by slicing, never as a regex replacement, so a
+    backslash or a ``\\1`` in it cannot be read as a group reference, and the
+    key line keeps its own line ending.
     """
     front, rest, kind = split_frontmatter_raw(text)
     if kind != FM_OK or front is None:
@@ -283,9 +293,23 @@ def set_frontmatter_field(text: str, key: str, value: str) -> str:
         return text
     block, tail = after_open[:closing.start()], after_open[closing.start():]
 
-    field = re.compile(rf"^{re.escape(key)}[ \t]*:.*$", re.MULTILINE)
-    if field.search(block):
-        block = field.sub(lambda _m: f"{key}: {value}", block, count=1)
+    field = re.compile(rf"^{re.escape(key)}[ \t]*:(?P<inline>[^\r\n]*)", re.MULTILINE)
+    found = field.search(block)
+    if found:
+        inline = found.group("inline").strip()
+        dashes = not inline or inline.startswith("#")
+        end = found.end()
+        pos = block.find("\n", end) + 1          # the next line's start; 0 when none
+        while pos:
+            stop = block.find("\n", pos)
+            line = block[pos:len(block) if stop == -1 else stop].rstrip("\r")
+            if line.strip() and not line.startswith("#"):
+                if not (line[0] in " \t"
+                        or (dashes and (line == "-" or line[:2] in ("- ", "-\t")))):
+                    break
+                end = pos + len(line)
+            pos = stop + 1
+        block = block[:found.start()] + f"{key}: {value}" + block[end:]
     else:
         # `block` carries the newline before the closing fence, so an append
         # needs no separator of its own. An EMPTY block (`---\n---\n`) is the

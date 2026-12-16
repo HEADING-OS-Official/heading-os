@@ -2,7 +2,7 @@
 """Audit SKILL.md frontmatter completeness across all workspace skills.
 
 Checks every .claude/skills/{name}/SKILL.md for the required frontmatter fields
-defined in .claude/rules/development-standards.md:
+defined in .claude/rules/skill-standards.md:
 
 Required (top-level):
   name, description, metadata.author, metadata.version
@@ -110,7 +110,7 @@ def corpus_issues(corpus_path: Path) -> list[str]:
 
     The parenthetical here read "hard negatives naming the neighbor skill they
     should route to" until 2026-09-02, which is the AUTHORING standard from
-    `.claude/rules/development-standards.md`, not a property this function
+    `.claude/rules/skill-standards.md`, not a property this function
     measures. Nothing in a `{query, should_trigger}` case records a neighbor
     skill, so two off-topic trivia queries satisfy the count and the F-6.1
     coverage gate passes a corpus that cannot catch a routing hijack. Claiming

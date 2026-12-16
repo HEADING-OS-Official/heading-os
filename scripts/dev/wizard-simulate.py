@@ -142,7 +142,8 @@ def main(argv=None):
 
     for qid in skipped:
         result = subprocess.run(
-            [child_python(), str(apply_script), "--skip", qid, "--force-ceo-master"],
+            # A scripted replay: a skip in it is meant to win over an earlier answer.
+            [child_python(), str(apply_script), "--skip", qid, "--force", "--force-ceo-master"],
             cwd=args.workspace, capture_output=True, text=True,
         )
         if result.returncode != 0:

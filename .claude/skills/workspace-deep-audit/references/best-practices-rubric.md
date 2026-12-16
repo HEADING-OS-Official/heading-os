@@ -23,7 +23,7 @@ Each point scored as:
 | 4 | Separate generation from evaluation into distinct agents | Check if `/scrutinize`, `/council` and `scripts/artifact-evaluator.py` exist as distinct from generation skills. LEAD if all 3 present |
 | 5 | Anchor compaction; never regenerate from scratch | Auto-handled by Claude Code; check for auto-memory + plans + threads as persistent layers. MATCH baseline |
 | 6 | Compact at 70% context fill, not at the wall | Check `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in settings. MATCH if set in 70-90 range |
-| 7 | Tier models by task complexity (Opus/Sonnet/Haiku) | Count `model:` fields in SKILL.md frontmatter. LEAD if 30+ skills declare model |
+| 7 | Tier models by task complexity (Opus/Sonnet/Haiku) | Count `model:` fields in SKILL.md frontmatter. MATCH if the only pinned skills are the six mechanical wrappers (radar, memory-hygiene, context7, google-contacts, setup-browser-cookies, mullvad); GAP if any other skill is pinned below the session model |
 
 ---
 
@@ -37,7 +37,7 @@ Each point scored as:
 | 4 | Run subagents on isolated contexts | Check if Agent dispatch in those skills is self-contained. LEAD if every dispatched agent gets self-contained prompt |
 | 5 | Build evals/ directory inside every skill (Anthropic skill-creator workflow) | Count skills with `evals/cases/` (engine skill directory or the registry name `skill-eval-cases`) AND a `benchmark.json` under the registry name `skill-eval-benchmarks` in the data repository. LEAD if 10+ critical skills covered; MATCH if 5-9; GAP if <5 |
 | 6 | Wave-dispatch parallel agents with concurrency caps | Check the dispatching skills for an explicit cap (≤5). LEAD if explicit cap + wave-batching documented |
-| 7 | Treat plugins as first-class composition units | Count enabled plugins in `.claude/settings.json`. LEAD if 6+ plugins integrated; MATCH if 3-5 |
+| 7 | Treat plugins as first-class composition units | Count enabled plugins in `.claude/settings.json`. MATCH if every enabled plugin was invoked in the last 90 days; GAP if a plugin is enabled and unused |
 
 ---
 
@@ -84,7 +84,7 @@ Each point scored as:
 |---|---|---|
 | 1 | Agent governance as first-class platform layer | Check routing-map.yaml + HELM/YARD write isolation (`scripts/utils/clone_guard.py`) + permissions. LEAD if all three formalized |
 | 2 | Adversarial testing in CI on prompt/model swap | Check `tests/security/prompt-injection/`. LEAD if 3+ attacks defended; GAP if absent |
-| 3 | Human-in-the-loop on high-stakes output | Check approval gates in `scripts/action-queue.py`, `/email-respond`, drafting skills. MATCH if soft gates; LEAD if hard gates with explicit "send" / "go" approval |
+| 3 | Human-in-the-loop on high-stakes output | Check approval gates in `scripts/action-queue.py`, `/email-draft`, drafting skills. MATCH if soft gates; LEAD if hard gates with explicit "send" / "go" approval |
 | 4 | Default to zero-data-retention for strategic context | Check which remote services receive private content, and that observability is off for it. LEAD if both are documented and enforced |
 
 ---

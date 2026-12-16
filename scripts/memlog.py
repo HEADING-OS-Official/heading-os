@@ -12,7 +12,7 @@ post series, a strategy memo) are *derived* from it on demand. The host skill su
 the vocabulary by how it calls `append` — the tool stays neutral.
 
 In this workspace it backs long, multi-turn skills that must survive context compaction,
-such as `/linkedin-series` (a multi-post plan). On resume, the host skill reads the existing `.memlog.md` itself and
+such as `/linkedin series` (a multi-post plan). On resume, the host skill reads the existing `.memlog.md` itself and
 continues with `append`/`set` — it does NOT re-run `init` (init errors if the file
 already exists, which is the intended guard).
 

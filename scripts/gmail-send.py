@@ -17,7 +17,11 @@ Authentication is not re-invented here. It reuses the same authorized token
 `scripts/gmail-reader.py` uses, via `scripts/utils/gmail_auth.py`. The
 `gmail.modify` scope already covers `drafts.send`.
 
-Tests: none live since the 2026-09-21 split. Hazards to watch: a repeated
+From a Claude Code session, `send` exits 4 before anything else unless the
+operator's word allows it (`scripts/utils/operator_word.py`, HOS-619).
+
+Tests: `send` refusing without the operator's word, in
+`tests/test_push_wall.py`; nothing that reaches Gmail. Hazards to watch: a repeated
 page and a truncated draft list, both of which send a message the operator did
 not approve.
 
@@ -248,6 +252,17 @@ def main():
                              f"(default {SEARCH_LIMIT})")
 
     args = parser.parse_args()
+
+    # HOS-619: the operator's word, as in `scripts/send-email.py`. From a Claude
+    # Code session a send goes ahead only when that session's latest operator
+    # entry asks for it; from his own terminal it is not touched. First, before
+    # the `.env`, the selector check or any connection.
+    if args.command == "send":
+        from scripts.utils.operator_word import authorise
+        allowed, why = authorise("send")
+        if not allowed:
+            print(f"[REFUSED] gmail-send.py: {why}", file=sys.stderr)
+            return 4
 
     # The `.env` is read HERE and not at import. At module level it wrote the
     # whole file into `os.environ` as a side effect of the import, which

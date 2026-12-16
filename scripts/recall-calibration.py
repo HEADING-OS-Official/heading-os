@@ -77,6 +77,13 @@ ENVELOPE = 0.10
 DEFAULT_GRID = (0.40, 0.45, 0.50, 0.55)
 DEFAULT_TOP_K = 5
 QUERY_TIMEOUT = 120
+# An index that never answers must not turn one run into hours of waiting.
+TIMEOUT_LIMIT = 3
+
+# Queries of this run that timed out on both tries. One that answered on the
+# retry is not counted: a slow index that still answers is not what the limit
+# is for.
+_timed_out_twice = 0
 
 # Filled by `cmd_measure` so `cmd_check` can act on the same rows it printed,
 # instead of measuring the corpus a second time and deciding on a third set
@@ -120,19 +127,43 @@ def run_query(root: Path, text: str, threshold: float, top_k: int,
     near-miss branch, which is most of what is being measured. `--touch` is
     never passed: it would write access counts back into the corpus and the
     measurement would change the thing it measures.
+
+    A child that runs past `QUERY_TIMEOUT` is tried once more. Two timeouts
+    become an error result, which the callers already record against the row;
+    after `TIMEOUT_LIMIT` such queries no further child is started.
+
+    A child that exits non-zero, or exits 0 without a `hits` list in its JSON,
+    is an error result too (HOS-534): before, its empty output was read as an
+    answer that found nothing and was scored as a miss.
     """
-    proc = subprocess.run(
-        [child_python(), str(root / "scripts" / "memory-index.py"), "query", text,
-         "--json", "--threshold", str(threshold), "--top-k", str(top_k),
-         "--collection", collection],
-        capture_output=True, text=True, cwd=str(root), timeout=QUERY_TIMEOUT,
-    )
+    global _timed_out_twice
+    if _timed_out_twice >= TIMEOUT_LIMIT:
+        return {"error": f"skipped: {TIMEOUT_LIMIT} queries already timed out"}
+    cmd = [child_python(), str(root / "scripts" / "memory-index.py"), "query", text,
+           "--json", "--threshold", str(threshold), "--top-k", str(top_k),
+           "--collection", collection]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(root),
+                              timeout=QUERY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  cwd=str(root), timeout=QUERY_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _timed_out_twice += 1
+            return {"error": f"timeout: no answer in {QUERY_TIMEOUT} s, tried twice"}
     try:
         payload = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
         return {"error": (proc.stderr or proc.stdout or "").strip()[:200]}
-    if "embed_unavailable" in payload:
+    if isinstance(payload, dict) and "embed_unavailable" in payload:
         return {"error": "embed_unavailable"}
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:200]
+        return {"error": f"exit {proc.returncode}: {detail}"}
+    if not isinstance(payload, dict) or "hits" not in payload:
+        shown = (proc.stdout or "").strip()[:200]
+        return {"error": f"exit 0 but the answer holds no hits list: {shown!r}"}
     return payload
 
 
@@ -177,7 +208,7 @@ def measure_threshold(root: Path, gold: dict, negatives: dict, threshold: float,
         per_question.append({
             "id": q["id"], "difficulty": q.get("difficulty"),
             "confident": confident, "found": bool(found),
-            "top_score": payload.get("hits", [{}])[0].get("score"),
+            "top_score": (payload.get("hits") or [{}])[0].get("score"),
         })
 
     # The cost column is SPLIT, because two different mechanisms produce a
@@ -328,6 +359,23 @@ def cmd_measure(args) -> int:
         print(f"\n{BOLD}recommended:{RESET} "
               f"{chosen if chosen is not None else 'none'}  {GRAY}({why}){RESET}")
 
+    # The run fails here, before anything is written: the unit's failure alert
+    # is the only thing that tells the operator the index did not answer.
+    if _timed_out_twice >= TIMEOUT_LIMIT:
+        sys.stderr.write(f"recall-calibration: {TIMEOUT_LIMIT} queries timed out "
+                         f"twice; the index did not answer, nothing was written\n")
+        return 1
+
+    # The same refusal when every query of the run failed (HOS-534): a grid of
+    # zeros from a query tool that did not answer is not a measurement.
+    asked = len(grid) * (len(gold["questions"]) + len(negatives["questions"]))
+    failed = [e for r in rows for e in r["errors"]]
+    if asked and len(failed) == asked:
+        sys.stderr.write(f"recall-calibration: all {asked} queries failed; the "
+                         f"query tool did not answer, nothing was written. "
+                         f"First error: {failed[0]}\n")
+        return 1
+
     if not args.dry_run:
         out_dir = calibration_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -338,9 +386,12 @@ def cmd_measure(args) -> int:
             fh.write(json.dumps({
                 "measured": record["measured"],
                 "recommended": chosen,
-                "rows": [{k: r[k] for k in
-                          ("threshold", "confident_correct", "ranked_correct",
-                           "false_confident")} for r in rows],
+                # `errors` (HOS-534): how many queries of the row failed, so a
+                # row scored over an incomplete grid cannot read as a real drop.
+                "rows": [{**{k: r[k] for k in
+                             ("threshold", "confident_correct", "ranked_correct",
+                              "false_confident")},
+                          "errors": len(r["errors"])} for r in rows],
             }, ensure_ascii=False) + "\n")
         sys.stderr.write(f"{GREEN}recorded{RESET} {target}\n")
 

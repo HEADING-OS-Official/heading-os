@@ -42,6 +42,11 @@
 #
 set -uo pipefail
 
+# HOS-598 review round 7 (I9): this script's own directory, resolved before the `cd` into the worktree
+# below. Herdr runs `bash yard-bootstrap.sh` from the plugin directory, so BASH_SOURCE is relative and
+# names a path inside the yard once the cd has run (yard-teardown.sh resolves it first for the same reason).
+BOOTSTRAP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || BOOTSTRAP_DIR=""
+
 HERDR="${HERDR_BIN_PATH:-herdr}"
 
 # HERDR-CORE. `scripts/yard.py create` runs this script itself under herdr-core
@@ -472,6 +477,84 @@ esac
 HELM_ROOT="${HELM_ROOT%/.git}"
 [ -d "$HELM_ROOT" ] || fail 1 "HELM does not exist at $HELM_ROOT"
 log "HELM: $HELM_ROOT"
+
+# HOS-598 review round 2 (N3): the yard alphabet, read from
+# `scripts/utils/yard_code.py` (YARD_BRANCH, a-z 0-9 and -; the copy is chosen
+# below, review round 7, I9), the one every
+# reader of a merge sentence uses. A yard on a branch outside it could never be
+# closed by the relay, so it is refused here, before anything is provisioned.
+if [ "$DOCTOR_ONLY" -eq 0 ]; then
+  # Review round 5 (N5): the branch HEAD names, read as a ref, so a tag of the same name cannot
+  # turn it into heads/<name>. Review round 7 (N17): exit 1 is a detached HEAD, which has no branch
+  # and is not checked; any other failure of git stops the bootstrap rather than skipping the check.
+  # Contract (M039, HOS-608 nit 20, HOS-615): git 2.56.1's builtin/symbolic-ref.c, read 2026-12-14:
+  # `check_symref` with -q returns 1, printing nothing, when HEAD is not a symbolic ref (a detached
+  # HEAD); a missing ref is die("No such ref"), which usage.c ends with exit(128); success puts the
+  # full ref name, refs/heads/<branch>, and returns 0.
+  YARD_HEAD="$(git symbolic-ref -q HEAD 2>/dev/null)"
+  HEAD_RC=$?
+  case "$HEAD_RC" in
+    0|1) : ;;
+    *) fail 1 "git could not read the branch of $WT_PATH (git symbolic-ref exit $HEAD_RC), so the yard alphabet cannot be checked" ;;
+  esac
+  YARD_HEAD="${YARD_HEAD#refs/heads/}"
+  if [ -n "$YARD_HEAD" ]; then
+    # Review round 7 (I9): the first copy of yard_code.py that defines the alphabet. Review round 11
+    # (finding 14): in order HELM's, the yard checkout's own, then the one beside this script, because
+    # the relay that must later accept the merge sentence reads HELM's; a yard branch that widened its
+    # own copy is checked against HELM's. A copy that
+    # predates YARD_BRANCH_RE is passed over, not taken as a failure; none defining it fails below (N6).
+    # Review round 8 (N28): only that case is passed over. A copy that does not load (a SyntaxError, an
+    # ImportError) stops the check with exit 3, and every copy passed over is printed.
+    # HOS-615 (HOS-608 index 17): "outside" is exit 4, which no uncaught exception produces (Python's is 1);
+    # a copy whose path cannot be examined (an OSError from os.stat other than FileNotFoundError, such as a
+    # directory the bootstrap's user cannot search) is exit 3, "could not be checked", never a fall-through
+    # to the next copy; every exit 3 prints the copies passed over. Review round 1 (1:1): os.stat, never
+    # Path.is_file, which since Python 3.14 is os.path.isfile and reads every OSError as "no file".
+    YARD_CHECK=0
+    python3 -I -c '
+import importlib.util, os, stat, sys
+why = []
+def stop(text):
+    for w in why:
+        print(f"passed over {w}", file=sys.stderr)
+    print(text, file=sys.stderr)
+    sys.exit(3)
+for n, path in enumerate(sys.argv[2:]):
+    try:
+        present = stat.S_ISREG(os.stat(path).st_mode)
+    except FileNotFoundError:
+        present = False
+    except OSError as exc:
+        stop(f"{path} could not be examined: {type(exc).__name__}: {exc}")
+    if not present:
+        why.append(f"{path}: no file")
+        continue
+    try:
+        spec = importlib.util.spec_from_file_location(f"_hos_yard_code_{n}", path)
+        code = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(code)
+    except Exception as exc:
+        stop(f"{path} did not load: {type(exc).__name__}: {exc}")
+    try:
+        alphabet = code.YARD_BRANCH_RE
+    except AttributeError:
+        why.append(f"{path}: predates YARD_BRANCH_RE")
+        continue
+    for w in why:
+        print(f"passed over {w}", file=sys.stderr)
+    sys.exit(0 if alphabet.fullmatch(sys.argv[1]) else 4)
+print("the yard alphabet did not load: " + "; ".join(why), file=sys.stderr)
+sys.exit(3)' "$YARD_HEAD" "$HELM_ROOT/scripts/utils/yard_code.py" "$PWD/scripts/utils/yard_code.py" \
+      "${BOOTSTRAP_DIR:-/nonexistent}/../../utils/yard_code.py" || YARD_CHECK=$?
+    # Review round 5 (N6): "outside the alphabet" only when the check ran and said so.
+    case "$YARD_CHECK" in
+      0) : ;;
+      4) fail 1 "branch $YARD_HEAD is outside the yard alphabet (a-z 0-9 and -); create the yard again with such a name" ;;
+      *) fail 1 "the yard alphabet could not be checked for $YARD_HEAD (exit $YARD_CHECK): a copy of scripts/utils/yard_code.py could not be read or did not load" ;;
+    esac
+  fi
+fi
 
 if [ "$DOCTOR_ONLY" -eq 0 ]; then
   # ───────────────────────────────────────────────────────────

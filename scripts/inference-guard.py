@@ -131,6 +131,12 @@ def next_state(state: dict, up: bool) -> tuple[dict, str]:
     `notified` flips only when the caller confirms delivery, so this returns the
     state as it should be IF the line is delivered; `watch` keeps the old
     `notified` when the send fails, and the next fire tries again.
+
+    A stored `notified` with a streak of 0 is an "answering again" line that
+    was never delivered. While the host stays up, each fire computes that line
+    again. The first failed check after it opens a NEW outage: the undelivered
+    line is dropped and `notified` starts false, so this outage gets its own
+    DOWN line (HOS-535: before it, the kept `notified` silenced that line).
     """
     streak = state.get("down_streak", 0)
     streak = streak if isinstance(streak, int) and streak >= 0 else 0
@@ -143,6 +149,8 @@ def next_state(state: dict, up: bool) -> tuple[dict, str]:
         )
         return {"down_streak": 0, "notified": False}, line
 
+    if notified and streak == 0:
+        notified = False
     streak += 1
     if streak >= SUSTAINED_FAILURES and not notified:
         return (
@@ -225,7 +233,10 @@ def report(up: bool, *, state_path=_state_path, notify=None) -> None:
         pass
     elif line and not _deliver(line, notify):
         # The streak still advances; only `notified` stays as it was, so the
-        # next fire computes the same line and tries again.
+        # next fire computes the same line and tries again. An undelivered
+        # "answering again" line is tried again only while the host stays up:
+        # the first failed check after it opens a new outage in `next_state`,
+        # which drops that line and reports the new outage itself (HOS-535).
         state["notified"] = previous.get("notified") is True
     _save_state(path, state)
 

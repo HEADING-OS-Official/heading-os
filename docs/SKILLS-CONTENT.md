@@ -6,7 +6,7 @@ These six skills turn your thinking into things other people see: LinkedIn posts
 
 LinkedIn content, in three modes: `post` drafts one post, `series` plans several connected posts, and `archive` files a piece you have already published. Nothing is ever published from here; publishing is your own action.
 
-**How to call it.** `/linkedin <post|series|archive>`, followed by the topic, the theme or the slug. Without a mode word, the skill picks the mode from your request: one post is `post`; several posts, a week, a plan or a post count is `series`; a piece already published or live is `archive`. If more than one mode still fits, it asks you one question that names the modes, and waits. The old names `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` still work when you type them, and run the matching mode.
+**How to call it.** `/linkedin <post|series|archive>`, followed by the topic, the theme or the slug. Without a mode word, the skill picks the mode from your request: one post is `post`; several posts, a week, a plan or a post count is `series`; a piece already published or live is `archive`. If more than one mode still fits, it asks you one question that names the modes, and waits. The older commands `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` are removed and no longer work when typed: use the mode words.
 
 ### /linkedin post
 
@@ -76,7 +76,7 @@ Assistant:  Done. 2 files moved to posts/depot-night-shifts/.
 
 Images to go with your content, in two modes: `prompt` writes a text prompt for an AI image tool, and `generate` produces a real image file. The two chain: prompt first, then generate.
 
-**How to call it.** `/image <prompt|generate>`, followed by the content to picture or the image prompt. Without a mode word, the skill picks the mode from your request: a text prompt, or a visual idea for written content, is `prompt`; an actual picture or image file is `generate`. If both modes still fit, it asks you one question that names them, and waits. The old names `/image-prompt` and `/flux-image` still work when you type them, and run the matching mode.
+**How to call it.** `/image <prompt|generate>`, followed by the content to picture or the image prompt. Without a mode word, the skill picks the mode from your request: a text prompt, or a visual idea for written content, is `prompt`; an actual picture or image file is `generate`. If both modes still fit, it asks you one question that names them, and waits. The older commands `/image-prompt` and `/flux-image` are removed and no longer work when typed: use `/image prompt` and `/image generate`.
 
 ### /image prompt
 
@@ -95,7 +95,7 @@ Assistant:  Core Theme Identified: night shifts carry the whole depot.
             Platform Suffix (Midjourney): --ar 16:9 --v 6.1 --style raw --s 250
 ```
 
-**What it needs.** Nothing beyond the core install. Its reference file also gives the adjustments for DALL-E, Stable Diffusion, Ideogram and Flux when you are not using Midjourney. The prompt never asks for text, logos, stock-photo cliches, military or fear-based imagery, or a crowded scene with several competing subjects.
+**What it needs.** Nothing beyond the core install. The prompt never asks for text, logos, stock-photo cliches, military or fear-based imagery, or a crowded scene with several competing subjects.
 
 **When not to use it.** To produce the actual image, use `/image generate` (you can pass it this prompt). For layouts, infographics, logos or mockups, use `/design`.
 
@@ -113,7 +113,7 @@ Assistant:  Generated with banana: <generated-images>/warehouse-aisle-dawn.png
             [shows the image]
 ```
 
-**What it needs.** `REPLICATE_API_TOKEN` in `.env` (get one from your Replicate account). The skill file gives a rough price of about $0.05 per image for either model. The script, `generate_image.py`, accepts `--prompt` (required), `--output`, `--aspect-ratio` (`1:1`, `16:9` default, `21:9`, `2:3`, `3:2`, `4:5`, `5:4`, `9:16`, `9:21`), `--model banana|flux-max`, `--num-outputs 1-4`, `--format png|jpg|webp` and `--seed`. Only the prompt leaves your machine. Before sending it, the skill checks whether the session is marked sensitive; unless sensitivity has been explicitly cleared, it strips names, codenames, deal terms and other identifying detail from the prompt first.
+**What it needs.** `REPLICATE_API_TOKEN` in `.env` (get one from your Replicate account). The skill file gives a rough price of about $0.05 per image for either model. The script, `.claude/skills/image/scripts/generate_image.py`, accepts `--prompt` (required), `--output`, `--aspect-ratio` (`1:1`, `16:9` default, `21:9`, `2:3`, `3:2`, `4:5`, `5:4`, `9:16`, `9:21`), `--model banana|flux-max`, `--num-outputs 1-4`, `--format png|jpg|webp` and `--seed`. Only the prompt leaves your machine. Before sending it, the skill checks whether the session is marked sensitive; unless sensitivity has been explicitly cleared, it strips names, codenames, deal terms and other identifying detail from the prompt first.
 
 **When not to use it.** For the text prompt alone, use `/image prompt`. For branded layouts, infographics, logos, image editing, upscaling or background removal, use `/design`.
 

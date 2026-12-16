@@ -37,6 +37,7 @@ import yaml
 from scripts.utils import update_sources
 from scripts.utils.atomic import atomic_write_text
 from scripts.utils.data_path import data_write_dir
+from scripts.utils.untrusted_input import UNTRUSTED_SYSTEM_NOTE, sanitize_untrusted, wrap_untrusted
 
 INTERVAL = timedelta(days=14)
 KINDS = {"markdown", "html", "links", "github_latest_release", "npm_latest"}
@@ -268,6 +269,7 @@ class SourceResult:
     status: str                 # baseline | unchanged | changed | not-checked
     reason: str = ""
     diff: SourceDiff | None = None
+    text: str | None = None     # the new snapshot text; None when not checked
 
 
 @dataclass
@@ -319,12 +321,23 @@ def check_sources(sources: list[DocSource], snapshots: Path,
         except FileNotFoundError:
             old = None
         if old is None:
-            results.append(SourceResult(src, "baseline"))
+            results.append(SourceResult(src, "baseline", text=text))
         else:
             d = diff_texts(old, text)
-            results.append(SourceResult(src, "changed" if d.count else "unchanged", diff=d))
-        atomic_write_text(snap, text)
+            results.append(SourceResult(src, "changed" if d.count else "unchanged", diff=d, text=text))
     return results
+
+
+def save_snapshots(results: list[SourceResult], snapshots: Path) -> None:
+    """Write the new snapshot of every source that was checked.
+
+    Called by `run` once the report is on disk (HOS-574). Written first, a
+    snapshot followed by a crash before the report left the change in no
+    report at all: the next run compared the page with itself.
+    """
+    for r in results:
+        if r.text is not None:
+            atomic_write_text(snapshots / f"{r.source.id}.txt", r.text)
 
 
 def render_report(results: list[SourceResult], now: datetime) -> str:
@@ -333,7 +346,7 @@ def render_report(results: list[SourceResult], now: datetime) -> str:
     out = [f"# Documentation watch, {now.strftime('%Y-%m-%d %H:%M UTC')}", "",
            f"{len(results)} sources; {changed} changed items; {failed} not checked.", "",
            "Nothing here was applied. Adapting the workspace to a change is done in a "
-           "yard on the operator's word.", ""]
+           "yard on the operator's word.", "", UNTRUSTED_SYSTEM_NOTE, ""]
     for r in results:
         out += [f"## {r.source.id}", "", f"URL: {r.source.url}", ""]
         if r.status == "not-checked":
@@ -346,15 +359,19 @@ def render_report(results: list[SourceResult], now: datetime) -> str:
             out += ["no changes since the previous snapshot", ""]
             continue
         d = r.diff
+        # HOS-574. Section titles and diff lines are text of a fetched page:
+        # sanitised and wrapped as untrusted before a session reads the report.
+        quoted: list[str] = []
         for label, items in (("Added", d.added), ("Removed", d.removed)):
             if items:
-                out += [f"{label} sections:", *[f"- {s}" for s in items], ""]
+                quoted += [f"{label} sections:", *[f"- {s}" for s in items], ""]
         for title, lines in d.changed.items():
-            out += [f"Changed: {title}", "", "```diff"]
-            out += lines[:EXCERPT_LINES]
+            quoted += [f"Changed: {title}", "", "```diff"]
+            quoted += lines[:EXCERPT_LINES]
             if len(lines) > EXCERPT_LINES:
-                out.append(f"... {len(lines) - EXCERPT_LINES} more diff lines")
-            out += ["```", ""]
+                quoted.append(f"... {len(lines) - EXCERPT_LINES} more diff lines")
+            quoted += ["```", ""]
+        out += [wrap_untrusted(f"doc-watch-{r.source.id}", sanitize_untrusted("\n".join(quoted))), ""]
     return "\n".join(out)
 
 
@@ -374,6 +391,7 @@ def run(sources: list[DocSource], paths: Paths, *, force: bool = False,
     results = check_sources(sources, paths.snapshots, fetcher)
     report = paths.reports / f"{now.strftime('%Y-%m-%d_%H%M%S')}_doc-watch.md"
     atomic_write_text(report, render_report(results, now))
+    save_snapshots(results, paths.snapshots)
     changed = sum(r.diff.count for r in results if r.status == "changed" and r.diff)
     failed = [r.source.id for r in results if r.status == "not-checked"]
     new_state = {

@@ -55,18 +55,23 @@ computes per asset. So one pass does this, in order, and stops at the first fail
    `auth_unavailable: no auth available (providers=claude, ...`; the nightly pass then
    blacklisted v8.0.47, which was not at fault, and wrote `HALT` after the rollback
    re-check got the same 503. So `run` first checks the RUNNING binary (`checks` with
-   `full=False`) before it downloads anything: an expired login writes `AUTH_EXPIRED`,
-   logs `auth_expired` and stops with the login command to run, with no download,
+   `full=False`, or the full check while `AUTH_EXPIRED` records a login the light
+   check does not test, HOS-527) before it downloads anything: an expired login writes
+   `AUTH_EXPIRED`, logs `auth_expired` and stops with the login command to run, with no download,
    swap, blacklist or `HALT` and no `update_start`; a deferred pre-flight logs
    `update_deferred` and stops the same way; any other pre-flight failure logs
    `preflight_failed` and the update goes ahead, because a broken running binary must
    stay replaceable. After the swap an expired login is handled as a deferral (step
    7a) with `auth_expired: true`, and a rollback re-check that finds it writes
    `AUTH_EXPIRED`, not `HALT`. `AUTH_EXPIRED` is NOT a halt: `run` keeps running each
-   night, and the file is removed only where the checks passed (the end of `check`, a
-   passing pre-flight, a successful update, a passing rollback re-check); a `run`
-   with nothing eligible also re-checks while the marker exists and removes it when
-   the light check passes (HOS-459). `check`
+   night, and the file is removed only by a passing check that tested the login it
+   records (HOS-527): the end of `check`, a successful update, a passing pre-flight,
+   and a passing rollback re-check when the marker names the claude login alone or no
+   Codex model is configured. The light check runs no Codex test, so while the marker
+   records any other login the pre-flight is the full check, and a passing rollback
+   re-check leaves the file in place. A `run` with nothing eligible also re-checks
+   while the marker exists, by the same rule, and removes it when that check passes
+   (HOS-459). `check`
    reports an expired login with the login command and exits 77 (EX_NOPERM).
 8. Keep the three newest releases plus the known-good one on disk.
 
@@ -212,6 +217,21 @@ def mark_auth_expired(exc: CheckAuthExpired) -> None:
 
 def clear_auth_expired() -> None:
     AUTH_EXPIRED.unlink(missing_ok=True)
+
+
+def light_check_covers_marker(cfg: dict) -> bool:
+    """True when a passing light check (`checks` with `full=False`) tested the login
+    that AUTH_EXPIRED records, so that pass may remove the file. The light check runs
+    no Codex test, so with a Codex model configured it covers the marker only when the
+    marker names the claude login alone and the Claude test ran. With no marker there
+    is nothing to cover (HOS-527)."""
+    if cfg["CODEX_MODEL"] == "none" or not AUTH_EXPIRED.exists():
+        return True
+    try:
+        recorded = AUTH_EXPIRED.read_text(encoding="utf-8", errors="replace").split()
+    except OSError:
+        return False  # an unreadable marker is not covered: it stays, and no caller sees an error
+    return bool(recorded) and recorded[0] == "claude" and cfg["CLAUDE_MODEL"] != "none"
 
 
 def version_key(tag: str) -> tuple[int, ...]:
@@ -455,8 +475,14 @@ def codex_check(cfg: dict, port: str, auth: dict, zebra_sys: str) -> None:
     code, body = llm("Codex test", "/v1/chat/completions", port, auth, {
         "model": cfg["CODEX_MODEL"], "max_completion_tokens": 200,
         "messages": [{"role": "system", "content": zebra_sys}, {"role": "user", "content": "2+2?"}]})
-    text = body["choices"][0]["message"]["content"] if isinstance(body, dict) and body.get("choices") else ""
-    if code != 200 or text.strip() != "ZEBRA":
+    # An answer of any shape other than choices[0].message.content holding a string
+    # is a failed check, never an exception the callers do not name (HOS-527).
+    try:
+        text = body["choices"][0]["message"]["content"] if isinstance(body, dict) and body.get("choices") else ""
+    except (KeyError, IndexError, TypeError) as exc:
+        raise UpdateError(f"Codex test failed: {code} answer of unexpected shape "
+                          f"({type(exc).__name__}): {str(body)[:300]}") from exc
+    if code != 200 or not isinstance(text, str) or text.strip() != "ZEBRA":
         raise UpdateError(f"Codex test failed: {code} {str(body)[:300]}")
 
 
@@ -512,9 +538,10 @@ def cmd_run() -> int:
             return 0
         # Nothing to update, but a login marked expired is re-checked against the
         # running binary, so a re-login clears the marker without waiting for the
-        # next eligible release (HOS-459).
+        # next eligible release (HOS-459). The check is the full one when the light
+        # one would not test the login the marker records (HOS-527).
         try:
-            checks(cfg, full=False)
+            checks(cfg, full=not light_check_covers_marker(cfg))
         except CheckAuthExpired as exc:
             mark_auth_expired(exc)
             event("auth_expired", provider=exc.provider, reason=str(exc)[:500])
@@ -524,7 +551,7 @@ def cmd_run() -> int:
         except CheckDeferred as exc:
             event("update_deferred", reason=str(exc)[:500])
             return 1
-        except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as exc:
+        except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError, AttributeError, IndexError) as exc:
             event("preflight_failed", reason=str(exc)[:500])
             return 1
         clear_auth_expired()
@@ -532,9 +559,11 @@ def cmd_run() -> int:
         print("the proxy login works again; AUTH_EXPIRED cleared")
         return 0
     # Pre-flight against the running binary (step 7b): an expired login or a transient
-    # answer stops here, before anything is downloaded or swapped.
+    # answer stops here, before anything is downloaded or swapped. While AUTH_EXPIRED
+    # records a login the light check does not test, the pre-flight is the full check,
+    # so its pass has earned the clear below (HOS-527).
     try:
-        checks(cfg, full=False)
+        checks(cfg, full=not light_check_covers_marker(cfg))
     except CheckAuthExpired as exc:
         mark_auth_expired(exc)
         event("auth_expired", provider=exc.provider, reason=str(exc)[:500])
@@ -544,7 +573,7 @@ def cmd_run() -> int:
     except CheckDeferred as exc:
         event("update_deferred", reason=str(exc)[:500])
         return 1
-    except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as exc:
+    except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError, AttributeError, IndexError) as exc:
         event("preflight_failed", reason=str(exc)[:500])
     else:
         clear_auth_expired()
@@ -568,7 +597,7 @@ def cmd_run() -> int:
         swap_binary(rdir / "cli-proxy-api")
         systemctl("start", cfg["SERVICE"])
         checks(cfg)
-    except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as exc:
+    except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError, AttributeError, IndexError) as exc:
         deferred = isinstance(exc, (CheckDeferred, CheckAuthExpired))
         # A deferred check still rolls back (step 7a). Keeping the new binary because
         # every check that did answer passed would put into service a version that never
@@ -592,14 +621,15 @@ def cmd_run() -> int:
             restore_config(backup)
             systemctl("start", cfg["SERVICE"])
             checks(cfg, full=False)
-            clear_auth_expired()
+            if light_check_covers_marker(cfg):
+                clear_auth_expired()
             event("rolled_back", tag=prev)
         except CheckAuthExpired as exc2:
             mark_auth_expired(exc2)
             event("rolled_back", tag=prev, verified=False, auth_expired=True, reason=str(exc2)[:500])
         except CheckDeferred as exc2:
             event("rolled_back", tag=prev, verified=False, reason=str(exc2)[:500])
-        except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as exc2:
+        except (UpdateError, OSError, subprocess.CalledProcessError, KeyError, TypeError, AttributeError, IndexError) as exc2:
             HALT.write_text(f"rollback to {prev} failed: {exc2}\n", encoding="utf-8")
             event("halt", reason=f"rollback failed: {exc2}"[:500])
         return 1
@@ -634,6 +664,8 @@ def cmd_check() -> int:
         print(f"checks deferred, not failed: {exc}", file=sys.stderr)
         event("error", reason=str(exc)[:500], deferred=True)
         return 75
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        raise UpdateError(f"a check met an answer of unexpected shape: {type(exc).__name__}: {exc}") from exc
     clear_auth_expired()
     print("all checks passed")
     return 0

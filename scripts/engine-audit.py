@@ -52,10 +52,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.colors import BOLD, GRAY, GREEN, RED, RESET, YELLOW  # noqa: E402
 from scripts.utils.proxy_transport import call_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
 from scripts.utils.data_path import data_path  # noqa: E402
 from scripts.utils.workspace import get_default_tz, get_workspace_root  # noqa: E402
 
-MODEL = "k3"
+# The model is the role audit-reasoner of the remote models file (HOS-609),
+# read when the audit runs (`_model`), never at import.
+MODEL_ROLE = "audit-reasoner"
 CHARS_PER_SHARD = 90_000     # ~22k tokens of source per request
 
 # 12k, not 32k. `scripts/utils/proxy_transport` carries the measurement in its
@@ -229,6 +232,13 @@ def main() -> int:
         print(f"{GREEN}nothing pending{RESET} {GRAY}({len(shards)} shard(s), all reported){RESET}")
         return 0
 
+    # One resolution for the whole audit; a role that names no usable model
+    # stops it here, before any shard is sent (on_missing error).
+    try:
+        model = remote_models.model(MODEL_ROLE)
+    except remote_models.ModelUnavailable as exc:
+        print(f"{RED}{exc.reason}{RESET}", file=sys.stderr)
+        return 3
     quota_gone = threading.Event()
     done = itertools.count(1)
 
@@ -236,7 +246,7 @@ def main() -> int:
         if quota_gone.is_set():
             return
         try:
-            reply = call_model(MODEL, PROMPT_HEAD + text, max_tokens=MAX_TOKENS,
+            reply = call_model(model, PROMPT_HEAD + text, max_tokens=MAX_TOKENS,
                                temperature=0.2, timeout=TIMEOUT_S)
         except Exception as exc:            # noqa: BLE001 - reported, not raised
             msg = str(exc)

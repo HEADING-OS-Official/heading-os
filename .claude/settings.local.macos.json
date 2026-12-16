@@ -218,6 +218,16 @@
         ]
       },
       {
+        "matcher": "Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import os,runpy;from pathlib import Path;p=next((str(d/'.claude'/'hooks'/'_dispatch.py') for d in [Path.cwd(),*Path.cwd().parents] if (d/'.claude'/'hooks'/'_dispatch.py').is_file()),None);p and runpy.run_path(p,run_name='__main__')\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Read|Grep|Glob",
         "hooks": [
           {
@@ -258,7 +268,17 @@
         ]
       },
       {
-        "matcher": "mcp__claude_ai_(Gmail|Google_Calendar)__.*",
+        "matcher": "mcp__.*__.*([Ii][Nn][Vv][Ii][Tt][Ee]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt]).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c \"import os,runpy;from pathlib import Path;p=next((str(d/'.claude'/'hooks'/'_dispatch.py') for d in [Path.cwd(),*Path.cwd().parents] if (d/'.claude'/'hooks'/'_dispatch.py').is_file()),None);p and runpy.run_path(p,run_name='__main__')\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__claude_ai_.*__.*",
         "hooks": [
           {
             "type": "command",

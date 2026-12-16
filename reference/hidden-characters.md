@@ -1,7 +1,7 @@
 # Hidden Unicode Characters in AI-Generated Text
 
 > Policy and detection reference for invisible Unicode contamination in generated content.
-> Last Updated: 2026-04-18
+> Last Updated: 2026-12-08
 
 ## The Problem
 
@@ -29,6 +29,12 @@ AI-generated text can contain invisible Unicode characters that don't render vis
 | Line separator | U+2028 | Non-standard line break |
 | Paragraph separator | U+2029 | Non-standard paragraph break |
 | Function application | U+2061 | Invisible mathematical operator |
+| Bidirectional embeddings, overrides and isolates | U+202A to U+202E, U+2066 to U+2069 | Invisible directional controls (Trojan Source) |
+| Fixed-width spaces | U+2000 to U+200A | Look like a space, are not one (replaced with regular space) |
+| Narrow no-break space | U+202F | Looks like a space, behaves differently (replaced with regular space) |
+| Ideographic space | U+3000 | A wide space (replaced with regular space) |
+| Tag characters | U+E0000 to U+E007F | Invisible copies of ASCII; can carry hidden text |
+| Hangul fillers | U+115F, U+3164 | Render as nothing |
 
 ## Why They Appear
 

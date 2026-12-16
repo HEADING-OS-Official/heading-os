@@ -8,7 +8,6 @@ description: |
   "what would Gemini/Grok/Kimi/ChatGPT say about", "stress-test this with Gemini/Grok/Kimi/ChatGPT", "council vote".
 argument-hint: "[question] | --critique [draft]"
 allowed-tools: "Read, Bash(.venv/bin/python:*), Write"
-context: fork
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -43,16 +42,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Council - Independent Second Opinions (Kimi k3.1-pro by default; Gemini, Grok and ChatGPT opt-in)
 
@@ -108,7 +98,7 @@ For independent mode:
 .venv/bin/python scripts/gemini-consult.py  --mode independent --question '...' --context '...'
 .venv/bin/python scripts/grok-consult.py    --mode independent --question '...' --context '...'
 .venv/bin/python scripts/chatgpt-consult.py --mode independent --question '...' --context '...' --reasoning-effort high
-.venv/bin/python scripts/kimi-consult.py    --mode independent --question '...' --context '...' --model k3.1-pro --reasoning-effort high --max-tokens 12000
+.venv/bin/python scripts/kimi-consult.py    --mode independent --question '...' --context '...' --role council-kimi-reasoning --reasoning-effort high --max-tokens 12000
 ```
 
 For critique mode:
@@ -116,25 +106,21 @@ For critique mode:
 .venv/bin/python scripts/gemini-consult.py  --mode critique --draft '...' --context '...'
 .venv/bin/python scripts/grok-consult.py    --mode critique --draft '...' --context '...'
 .venv/bin/python scripts/chatgpt-consult.py --mode critique --draft '...' --context '...' --reasoning-effort high
-.venv/bin/python scripts/kimi-consult.py    --mode critique --draft '...' --context '...' --model k3.1-pro --reasoning-effort high --max-tokens 12000
+.venv/bin/python scripts/kimi-consult.py    --mode critique --draft '...' --context '...' --role council-kimi-reasoning --reasoning-effort high --max-tokens 12000
 ```
 
-**The ChatGPT voice takes its pin from the config, not from a literal.** Omit
-`--model` and it resolves `chatgpt` through `config/council-models.json`. The
-proxy validates `--reasoning-effort` for this voice and accepts `low`, `medium`,
-`high`, `xhigh` and `max`. That set was measured on 2026-09-11 against the live
-proxy; an unknown level comes back as a 400.
+**The ChatGPT voice resolves to the newest Astra on the proxy.** Omit `--model` and `chatgpt-consult.py` uses the newest gpt-*-astra the proxy lists under owner openai alone. The role council-chatgpt of the remote models file names that rule. Its floor is only the fallback, for when the script cannot read that list or the list holds no such Astra. The script refuses every id with exit 3, an explicit `--model` included, when it is not an Astra id. It also refuses an id the proxy lists under another owner. The proxy validates `--reasoning-effort` for this voice and accepts `low`, `medium`, `high`, `xhigh` and `max`. That set was measured on 2026-09-11 on gpt-6-astra against the live proxy, not measured on later Astras; an unknown level comes back as a 400.
 
-**Kimi voice runs the deep model (k3.1-pro, since 2026-10-24), and ONLY that model.** Dispatch it with the explicit
-`--model k3.1-pro` shown above, NOT `.venv/bin/python scripts/council-models.py --get kimi`. That pin
-stays `kimi-for-coding` and is reserved for other callers' fast path. The deep model always
+**Kimi voice runs the deep model, the role council-kimi-reasoning, and ONLY that role.** Dispatch it with the explicit
+`--role council-kimi-reasoning` shown above, NOT the wrapper's default role council-kimi. That role
+names the fast model and is reserved for other callers' fast path. The deep model always
 thinks and ignores `--temperature`; give it `--max-tokens` head-room (12000, as shown). Before
-dispatch, check `cliproxy models` for `k3.1-pro`.
+dispatch, run `.venv/bin/python scripts/models.py get council-kimi-reasoning` and check that `cliproxy models` lists that id.
 
-**If k3.1-pro is absent, SKIP the Kimi voice.** Do not silently fall back to `kimi-for-coding`,
-the 2.6/2.7 line. A shallower model answering in the deep model's name is a quality
+**If that model is absent, SKIP the Kimi voice.** Do not silently fall back to the fast role council-kimi.
+A shallower model answering in the deep model's name is a quality
 substitution nobody consented to. On the default roster it would also be the council's only
-external voice. Say plainly `kimi voice: k3.1-pro unavailable, skipped`. That empties the default
+external voice. Say plainly `kimi voice: council-kimi-reasoning unavailable, skipped`. That empties the default
 roster, so stop rather than presenting Claude's own view as a council.
 
 Model overrides and passthrough flags are in `references/roster-flags.md`.
@@ -275,7 +261,7 @@ When the CEO replies, parse their next message:
 
 If choice is **`skip`** (or any non-recognised first token without an explicit `claude/gemini/grok/kimi/chatgpt/mix/reject` keyword anywhere in the reply): do NOT record. Print one line: `Verdict skipped (left pending).` Do not nag.
 
-The authoritative set is `VERDICT_CHOICES` in `scripts/utils/council_models.py`.
+The authoritative set is `VERDICT_CHOICES` in `scripts/utils/remote_models.py`.
 It is the roster plus `claude`, `mix` and `reject`, so a new voice becomes a
 recordable choice with no edit here. Run
 `.venv/bin/python scripts/council-record-verdict.py --help` to see what this build accepts.
@@ -310,6 +296,7 @@ The CEO may not have replied when you would otherwise close out, because they we
 - Modify any `scripts/*-consult.py` wrapper from inside this skill — those are code changes, not skill behaviour.
 - Dispatch the model scripts sequentially when multiple are requested. Always parallel (single assistant message, multiple Bash tool calls).
 - Ask the CEO to open `_aggregate.md` or `_verdicts.jsonl` directly. The CEO never edits those files; Phase 6 + `scripts/council-record-verdict.py` are the only writing path.
+- Send `ceo-only` material to Grok, or to a Gemini pin that the operator has not named as a trusted remote model. With `--grok`, `--gemini` or `--all`, leave that material out of the question, the draft and the context.
 
 ---
 

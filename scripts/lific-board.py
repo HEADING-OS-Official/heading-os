@@ -89,6 +89,8 @@ DONE_REQUEST_MARKER = "MIRIM, THIS ISSUE MUST BE MOVED TO DONE"
 #: `backlog` is Mirim's inbox, `todo` is operator-approved and ready to hand to
 #: a yard, `active` is allocated, `done` and `cancelled` are terminal.
 STATUS_ORDER = ("backlog", "todo", "active", "done", "cancelled")
+LIST_CAP = 500  # rows `lific issue list` returns at most, MEASURED 2026-12-11 on lific 3.0.0
+BOARD_PASSES = 3  # reads of the five lists per project until two agree; two when nothing moves
 
 CMD_TIMEOUT = 20
 
@@ -323,27 +325,17 @@ def wait_label(comments: list, yard_idle) -> str | None:
 def _run_lific(args: list[str]) -> object:
     """Run one `lific` subcommand with `--json` and parse its stdout.
 
-    List form, never a shell string. Raises LificError on a non-zero exit or on
-    output that is not JSON, so the caller cannot mistake a failure for silence.
+    Through `run_lific` of scripts/utils/dossier.py, the one runner (HOS-617),
+    with `--db` from HEADING_OS_LIFIC_DB when set. Raises LificError on a
+    non-zero exit or on output that is not JSON, so the caller cannot mistake a
+    failure for silence; a missing binary or a timeout propagates as before.
     """
-    db = os.environ.get("HEADING_OS_LIFIC_DB", "").strip()
-    proc = subprocess.run(
-        ["lific", *args, *(["--db", db] if db else []), "--json"],
-        capture_output=True,
-        text=True,
-        timeout=CMD_TIMEOUT,
-    )
-    if proc.returncode != 0:
-        raise LificError(
-            f"lific {' '.join(args)} exited {proc.returncode}: "
-            f"{proc.stderr.strip() or '(no stderr)'}"
-        )
+    from scripts.utils.dossier import LificCallFailed, run_lific
+
     try:
-        return json.loads(proc.stdout or "[]")
-    except json.JSONDecodeError as exc:
-        raise LificError(
-            f"lific {' '.join(args)} returned output that is not JSON: {exc}"
-        ) from exc
+        return run_lific(args, empty="[]", timeout=CMD_TIMEOUT)
+    except LificCallFailed as exc:
+        raise LificError(str(exc)) from exc
 
 
 def collect(project: str | None = None) -> dict:
@@ -369,7 +361,43 @@ def collect(project: str | None = None) -> dict:
         ident = proj.get("identifier")
         if not ident:
             raise LificError(f"project row with no identifier: {proj!r}")
-        issues = _run_lific(["issue", "list", "--project", ident, "--limit", "500"])
+        # One list per status (HOS-595 review): `issue list` returns at most
+        # LIST_CAP rows whatever --limit says (MEASURED 2026-12-11, lific 3.0.0:
+        # --limit 2000 answered 500), so one unfiltered list filled with `done`
+        # and dropped active issues from the board. Only `active` feeds the
+        # close requests and the waiting-on-HELM panel, so only `active` at the
+        # cap is refused; any other status is a count, marked as capped.
+        # Keyed by identifier, the later read winning. An issue that moves to a
+        # status read LATER in the pass is listed twice and counted once, where
+        # it was last seen; one that moves to a status read EARLIER is in
+        # neither list. So the pass is repeated until two in a row see the same
+        # identifiers at the same statuses, at most BOARD_PASSES times; a board
+        # still moving after that is drawn from the last pass, with a warning
+        # (HOS-595 review, round 17).
+        seen_before: dict | None = None
+        for _attempt in range(BOARD_PASSES):
+            by_ident: dict = {}
+            capped: list[str] = []
+            for status in STATUS_ORDER:
+                rows = _run_lific(["issue", "list", "--project", ident, "-s", status,
+                                   "--limit", str(LIST_CAP)])
+                if len(rows) >= LIST_CAP:
+                    if status == "active":
+                        raise LificError(f"{ident}: {len(rows)} {status} issues reach lific's "
+                                         f"list cap of {LIST_CAP}; the board would be incomplete")
+                    capped.append(status)
+                for row in rows:
+                    key = row.get("identifier") or id(row)  # a row with no identifier stays its own
+                    by_ident.pop(key, None)
+                    by_ident[key] = row
+            seen = {k: r.get("status") for k, r in by_ident.items() if isinstance(k, str)}
+            if seen == seen_before:
+                break
+            seen_before = seen
+        else:
+            print(f"lific-board: {ident}: issue statuses kept changing over {BOARD_PASSES} "
+                  f"reads; the board shows the last one", file=sys.stderr)
+        issues = list(by_ident.values())
         counts = dict.fromkeys(STATUS_ORDER, 0)
         for issue in issues:
             status = issue.get("status")
@@ -411,9 +439,15 @@ def collect(project: str | None = None) -> dict:
             "name": proj.get("name", ""),
             "counts": counts,
             "total": len(issues),
+            **({"capped": capped} if capped else {}),
         })
 
     return {"board": board, "close_requests": close_requests, "waiting_on_helm": waiting}
+
+
+def _shown_count(row: dict, status: str) -> str:
+    """A board row's count for `status`; a status at lific's list cap holds at least that many."""
+    return f"{row['counts'].get(status, 0)}{'+' if status in row.get('capped', []) else ''}"
 
 
 def render_text(data: dict) -> str:
@@ -430,9 +464,9 @@ def render_text(data: dict) -> str:
         if not waiting:
             continue
         lines.append(
-            f"{row['project']}: {counts.get('active', 0)} active, "
-            f"{counts.get('todo', 0)} ready to hand out, "
-            f"{counts.get('backlog', 0)} in backlog."
+            f"{row['project']}: {_shown_count(row, 'active')} active, "
+            f"{_shown_count(row, 'todo')} ready to hand out, "
+            f"{_shown_count(row, 'backlog')} in backlog."
         )
 
     requests = data["close_requests"]

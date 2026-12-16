@@ -289,6 +289,42 @@ def db_args() -> list[str]:
     return ["--db", db] if db else []
 
 
+def tracker_config_problem(config: Path, db: Path) -> str | None:
+    """None when lific's config file `config` names exactly `db` as its
+    `[database] path`; otherwise why it does not.
+
+    The one rule for "is the tracker lific serves this data repository's",
+    read by `tracker_db` of scripts/audit-rotation.py and `_foreign_tracker` of
+    scripts/generate-dashboard.py. A path that is not absolute, or that starts
+    with `~`, is refused outright rather than resolved: lific resolves it
+    against its own working directory and home, not the caller's, so any
+    comparison made here would be a guess (HOS-595 review, round 25). The
+    installer always writes an absolute path (`database_path` in
+    scripts/utils/install_lific.py).
+
+    Raises, and catches nothing (K008): OSError when the file cannot be read,
+    ValueError when it cannot be decoded or parsed, RecursionError for tables
+    nested deeper than tomllib parses, and OSError, RuntimeError or ValueError
+    when the path it names cannot be resolved. Each caller decides at its call
+    site. Until round 28 a resolve failure came back as an ordinary mismatch
+    and steered the operator to HEADING_OS_LIFIC_DB (HOS-595 review, round 28).
+    """
+    import tomllib
+
+    conf = tomllib.loads(config.read_text(encoding="utf-8"))
+    database = conf.get("database")
+    configured = database.get("path") if isinstance(database, dict) else None
+    if not isinstance(configured, str) or not configured:
+        return f"{config} names no [database] path"
+    if configured.startswith("~") or not Path(configured).is_absolute():
+        return (f"{config} names the database {configured!r}, which is not an "
+                f"absolute path; lific resolves it from its own directory, so "
+                f"it cannot be compared with {db}")
+    if Path(configured).resolve() != Path(db).resolve():
+        return f"{config} names the database {configured!r}, not {db}"
+    return None
+
+
 def _projects_cache() -> Path:
     box = _outbox()
     return box.with_name(box.name + ".projects.json")
@@ -344,7 +380,8 @@ def refresh_project_keys() -> None:
             tmp = cache.with_name(cache.name + ".tmp")
             tmp.write_text(json.dumps(keys), encoding="utf-8")
             os.replace(tmp, cache)
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, RecursionError, TypeError, subprocess.TimeoutExpired) as exc:
+        # HOS-617 /code-review max of cad7fab9 (1): deeply nested output raises RecursionError from json.loads.
         print(f"dossier: project keys not refreshed ({type(exc).__name__}: {exc}); cache kept",
               file=sys.stderr)
 
@@ -367,6 +404,54 @@ def _failure(stderr: str, returncode: int) -> tuple[str, str]:
     if NOT_FOUND + '"issue' in first:
         return "missing", first
     return "refused", first
+
+
+class LificCallFailed(RuntimeError):
+    """A `lific` call that ran and did not answer with JSON (HOS-617, `run_lific`).
+
+    `returncode` and `stderr` are lific's; `kind` and `first` are `_failure`'s
+    verdict on a non-zero exit (`down`, `missing` or `refused`, and stderr's
+    first line), or `unreadable` and the parse error for an exit 0 whose
+    output is not JSON. `call` is the argument list asked for, without the
+    `--db` and `--json` the runner adds. The message is the one
+    scripts/lific-board.py printed before: "lific <call> exited <code>:
+    <stderr>", or "lific <call> returned output that is not JSON: <error>".
+    """
+
+    def __init__(self, message: str, *, call: list[str], returncode: int, stderr: str,
+                 kind: str, first: str) -> None:
+        super().__init__(message)
+        self.call, self.returncode, self.stderr, self.kind, self.first = call, returncode, stderr, kind, first
+
+
+def run_lific(args: list[str], *, db: list[str] | None = None, empty: str = "null",
+              timeout: float = LIFIC_TIMEOUT) -> object:
+    """One `lific` subcommand with `--json`, parsed: the one runner of the scripts (HOS-617).
+
+    `db` is the `--db` arguments, `db_args()` (HEADING_OS_LIFIC_DB) when None;
+    `empty` is what an empty stdout parses as. List argv, never a shell.
+    Raises LificCallFailed on a non-zero exit, classified by `_failure`, and on
+    output that is not JSON, a number too long for Python's int conversion
+    included (a plain ValueError, not JSONDecodeError). What `subprocess.run`
+    raises (OSError for a missing binary, TimeoutExpired, ValueError for an
+    argument holding NUL or output that is not UTF-8) is not caught here: each
+    caller decides at its call site (K008). Used by `run_lific` of
+    scripts/audit-rotation.py and `_run_lific` of scripts/lific-board.py.
+    """
+    proc = subprocess.run(["lific", *args, *(db_args() if db is None else db), "--json"],  # nosec B603 - list argv
+                          capture_output=True, text=True, timeout=timeout)
+    shown = " ".join(args)
+    if proc.returncode != 0:
+        kind, first = _failure(proc.stderr, proc.returncode)
+        raise LificCallFailed(f"lific {shown} exited {proc.returncode}: {proc.stderr.strip() or '(no stderr)'}",
+                              call=list(args), returncode=proc.returncode, stderr=proc.stderr, kind=kind,
+                              first=first)
+    try:
+        return json.loads(proc.stdout or empty)
+    except (ValueError, RecursionError) as exc:
+        # HOS-617 review round 1 (1:3): deeply nested output raises RecursionError, which is no answer either.
+        raise LificCallFailed(f"lific {shown} returned output that is not JSON: {exc}", call=list(args),
+                              returncode=0, stderr=proc.stderr, kind="unreadable", first=str(exc)) from exc
 
 
 def issue_state(ident: str) -> tuple[str, str | None, str | None, int | None]:
@@ -396,7 +481,8 @@ def issue_state(ident: str) -> tuple[str, str | None, str | None, int | None]:
     try:
         data = json.loads(out.stdout)
         status, updated, row = data.get("status"), data.get("updated_at"), data.get("id")
-    except (ValueError, AttributeError) as exc:
+    except (ValueError, RecursionError, AttributeError) as exc:
+        # HOS-617 /code-review max of cad7fab9 (1): RecursionError too, as in `run_lific`; Lific did not answer.
         print(f"dossier: status of {ident} unparseable ({type(exc).__name__})", file=sys.stderr)
         return "down", None, None, None
     if not isinstance(status, str):
@@ -565,7 +651,8 @@ def _already_posted(ident: str, content: str) -> bool | None:
                   file=sys.stderr)
             return None
         rows = json.loads(out.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired) as exc:
+        # HOS-617 /code-review max of cad7fab9 (1, the sibling): the same RecursionError; None stops the pass.
         print(f"dossier: comments of {ident} unreadable ({type(exc).__name__})", file=sys.stderr)
         return None
     return any(isinstance(r, dict) and r.get("content") == content for r in rows)

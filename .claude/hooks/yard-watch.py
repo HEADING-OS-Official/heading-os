@@ -157,28 +157,30 @@ def render(attention: list[dict], action: dict) -> str:
 
 
 def check_fleet(workspace_root: Path):
-    """`(message, attention)` for HELM, `(None, [])` anywhere else.
+    """`(message, attention, swept)` for HELM, `(None, [], False)` anywhere else.
 
     `message` is what the operator should see this turn, or None when the fleet
     is working and the sweep was taken. `attention` is the yard list behind it,
-    handed on so the notifier does not sweep a second time.
+    handed on so the notifier does not sweep a second time. `swept` is True only
+    when the sweep returned a result, a note included: an empty fleet and a
+    failed sweep both carry no yards, and only this tells them apart (HOS-566).
     """
     try:
         if not (workspace_root / ".git").is_dir():
-            return None, []                   # a YARD, or not a checkout at all
+            return None, [], False                   # a YARD, or not a checkout at all
     except OSError:
-        return None, []
+        return None, [], False
 
     module = _load_yard_status()
     if module is None:
-        return None, []
+        return None, [], False
 
     try:
         result = module.sweep(workspace_root)
     except Exception as exc:                  # noqa: BLE001 - a reporter fails quiet
         _warn(f"the sweep failed ({type(exc).__name__}: {exc}); no yard was "
               f"checked this turn")
-        return None, []
+        return None, [], False
 
     try:
         attention = module.needs_attention(result)
@@ -186,7 +188,7 @@ def check_fleet(workspace_root: Path):
     except Exception as exc:                  # noqa: BLE001 - same reason
         _warn(f"the sweep returned an unreadable result "
               f"({type(exc).__name__}: {exc})")
-        return None, []
+        return None, [], False
 
     parts = []
     if note:
@@ -197,8 +199,8 @@ def check_fleet(workspace_root: Path):
     if attention:
         parts.append(render(attention, getattr(module, "ACTION", {})))
     if not parts:
-        return None, attention
-    return "\n".join(parts), attention
+        return None, attention, True
+    return "\n".join(parts), attention, True
 
 
 # ============================================================
@@ -377,15 +379,18 @@ def main(root=None, now=None) -> int:
     if not due_for_sweep(state, moment):
         return 0
 
-    message, attention = check_fleet(workspace_root)
+    message, attention, swept = check_fleet(workspace_root)
 
     state["sweep_at"] = moment
-    records = age_records(attention, state, moment)
-    due = due_for_notice(records, moment)
-    if due and notify(due, moment):
-        for record in due:
-            record["notified_at"] = moment
-    state["seen"] = records
+    if swept:
+        records = age_records(attention, state, moment)
+        due = due_for_notice(records, moment)
+        if due and notify(due, moment):
+            for record in due:
+                record["notified_at"] = moment
+        state["seen"] = records
+    # A failed sweep keeps the stored records as they were: overwriting them
+    # would restart every yard's clock and repeat a notice already sent.
     write_state(path, state)
 
     if message:

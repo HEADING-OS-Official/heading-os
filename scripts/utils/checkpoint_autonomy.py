@@ -20,6 +20,7 @@ registry name `skill-design-references` (skill `checkpoint`).
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -647,6 +648,77 @@ def _turn_started_at(payload: dict, turn: str, session: str) -> datetime | None:
     return None
 
 
+# The `promptSource` values of a record the operator typed. The owner of this
+# pair is `_OPERATOR_PROMPT_SOURCES` in `.claude/hooks/_dispatch.py`, which the
+# release gate reads; a hook file is not imported from here, and nothing checks
+# the two stay equal.
+_OPERATOR_PROMPT_SOURCES = ("typed", "queued")
+
+# The `provenance` forms that count as the operator's own word when a paused or
+# finished stretch is reopened (operator decision 2026-12-09, HOS-569): plain
+# text, a slash command he typed and a `!` command he typed. Every other form
+# is a machine's: a brief, a background task's notification, a hook's feedback,
+# a system reminder, another session's message.
+_OPERATOR_FORMS = (provenance.OPERATOR, "skill-prompt", "command-output")
+
+
+def machine_form(text: str, source: object = None) -> str | None:
+    """Why a prompt does not reopen a paused stretch, or None when it is the operator's.
+
+    `text` is classified by `provenance.classify`, at position 0 only. `source`
+    is the transcript record's `promptSource` when the caller has one: a value
+    outside `_OPERATOR_PROMPT_SOURCES` is the harness's own prompt whatever the
+    text says. Text a terminal multiplexer or a phone bridge types for the
+    operator carries no marker and counts as his; a brief carries its marker
+    and does not.
+    """
+    form = provenance.classify(text)
+    if isinstance(source, str) and source not in _OPERATOR_PROMPT_SOURCES:
+        return form if form not in _OPERATOR_FORMS else f"promptSource {source}"
+    return None if form in _OPERATOR_FORMS else form
+
+
+def _turn_opener_form(payload: dict, turn: str, session: str) -> str | None:
+    """`machine_form` of the record that opened `turn`; None when it is the operator's or unknown.
+
+    The first `user` record, not meta, that carries the turn's `promptId`; a
+    record of another type carrying the same id is passed over. Unknown (no transcript, no such record, an unreadable
+    file) answers None, so a clone without the UserPromptSubmit hook can still
+    be resumed from the Stop hook.
+    """
+    raw = payload.get("transcript_path")
+    if not raw or not turn:
+        return None
+    needle = f'"promptId":"{turn}"'
+    try:
+        with Path(raw).open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if needle not in line.replace(" ", ""):
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("promptId") != turn:
+                    continue
+                if session and entry.get("sessionId") not in (None, session):
+                    continue
+                if entry.get("type") != "user" or entry.get("isMeta"):
+                    continue
+                message = entry.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, list):
+                    content = "\n".join(
+                        str(block.get("text") or "") for block in content
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                return machine_form(content if isinstance(content, str) else "",
+                                    entry.get("promptSource"))
+    except OSError as exc:
+        print(f"checkpoint-offer: turn opener unreadable: {exc}", file=sys.stderr)
+    return None
+
+
 # `scripts/prompt-archive.py` names a file by its UTC save time, to the second.
 _ARCHIVE_STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}-\d{6})_prompt_")
 
@@ -739,15 +811,23 @@ def _usage_phrase(used: float | None) -> str:
     return "Context use unknown" if used is None else f"{used:.0f}% used"
 
 
-def _operator_spoke(fresh: str, session: str) -> bool:
-    """Does this slice of transcript carry something the operator typed?
+# The harness's own queued prompt: a background task finished, or an async
+# Stop hook's feedback, both opening with this tag (HOS-623). MEASURED
+# 2026-12-14 over this machine's transcripts: 9281 such `enqueue` lines, each
+# consumed by a `remove` carrying the same content or by a contentless
+# `dequeue`; once read, 5032 `user` entries whose string content opens with
+# it, `origin.kind` "task-notification", none `isMeta`. Never the operator.
+TASK_NOTIFICATION_PREFIX = "<task-notification>"
 
-    `queue-operation` / `enqueue` is the load-bearing signal: Enter mid-turn
-    queues the message and clears the screen, but the transcript records it
-    (MEASURED 2026-08-17: 54 s before anything consumed it). Our own `/compact`
-    enqueue is not the operator. Split on "\\n" only: `splitlines()` also breaks
-    on U+2028, which transcripts carry literally.
-    """
+
+def _is_notification(content) -> bool:
+    """Is this queued or delivered content a harness task notification (HOS-623)?"""
+    return isinstance(content, str) and content.lstrip().startswith(TASK_NOTIFICATION_PREFIX)
+
+
+def _slice_entries(fresh: str):
+    """The JSON objects of a transcript slice. Split on "\\n" only: `splitlines()`
+    also breaks on U+2028, which transcripts carry literally."""
     for line in fresh.split("\n"):
         line = line.strip()
         if not line:
@@ -756,12 +836,43 @@ def _operator_spoke(fresh: str, session: str) -> bool:
             entry = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(entry, dict):
+        if isinstance(entry, dict):
+            yield entry
+
+
+def _notified(fresh: str, session: str) -> bool:
+    """Does this slice carry a task notification, queued or read (HOS-623)?"""
+    for entry in _slice_entries(fresh):
+        if entry.get("type") == "queue-operation":
+            if (
+                entry.get("operation") == "enqueue"
+                and _is_notification(entry.get("content"))
+                and (not session or entry.get("sessionId") in (None, session))
+            ):
+                return True
             continue
+        if entry.get("type") == "user" and not entry.get("isMeta"):
+            message = entry.get("message")
+            if _is_notification(message.get("content") if isinstance(message, dict) else None):
+                return True
+    return False
+
+
+def _operator_spoke(fresh: str, session: str) -> bool:
+    """Does this slice of transcript carry something the operator typed?
+
+    `queue-operation` / `enqueue` is the load-bearing signal: Enter mid-turn
+    queues the message and clears the screen, but the transcript records it
+    (MEASURED 2026-08-17: 54 s before anything consumed it). Our own `/compact`
+    enqueue is not the operator, and neither is a task notification, queued
+    or read (HOS-623; `_notified` answers for those).
+    """
+    for entry in _slice_entries(fresh):
         if entry.get("type") == "queue-operation":
             if (
                 entry.get("operation") == "enqueue"
                 and entry.get("content") != HA.COMPACT_COMMAND
+                and not _is_notification(entry.get("content"))
                 and (not session or entry.get("sessionId") in (None, session))
             ):
                 return True
@@ -770,6 +881,8 @@ def _operator_spoke(fresh: str, session: str) -> bool:
             continue
         message = entry.get("message")
         content = message.get("content") if isinstance(message, dict) else None
+        if _is_notification(content):
+            continue
         if isinstance(content, str) and content.strip():
             return True
         if isinstance(content, list) and any(
@@ -782,21 +895,69 @@ def _operator_spoke(fresh: str, session: str) -> bool:
     return False
 
 
-def _queue_pending(path: Path, session: str) -> bool:
-    """Is a message already queued and not yet consumed?
+QUEUE_OPERATOR = "operator"
+QUEUE_NOTIFICATION = "notification"
 
-    Counted over all four operations (MEASURED across 44 transcripts: 660
-    enqueue, 422 remove, 231 dequeue, 1 popAll). Our own `/compact` is carried
-    as a debt (`owed`): its enqueue and `remove` carry content, its consuming
-    `dequeue` does not. The count has a floor of zero, because a negative count
-    is deaf to the next real message. Any read failure answers True, which hands
-    the turn back rather than talking over him.
+
+def _queue_step(queue: list, owed: int, entry: dict) -> int:
+    """Apply one `queue-operation` entry to the in-order queue model; return the new `owed`.
+
+    `queue` holds `(kind, content)` in arrival order (HOS-623 review round 1,
+    finding 2). An `enqueue` appends its kind; a contentless `dequeue` or
+    `remove` pops the front; a `remove` with content takes, in order, the
+    first entry with exactly that content, else the first entry enqueued
+    without content, else the first entry of its own kind (a notification
+    remove takes a notification, any other an operator entry), else nothing
+    (HOS-623 review rounds 2 and 3), so a notification remove never takes an
+    operator message; `popAll` empties it. Our own `/compact` is carried as a debt (`owed`) and never
+    enters the list: its enqueue and `remove` carry content, its consuming
+    `dequeue` does not.
+    """
+    operation = entry.get("operation")
+    content = entry.get("content")
+    if content == HA.COMPACT_COMMAND:
+        if operation == "enqueue":
+            owed += 1
+        elif operation in ("remove", "dequeue") and owed > 0:
+            owed -= 1
+        return owed
+    if operation == "enqueue":
+        kind = QUEUE_NOTIFICATION if _is_notification(content) else QUEUE_OPERATOR
+        queue.append((kind, content))
+    elif operation == "popAll":
+        queue.clear()
+        owed = 0
+    elif operation in ("remove", "dequeue"):
+        if "content" not in entry:
+            if owed > 0:
+                owed -= 1
+            elif queue:
+                queue.pop(0)
+            return owed
+        kind = QUEUE_NOTIFICATION if _is_notification(content) else QUEUE_OPERATOR
+        for match in (lambda item: item[1] == content, lambda item: item[1] is None,
+                      lambda item: item[0] == kind):
+            index = next((i for i, item in enumerate(queue) if match(item)), None)
+            if index is not None:
+                del queue[index]
+                break
+    return owed
+
+
+def _queue_counts(path: Path, session: str) -> tuple[int, int] | None:
+    """(operator messages, task notifications) queued and not yet consumed; None when unreadable.
+
+    Read over all four operations (MEASURED across 44 transcripts: 660
+    enqueue, 422 remove, 231 dequeue, 1 popAll) through the in-order model of
+    `_queue_step`, so a contentless `dequeue` takes whichever item arrived
+    first (HOS-623). Nothing goes below empty, because a negative count is
+    deaf to the next real message.
     """
     try:
         handle = path.open(encoding="utf-8", errors="replace")
     except OSError:
-        return True
-    pending = 0
+        return None
+    queue: list = []
     owed = 0
     try:
         with handle:
@@ -811,27 +972,31 @@ def _queue_pending(path: Path, session: str) -> bool:
                     continue
                 if session and entry.get("sessionId") not in (None, session):
                     continue
-                operation = entry.get("operation")
-                if entry.get("content") == HA.COMPACT_COMMAND:
-                    if operation == "enqueue":
-                        owed += 1
-                    elif operation in ("remove", "dequeue") and owed > 0:
-                        owed -= 1
-                    continue
-                if operation == "enqueue":
-                    pending += 1
-                elif operation == "popAll":
-                    pending = 0
-                    owed = 0
-                elif operation in ("remove", "dequeue"):
-                    if "content" not in entry and owed > 0:
-                        owed -= 1
-                    else:
-                        pending -= 1
-                pending = max(pending, 0)
+                owed = _queue_step(queue, owed, entry)
     except OSError:
-        return True
-    return pending > 0
+        return None
+    notes = sum(1 for kind, _ in queue if kind == QUEUE_NOTIFICATION)
+    return (len(queue) - notes, notes)
+
+
+def _queue_pending(path: Path, session: str) -> bool:
+    """Is a message from the operator already queued and not yet consumed?
+
+    A queued task notification is not one (HOS-623; `_notification_pending`
+    answers for it). Any read failure answers True, which hands the turn back
+    rather than talking over him.
+    """
+    counts = _queue_counts(path, session)
+    return counts is None or counts[0] > 0
+
+
+def _notification_pending(path: Path, session: str) -> bool:
+    """Is a task notification queued and not yet read (HOS-623)?
+
+    False when unreadable, because `_queue_pending` already answers True then.
+    """
+    counts = _queue_counts(path, session)
+    return counts is not None and counts[1] > 0
 
 
 def _wait_out_the_grace(payload: dict, session: str) -> tuple[bool, float]:
@@ -1008,9 +1173,19 @@ def unattended_turn(
         "CLAUDE_HANDOFF_UNATTENDED_MAX", 100, minimum=1, maximum=10000
     )
 
-    # A `prompt_id` this hook did not continue is a turn the OPERATOR started: a
-    # new stretch. An empty one clears nothing, which keeps the ceiling alive.
+    # A `prompt_id` this hook did not continue is a new turn, and it opens a new
+    # stretch. One exception (operator decision 2026-12-09, HOS-569): a paused
+    # or finished stretch is reopened only by a prompt the operator typed, never
+    # by a machine's. An empty id clears nothing, which keeps the ceiling alive.
     if turn and state.get("unattended_turn_id") != turn:
+        machine = None
+        if state.get("unattended_paused_at"):
+            machine = _turn_opener_form(payload, turn, CP.session_id(payload))
+        if machine:
+            print(f"checkpoint-offer: the stretch stays paused; this turn was "
+                  f"opened by a machine prompt ({machine}), not by the operator"
+                  + (f"; not delivered: {note}" if note else ""), file=sys.stderr)
+            return 0
         persist(state_path, _mutate=_new_unattended_window)
         state = CP.read_json(state_path)
 
@@ -1150,7 +1325,13 @@ def _lific_event(block: dict) -> bool:
 
 # The words the M030.1 relay types into a pane (`scripts/herdr-relay.py`): a
 # machine's, and the merge they lead to is counted on its own.
-_RELAY_WORDS = re.compile(r"commit(, merge and delete [A-Za-z0-9][A-Za-z0-9_-]*)?")
+# HOS-598: the branch alphabet is the one `yard_code.YARD_BRANCH`, imported on first use (review round 9,
+# N12), as `_hc_relay_re()` in the dispatcher does: at module load a broken yard_code.py stopped every
+# checkpoint hook, the statusline and night-repair, which import this module.
+@functools.lru_cache(maxsize=1)
+def _relay_words() -> re.Pattern:
+    from scripts.utils.yard_code import YARD_BRANCH
+    return re.compile(rf"commit(, merge and delete {YARD_BRANCH})?")
 
 # A record's own time and session, read without parsing the record. The first
 # `"timestamp"` on a line is the record's own (MEASURED 2026-11-01 over the
@@ -1256,7 +1437,7 @@ def _transcript_since(path: str | None, since: float | None, session: str) -> di
                 # (MEASURED 2026-11-01 on a real HELM transcript: most such
                 # turns after a handoff were `<task-notification>`s).
                 if provenance.classify(text) == provenance.OPERATOR \
-                        and not _RELAY_WORDS.fullmatch(text.strip()):
+                        and not _relay_words().fullmatch(text.strip()):
                     found["operator"] += 1
                 continue
             message = entry.get("message")
@@ -1309,8 +1490,9 @@ def handoff_freshness(payload: dict, project: Path, root: Path,
             archive = None
     try:
         seen = _transcript_since(payload.get("transcript_path"), since, session)
-    except OSError as exc:
-        unread.append(f"transcript ({exc})")
+    except Exception as exc:  # noqa: BLE001 - HOS-598 review round 11 (finding 10): a reader that fails to import
+        # yard_code, or reads the transcript wrongly, is a missing fact; this function never raises.
+        unread.append(f"transcript ({type(exc).__name__}: {exc})")
         seen = {"operator": 0, "lific": 0, "active": 0.0, "start": None}
     if since is None:
         since = seen["start"]

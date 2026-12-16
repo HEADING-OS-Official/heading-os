@@ -96,7 +96,14 @@ def index_file():
 
 
 def extract_xlsx(filepath):
-    """Extract XLSX content to markdown."""
+    """Extract XLSX content to markdown, capped like every other companion.
+
+    The sheets go through `_markdown_companion`, which writes the shared header,
+    cuts the text at a line boundary once it passes MAX_EXTRACT_CHARS and puts
+    the truncation note at both ends (HOS-534: before it, a workbook of any size
+    was written whole, with no note). A workbook under the cap gives the same
+    companion as before.
+    """
     try:
         from openpyxl import load_workbook
     except ImportError:
@@ -105,11 +112,6 @@ def extract_xlsx(filepath):
 
     wb = load_workbook(filepath, data_only=True)
     lines = []
-    lines.append(f"# Extract: {filepath.name}")
-    lines.append(f"")
-    lines.append(f"> Auto-extracted from `{filepath.name}` on {datetime.now(get_default_tz()).strftime('%Y-%m-%d')}")
-    lines.append(f"> This is a companion file for Claude to read. The original XLSX is the source of truth.")
-    lines.append(f"")
 
     for sheet_name in wb.sheetnames:
         ws = wb[sheet_name]
@@ -124,7 +126,7 @@ def extract_xlsx(filepath):
         lines.extend(_markdown_table(rows))
         lines.append("")
 
-    return "\n".join(lines)
+    return _markdown_companion(filepath, "XLSX", "\n".join(lines))
 
 
 def _xlsx_grid(rows) -> list:
@@ -230,7 +232,8 @@ def _promote_empty_table_headers(text: str) -> str:
 
 
 def _markdown_companion(filepath, kind: str, text: str) -> str:
-    """A companion around the Markdown markitdown produced, capped at a LINE.
+    """A companion around Markdown text (markitdown's, or the sheets
+    `extract_xlsx` built), capped at a LINE.
 
     A line boundary, not a paragraph one. Table rows are separated by single
     newlines, so cutting at the last blank line threw away every row of a page

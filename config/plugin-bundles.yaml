@@ -92,7 +92,7 @@ bundles:
             - unattended-resume.py
     session_start_env: true
     commands:
-      # The /handover skill's own body tells the operator to run this one.
+      # A reference file of the /handover skill tells the operator to run this one.
       - unattended.md
     scripts:
       # Scripts referenced by the three skills' SKILL.md (enumerated, not
@@ -132,24 +132,21 @@ bundles:
   # private CRM overlay, or a live daemon stay RESERVED (named below).
   heading-intel:
     description: >-
-      Intelligence: parse a document with citations (docparse) and build a
-      web-sourced market brief (market-brief). Reserved (need service creds):
-      osint, yt-pulse, deep-research-advance, notebooklm.
+      Intelligence: parse a document with citations (docparse). Reserved
+      (need service creds): osint, yt-pulse, deep-research-advance, notebooklm.
     skills:
       - docparse
-      - market-brief
     hooks: []
     hook_events: {}
     session_start_env: true
     scripts:
       - docparse.py
-      - polymarket.py
       - crop-image.py
       - data-path.py
   heading-comms:
     description: >-
       Communication. Reserved (need Exchange/Telegram/session or the send
-      transport): email-intel, telegram, email-draft, email-respond, follow-up.
+      transport): email-intel, telegram, email-draft.
     skills: []
     hooks: []
     hook_events: {}
@@ -159,22 +156,15 @@ bundles:
     # Operator decision 2026-10-30: the moded /linkedin and /image ship whole,
     # although `archive` needs a data repository and `generate` needs
     # REPLICATE_API_TOKEN. Both modes stop with a message naming what is
-    # missing; post, series and prompt run for a stranger. The old names ship
-    # as typed aliases of the merged skills.
+    # missing; post, series and prompt run for a stranger. The old names
+    # shipped as typed aliases until 2026-12-07, when they were removed.
     description: >-
       Content drafting: LinkedIn posts, series and filing (linkedin), image
-      prompts and generation (image), with the aliases linkedin-post,
-      linkedin-series, linkedin-archive, image-prompt and flux-image. The
-      linkedin archive mode needs a data repository; image generate needs
-      REPLICATE_API_TOKEN.
+      prompts and generation (image). The linkedin archive mode needs a data
+      repository; image generate needs REPLICATE_API_TOKEN.
     skills:
       - linkedin
       - image
-      - linkedin-post
-      - linkedin-series
-      - linkedin-archive
-      - image-prompt
-      - flux-image
     hooks: []
     hook_events: {}
     session_start_env: true

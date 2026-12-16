@@ -32,7 +32,7 @@
       "reason": "Loopback: the OpenAI client talks to the local CLIProxyAPI proxy (PROXY_BASE_URL), not the outside world."
     },
     {
-      "path": "scripts/utils/council_freshness.py",
+      "path": "scripts/utils/remote_models.py",
       "function": "_http_json",
       "reason": "Loopback: PROXY_MODELS_URL, the local CLIProxyAPI proxy's model list."
     },

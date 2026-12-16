@@ -1,0 +1,32 @@
+[Unit]
+Description=HEADING OS weekly audit rotation (files the week's slice as a Lific backlog issue)
+After=network.target
+OnFailure=unit-failure-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={{WORKSPACE}}
+ExecStart={{PYTHON}} {{WORKSPACE}}/scripts/audit-rotation.py --file-issue 10
+# TZ keeps what the process prints on the configured zone; the installer
+# substitutes it (HEADING_OS_TZ, default UTC). No Environment=HEADING_OS_TZ=:
+# the script's .env loader only sets a variable that is absent, so a value
+# frozen here at install time would beat a later fix in .env (the reason
+# nightly-refresh.service and chronicle.service give). The issue's date comes
+# from _today(), which reads HEADING_OS_TZ from .env unless the process already
+# has it: this unit inherits the systemd user manager's environment, and a
+# HEADING_OS_TZ or HEADING_OS_DATA the manager carries wins over .env (the
+# installer's preflight runs with them, manager_env_or_refuse).
+Environment=TZ={{TZ}}
+Environment=PYTHONUNBUFFERED=1
+# The run needs only `lific`, installed in ~/.local/bin: the same fixed PATH line
+# as the Lific capture daemon's unit, not the installer's whole shell PATH.
+Environment="PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+StandardOutput=journal
+StandardError=journal
+# A Type=oneshot unit has no start timeout unless it sets one (man
+# systemd.service, quoted in nightly-refresh.service), so a wedged run would
+# hang the weekly job with no OnFailure alert. The script gives up on a held
+# lock after 600 s (LOCK_WAIT) and bounds each lific call at 60 s; 1800 s
+# covers both with room, and on expiry systemd fails the unit, which fires
+# the OnFailure alert above.
+TimeoutStartSec=1800

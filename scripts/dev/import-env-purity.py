@@ -37,8 +37,11 @@ printed by `--limits` rather than left to be discovered.
 ## What counts as module level
 
 Depth-0 statements, and the bodies of module-level `if` / `try` / `with` / `for`
-/ `while` / `match`, because those run on import too. NOT the body of a `def`, a
-`class` or a `lambda`, which is the whole distinction a grep cannot make. NOT an
+/ `while` / `match`, because those run on import too. The body of a `class` at
+that level as well, with its bases, keywords and decorators: a class statement
+runs its whole body where it stands (HOS-533; until then a class was skipped
+whole). NOT the body of a `def` or a `lambda`, a method of such a class
+included, which is the whole distinction a grep cannot make. NOT an
 `if __name__ == "__main__":` block either: import is exactly the case in which
 that guard does not fire, so flagging it would report the one place the defect
 cannot be.
@@ -438,14 +441,17 @@ def _is_main_guard(node: ast.AST) -> bool:
 def _import_time_statements(tree: ast.AST) -> Iterable[ast.AST]:
     """Every statement an `import` of this module executes.
 
-    Descends container statements and stops at anything that defines a scope,
-    which is the distinction the whole check rests on.
+    Descends container statements and stops at a `def`, whose body waits for a
+    call, which is the distinction the whole check rests on. A `class` is a
+    container here: its body runs when the class statement does. The class
+    statement is yielded, for its bases, keywords and decorators, and its body
+    is searched like any other block (HOS-533: before it, a class was skipped
+    whole).
     """
     stack = list(tree.body)
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.ClassDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if _is_main_guard(node):
             # The guarded body never runs on import, and its `else:` always

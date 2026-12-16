@@ -47,6 +47,27 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable + remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" datastore-map.timer -- datastore-map.service
+    echo "  [ok] datastore-map.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
@@ -64,25 +85,6 @@ fi
 TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable + remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now datastore-map.timer 2>/dev/null || true
-    systemctl --user stop datastore-map.service 2>/dev/null || true
-    rm -f "$DEST_DIR/datastore-map.service" "$DEST_DIR/datastore-map.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] datastore-map.timer uninstalled."
-    exit 0
-fi
 
 for unit in datastore-map.service datastore-map.timer; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -98,14 +100,9 @@ for unit in datastore-map.service datastore-map.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd that
-# rejects the trailing timezone, rather than failing opaquely at enable).
-if ! systemd-analyze calendar "*-*-* 03:20:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/datastore-map.timer to 'OnCalendar=*-*-* 03:20' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/datastore-map.timer" "$TZ_VALUE" datastore-map.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now datastore-map.timer

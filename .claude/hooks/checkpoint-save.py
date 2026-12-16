@@ -180,7 +180,7 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
-    raw_session_id = payload.get("session_id", "session")
+    raw_session_id = CP.session_id(payload)
     raw_trigger = payload.get("trigger", "unknown")
     raw_transcript_path = payload.get("transcript_path", "")
     compact_summary = payload.get("compact_summary", "").strip()

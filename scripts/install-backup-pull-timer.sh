@@ -32,6 +32,27 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable + remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" backup-pull.timer -- backup-pull.service
+    echo "  [ok] backup-pull.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
@@ -49,25 +70,6 @@ fi
 TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable + remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now backup-pull.timer 2>/dev/null || true
-    systemctl --user stop backup-pull.service 2>/dev/null || true
-    rm -f "$DEST_DIR/backup-pull.service" "$DEST_DIR/backup-pull.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] backup-pull.timer uninstalled."
-    exit 0
-fi
 
 for unit in backup-pull.service backup-pull.timer; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -82,6 +84,10 @@ for unit in backup-pull.service backup-pull.timer; do
     render_unit "$TEMPLATE_DIR/$unit" "$DEST_DIR/$unit" \
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
+
+# Exits 6 with the remaining steps when render_unit refused the timer, before
+# the reload and the enable (HOS-595 review, round 17).
+calendar_or_advise "$DEST_DIR/backup-pull.timer" "$TZ_VALUE" backup-pull.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now backup-pull.timer

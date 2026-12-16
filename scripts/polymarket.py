@@ -2,7 +2,7 @@
 """polymarket.py - Query Polymarket Gamma API for prediction-market signal.
 
 Free public API (gamma-api.polymarket.com), no auth required. Used by
-/market-brief and /ceo-intel as a 14th source ("Markets Are Pricing" section).
+/osint snapshot and /ceo-intel as a 14th source ("Markets Are Pricing" section).
 
 Conditional firing via topic whitelist - only queries when topic matches
 AI / big tech / elections / geopolitics / crypto / conflicts / macro / sports.

@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from scripts.utils.data_path import data_path
+from scripts.utils.data_path import DataPathError, data_path
 
 
 # One file per pack, under that address in the DATA overlay.
@@ -159,7 +159,11 @@ def packs() -> tuple[str, ...]:
         try:
             if _load(name):
                 out.append(name)
-        except CasesUnavailableError:
+        # Also no registry address (DataPathError) and a malformed case file
+        # (ValueError, KeyError, TypeError, OSError): a menu that cannot read a
+        # pack leaves it out; `situations()` is where the refusal is said.
+        except (CasesUnavailableError, DataPathError, ValueError, KeyError,
+                TypeError, OSError):
             continue
     return tuple(out)
 

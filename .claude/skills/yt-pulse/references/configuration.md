@@ -2,7 +2,7 @@
 
 Consumed by: `.claude/skills/yt-pulse/SKILL.md` Configuration section.
 
-Last Updated: 2026-06-10
+Last Updated: 2026-12-07
 
 Static configuration knobs for `pulse.py` and `pw.py youtube`: per-channel cap, browser cookie sourcing, and optional residential proxy fallback.
 
@@ -21,13 +21,23 @@ engine root.
 
 ```bash
 # New default: cap=3
-python ".claude/skills/yt-pulse/scripts/pulse.py" -q "AI agents" -t 72h -m 50 -o "$PULSE_CACHE/results.json"
+.venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" -q "AI agents" -t 72h -m 50 -o "$PULSE_CACHE/results.json"
 
 # Legacy uncapped behaviour
-python ".claude/skills/yt-pulse/scripts/pulse.py" -q "AI agents" -t 72h -m 50 --per-channel-cap 0 -o "$PULSE_CACHE/results.json"
+.venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" -q "AI agents" -t 72h -m 50 --per-channel-cap 0 -o "$PULSE_CACHE/results.json"
 ```
 
 Channel grouping uses `channel_id` if available in yt-dlp metadata, with normalised `channel_name` as the fallback (lowercase, trimmed).
+
+---
+
+## Engagement Score
+
+The engagement score formula (already computed by pulse.py):
+- Raw view count as primary signal (all videos are within the same timeframe)
+- Subscriber normalization when available (identifies breakout content from smaller channels)
+- Duration penalty for < 2 min (filters shorts/clickbait)
+- Duration boost for 5-20 min (rewards in-depth analysis)
 
 ---
 
@@ -44,13 +54,13 @@ To override or disable:
 
 ```bash
 # Use a different browser:profile
-python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --browser "chrome:Default"
+.venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --browser "chrome:Default"
 
 # Use a Netscape cookie file instead (overrides --browser)
-python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --cookies path/to/cookies.txt
+.venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --cookies path/to/cookies.txt
 
 # Disable entirely
-python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --browser none
+.venv/bin/python ".claude/skills/yt-pulse/scripts/pulse.py" -q "query" --browser none
 ```
 
 Caveat: Chromium-based browsers (Brave, Chrome, Edge, Vivaldi) lock their cookie
@@ -79,6 +89,6 @@ provide a working exit, fall back to a residential proxy:
    directory and fails.
 
    ```bash
-   cd "$(git rev-parse --show-toplevel)" && python ".claude/skills/playwright/scripts/pw.py" youtube "[id]" \
+   cd "$(git rev-parse --show-toplevel)" && .venv/bin/python ".claude/skills/playwright/scripts/pw.py" youtube "[id]" \
      --proxy "http://user:pass@host:port" -f json -o "$PULSE_CACHE/output.json"  # pragma: allowlist secret
    ```

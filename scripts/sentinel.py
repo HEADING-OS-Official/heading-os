@@ -59,6 +59,7 @@ import yaml
 
 from scripts import sentinel_rule  # noqa: E402
 from scripts.utils import claude_models
+from scripts.utils import remote_models  # noqa: E402
 from scripts.utils.user_agent import user_agent
 from scripts.utils import daemon_heartbeat  # noqa: E402
 from scripts.utils import telegram_notify  # noqa: E402
@@ -84,8 +85,12 @@ from scripts.utils.venv_guard import child_python
 def _configure_session_wal(client, busy_timeout_ms=30000):
     """Set WAL journal mode and busy_timeout on the session's sqlite3 connection.
 
-    WAL allows concurrent reads while writes proceed, preventing 'database is
-    locked' errors between Sentinel, the telegram skill client, and the assistant-inbox reader.
+    WAL lets readers run beside a writer, but never two writers. Telethon
+    commits only in its once-a-minute save, longer than the busy timeout, so
+    a second process sharing the session failed with 'database is locked'
+    (HOS-582). The connection therefore runs in autocommit, and each
+    multi-statement write (the session row, an entity batch) is one short
+    BEGIN IMMEDIATE transaction.
     Monkey-patches _cursor() so pragmas survive connection recycling.
     """
     session = client.session
@@ -97,6 +102,7 @@ def _configure_session_wal(client, busy_timeout_ms=30000):
         if was_none and session._conn is not None:
             session._conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')
             session._conn.execute('PRAGMA journal_mode = WAL')
+            session._conn.isolation_level = None
         return cursor
 
     session._cursor = _patched_cursor
@@ -106,6 +112,24 @@ def _configure_session_wal(client, busy_timeout_ms=30000):
     if conn is not None:
         conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')
         conn.execute('PRAGMA journal_mode = WAL')
+        conn.isolation_level = None
+
+    def _in_transaction(method):
+        def wrapper(*args, **kwargs):
+            session._cursor().close()
+            session._conn.execute('BEGIN IMMEDIATE')
+            try:
+                result = method(*args, **kwargs)
+                session._conn.execute('COMMIT')
+                return result
+            except BaseException:
+                if session._conn.in_transaction:
+                    session._conn.execute('ROLLBACK')
+                raise
+        return wrapper
+
+    session._update_session_table = _in_transaction(session._update_session_table)
+    session.process_entities = _in_transaction(session.process_entities)
 
 # --- Paths ---
 WORKSPACE_ROOT = get_workspace_root()
@@ -1555,7 +1579,7 @@ class CalendarPolicyEngine:
         Note: prompt is small (~150 chars, no system prompt) and varies per call -
         below any prompt-cache threshold. No cache_control applied here by design.
         """
-        if not self.analyzer:
+        if not self.analyzer or self.analyzer.model_missing("sentinel.classify_theme_llm"):
             return ""
 
         client = self.analyzer._get_client()
@@ -2312,6 +2336,8 @@ class UrgencyAnalyzer:
 
     provider = "anthropic"
     down = False
+    # The Claude family this analyzer scores with, resolved by role claude-<family>.
+    FAMILY = "haiku"
 
     def begin_cycle(self):
         """Per-cycle reset; the Anthropic path keeps no cycle state."""
@@ -2377,9 +2403,24 @@ Respond ONLY in this JSON format (no markdown, no code fences):
     }
 
     def __init__(self, config: dict, logger: logging.Logger):
-        self.model = config.get("model") or claude_models.latest("haiku")
-        self.max_tokens = config.get("max_tokens", 500)
         self.logger = logger
+        self._no_model_logged = False
+        # No built-in model name exists any more (HOS-609): with no cache, no
+        # Models API answer and no floor, `latest` raises. A daemon must not die
+        # on start for that, so the analyzer runs with no model and every model
+        # call below is skipped, while email, Telegram, digests and invites go on.
+        # The role name is built as `claude_models.latest` builds it.
+        self.role = f"claude-{self.FAMILY}"
+        try:
+            self.model = config.get("model") or claude_models.latest(self.FAMILY)
+        except (remote_models.UntrustedModel, claude_models.ClaudeModelUnresolved) as exc:
+            # UntrustedModel too: `latest` checks every id it returns, so an
+            # untrusted pin or floor would stop the daemon the same way.
+            logger.error(f"Role {self.role} is unresolved or untrusted ({exc}); urgency scoring and theme "
+                         f"classification are off until it resolves. Set its floor with "
+                         f"`models.py set {self.role}.floor=<id>`")
+            self.model = None
+        self.max_tokens = config.get("max_tokens", 500)
         self.client = None
         self.business_context = ""
         self.operator_name = get_operator()["name"]
@@ -2387,6 +2428,17 @@ Respond ONLY in this JSON format (no markdown, no code fences):
         # Load business context from files
         context_files = config.get("context_files", [])
         self._load_business_context(context_files)
+
+    def model_missing(self, where: str) -> bool:
+        """True when no model resolved at start, so `where` must skip its call.
+        Logged once per process, not once per message."""
+        if self.model is not None:
+            return False
+        if not self._no_model_logged:
+            self._no_model_logged = True
+            self.logger.warning(f"{where}: no {self.role} model, model calls skipped for this run; "
+                                f"messages stay unscored and retry once the role resolves")
+        return True
 
     def _resolve_context_file(self, rel_path: str) -> Path | None:
         """First existing match for `rel_path` across the DATA and engine roots.
@@ -2585,6 +2637,8 @@ Respond ONLY in this JSON format (no markdown, no code fences):
     @observe()
     def analyze(self, item: dict) -> dict:
         """Analyze a single item for urgency. Returns dict with score and details."""
+        if self.model_missing("sentinel.analyze"):
+            return unscored(f"no model: role {self.role} unresolved")
         client = self._get_client()
 
         system_prompt = self.SYSTEM_PROMPT.format(
@@ -2648,6 +2702,8 @@ Respond ONLY in this JSON format (no markdown, no code fences):
         if len(items) == 1:
             result = self.analyze(items[0])
             return [result]
+        if self.model_missing("sentinel.analyze_batch"):
+            return [unscored(f"no model: role {self.role} unresolved") for _ in items]
 
         client = self._get_client()
         system_prompt = self.SYSTEM_PROMPT.format(
@@ -2936,7 +2992,8 @@ class TelegramNotifier:
             )
         return ok
 
-    async def send_notification(self, item: dict, analysis: dict):
+    async def send_notification(self, item: dict, analysis: dict) -> bool:
+        """True only when `_send` reported the alert as sent. The caller records nothing as delivered on False."""
         if await self._send(self._format_message(item, analysis)):
             # `_clamp_score(analysis.get(...))`, not `analysis['urgency_score']`:
             # the alert is already on the wire here, and a missing key used to
@@ -2945,10 +3002,15 @@ class TelegramNotifier:
             score = UrgencyAnalyzer._clamp_score(analysis.get("urgency_score"))
             self.logger.info(
                 f"Notification sent: [{score}/10] {item.get('subject', '')}")
+            return True
+        return False
 
-    async def send_digest(self, message: str):
+    async def send_digest(self, message: str) -> bool:
+        """True only when `_send` reported the message as sent. The caller records nothing as delivered on False."""
         if await self._send(message):
             self.logger.info("Digest sent")
+            return True
+        return False
 
     @staticmethod
     def _scored_line(analysis: dict) -> str:
@@ -3507,18 +3569,18 @@ class Sentinel:
                         "recommended_action": "Review this message manually",
                     }
                     try:
-                        await self.notifier.send_notification(item, fallback_analysis)
-                        self.state.mark_notified(content_hash)
-                        sent_count += 1
+                        if await self.notifier.send_notification(item, fallback_analysis):
+                            self.state.mark_notified(content_hash)
+                            sent_count += 1
+                        else:
+                            self.logger.warning(
+                                f"Fallback alert not delivered; the item stays unprocessed and "
+                                f"is tried again next cycle: {item.get('subject', '')[:60]}")
                     except Exception as e:
                         self.logger.error(f"Fallback notification failed: {e}")
                 continue
 
             score = UrgencyAnalyzer._clamp_score(analysis.get("urgency_score"))
-            self.state.record_digest_item(item, score)
-            # Terminal: it has been scored and it is in the digest, so it is
-            # accounted for whether or not a notification goes out below.
-            self._mark_item_processed(item)
             g["unscored"].pop(content_hash, None)
 
             # Guardian mode wakes the operator for email only; Telegram waits for
@@ -3537,17 +3599,54 @@ class Sentinel:
                 f"{item.get('sender')} - {item.get('subject', '')[:60]}"
             )
             notified = False
+            # The row an earlier cycle left for this same item when its alert was
+            # not delivered: same content hash, same received time, not notified.
+            prior = next((r for r in reversed(g["items"])
+                          if r.get("key") == content_hash
+                          and r.get("seen_at") == item["_seen_at"]
+                          and not r.get("notified")), None)
             if realtime and score >= bar and self.notifier and sent_count < max_notifs:
                 try:
-                    await self.notifier.send_notification(item, analysis)
-                    self.state.mark_notified(content_hash)
-                    self.state.data["digest"]["urgent_sent"] += 1
-                    sent_count += 1
-                    notified = True
+                    notified = bool(await self.notifier.send_notification(item, analysis))
                 except Exception as e:
                     self.logger.error(f"Notification failed: {e}")
+                if not notified:
+                    # Not terminal: the alert this item earned did not reach the
+                    # operator. It is NOT marked processed and NOT marked notified,
+                    # so while its source still feeds it (an unread email, a
+                    # Telegram chat whose cursor has not moved) a later cycle
+                    # scores it and tries the alert again. Usually that is the
+                    # next cycle. One path is slower: an item the fallback rule
+                    # scored after the model's last unusable answer starts its
+                    # attempt count again, so if the model's answers stay
+                    # unusable its alert is tried again only when
+                    # llm.max_score_attempts is reached once more.
+                    #
+                    # An email is written to the digest once, as not notified, so
+                    # it does not vanish if no cycle is fed it again (read on the
+                    # phone, it is no longer unread). A Telegram item is fed until
+                    # its cursor moves, so it is recorded only when it is terminal.
+                    if prior is None and item.get("source") == "email":
+                        self.state.record_digest_item(item, score)
+                        self.state.record_guardian_item(item, score, analysis, scored_by, False, bar)
+                    self.logger.warning(
+                        f"Alert not delivered; the item stays unprocessed and is tried "
+                        f"again while its source still feeds it: {item.get('subject', '')[:60]}")
+                    continue
+                self.state.mark_notified(content_hash)
+                self.state.data["digest"]["urgent_sent"] += 1
+                sent_count += 1
 
-            self.state.record_guardian_item(item, score, analysis, scored_by, notified, bar)
+            # Terminal: it has been scored, any alert it earned above was
+            # delivered, and it is in the digest exactly once.
+            self._mark_item_processed(item)
+            if prior is None:
+                self.state.record_digest_item(item, score)
+                self.state.record_guardian_item(item, score, analysis, scored_by, notified, bar)
+            else:
+                prior.update({"urgency": score, "action": analysis.get("recommended_action", ""),
+                              "scored_by": scored_by, "scored_model": analysis.get("scored_model"),
+                              "threshold": bar, "notified": notified})
             if scored_by == "rule":
                 g["rule_items"].append({"item": _storable(item), "rule_score": score,
                                         "notified": notified, "attempts": 0})
@@ -3753,15 +3852,20 @@ class Sentinel:
                 analysis = dict(analysis, threshold=threshold)
                 analysis["reason"] = ("Held back by the fallback rule during the model outage; "
                                       + str(analysis.get("reason", "")))
+                delivered = False
                 try:
-                    await self.notifier.send_notification(item, analysis)
-                    self.state.mark_notified(item.get("_hash", ""))
-                    self.state.data["digest"]["urgent_sent"] += 1
-                    fields["notified"] = True
+                    delivered = await self.notifier.send_notification(item, analysis)
                 except Exception as e:
                     self.logger.error(f"Re-score notification failed: {e}")
+                if not delivered:
+                    self.logger.warning(
+                        f"Re-score alert not delivered; the item stays in the re-score "
+                        f"queue and is tried again next cycle: {item.get('subject', '')[:60]}")
                     keep.append(rec)
                     continue
+                self.state.mark_notified(item.get("_hash", ""))
+                self.state.data["digest"]["urgent_sent"] += 1
+                fields["notified"] = True
             self.state.update_guardian_item(item.get("_hash"), **fields)
         g["rule_items"] = keep + rest
 
@@ -3795,16 +3899,24 @@ class Sentinel:
         if morning_due and digest_state.get("morning_sent") != today_str:
             msg = self._build_morning_digest(now_local)
             try:
-                await self.notifier.send_digest(msg)
-                self.state.data.setdefault("digest", {})["morning_sent"] = today_str
+                if await self.notifier.send_digest(msg):
+                    self.state.data.setdefault("digest", {})["morning_sent"] = today_str
+                else:
+                    self.logger.warning(
+                        "Morning digest not delivered; it is tried again next cycle "
+                        "while its time window is open")
             except Exception as e:
                 self.logger.error(f"Morning digest failed: {e}")
 
         if evening_due and digest_state.get("evening_sent") != today_str:
             msg = self._build_evening_digest(now_local)
             try:
-                await self.notifier.send_digest(msg)
-                self.state.data.setdefault("digest", {})["evening_sent"] = today_str
+                if await self.notifier.send_digest(msg):
+                    self.state.data.setdefault("digest", {})["evening_sent"] = today_str
+                else:
+                    self.logger.warning(
+                        "Evening digest not delivered; it is tried again next cycle "
+                        "while its time window is open")
             except Exception as e:
                 self.logger.error(f"Evening digest failed: {e}")
 
@@ -3937,9 +4049,14 @@ Top senders:{senders_str}{self._scoring_health()}"""
                 continue
             msg = self._build_guardian_digest(now_local)
             try:
-                await self.notifier.send_digest(msg)
+                delivered = await self.notifier.send_digest(msg)
             except Exception as e:
                 self.logger.error(f"Digest {t} failed: {e}")
+                continue
+            if not delivered:
+                self.logger.warning(
+                    f"Digest {t} not delivered; it is tried again next cycle "
+                    f"while its time window is open")
                 continue
             g["sent_slots"].append(slot)
             g["last_digest_at"] = datetime.now(timezone.utc).isoformat()
@@ -4066,8 +4183,9 @@ Since the last digest: {by_source.get('email', 0)} email, {by_source.get('telegr
         through to `mark_invite_processed` regardless. An invite consumed after
         a failed notification is an invite NOBODY was told about, and it never
         comes back - which is the exact outcome the escalation path exists to
-        prevent. `_escalate_invite` returns True when there is no notifier at
-        all, so a permanently unconfigured workspace is not retried forever.
+        prevent. `_escalate_invite` returns False for every escalation that was
+        not delivered, a missing target included, so such an invite is escalated
+        again each cycle until a message gets through.
         """
         self.logger.warning(
             f"Invite {invite_id} left unprocessed: {what} escalation was not "
@@ -4188,6 +4306,10 @@ Since the last digest: {by_source.get('email', 0)} email, {by_source.get('telegr
                                        reasons: list, alternative: str = None):
         """Notify the operator about an auto-handled invite via Telegram."""
         if not self.notifier:
+            self.logger.error(
+                f"Invite notice not delivered: invite {invite.get('subject')!r} was "
+                f"{decision_label} and the operator was NOT told; the notice is not "
+                f"sent again")
             return
 
         icon = "\u2705" if decision_label == "ACCEPTED" else "\u274c"
@@ -4207,27 +4329,33 @@ Since the last digest: {by_source.get('email', 0)} email, {by_source.get('telegr
 Policy check:
 {reasons_str}{alt_line}"""
 
+        delivered = False
         try:
-            await self.notifier.send_digest(msg)
+            delivered = await self.notifier.send_digest(msg)
         except Exception as e:
             self.logger.error(f"Invite notification failed: {e}")
+        if not delivered:
+            self.logger.error(
+                f"Invite notice not delivered: invite {invite.get('subject')!r} was "
+                f"{decision_label} and the operator was NOT told; the notice is not "
+                f"sent again")
 
     async def _escalate_invite(self, invite: dict, reasons: list) -> bool:
         """Send urgent notification requiring CEO decision on an invite.
 
-        Returns True when the escalation was delivered (or when there is no
-        notifier at all), False when a configured notifier failed. The caller
-        retries on False, so the two cases must not be conflated: a missing
-        notifier is a permanent configuration state, and returning False for it
-        would leave every escalated invite unprocessed forever, retried on every
-        cycle. That is a startup-level gap, logged here and never silent.
+        Returns True only when the escalation was delivered (in a dry run: logged).
+        Returns False when the send raised, when the transport reported that it
+        did not send (a missing target included), and when there is no notifier.
+        The caller leaves the invite unprocessed on False, so it is escalated
+        again every cycle until a message gets through: an invite that needs a
+        decision is never ticked off while nobody was told.
         """
         if not self.notifier:
             self.logger.warning(
                 f"No notifier configured; invite {invite.get('subject')!r} needs a "
                 f"decision and NOBODY WAS TOLD. Configure Telegram, or handle it "
                 f"in Outlook.")
-            return True
+            return False
 
         reasons_str = "\n".join(f"  - {r}" for r in reasons)
         start_str = str(invite.get("start", ""))[:16]
@@ -4248,11 +4376,11 @@ Issues found:
 Reply with your decision or handle in Outlook."""
 
         try:
-            await self.notifier.send_digest(msg)
+            delivered = await self.notifier.send_digest(msg)
         except Exception as e:
             self.logger.error(f"Invite escalation notification failed: {e}")
             return False
-        return True
+        return bool(delivered)
 
     async def shutdown(self):
         self.logger.info("Sentinel shutting down...")

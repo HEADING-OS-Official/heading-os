@@ -1,7 +1,7 @@
 # Christopher Voss - Negotiation & Communication Framework
 
 > Quick-reference for any conversation - deals, team, investors, partners, personal. Based on "Never Split the Difference" and The Black Swan Method.
-> Last Updated: 2026-04-18
+> Last Updated: 2026-12-07
 
 **Core truth:** People make decisions emotionally, then justify rationally. Empathy is not agreement - it's a tactical tool for understanding and influence.
 
@@ -182,6 +182,14 @@ Three deployments:
 1. **"We just want what's fair"** - Manipulation. Response: "I apologize. Let's go back to where I was unfair."
 2. **"We've given you a fair offer"** - Pressure. Response: "Fair by what standard? Help me understand."
 3. **"I want you to feel treated fairly"** - Constructive. Use this one. It signals honesty and invites partnership.
+
+---
+
+## Facing resistance: the order
+
+Label the emotion, ask a calibrated question, mirror their key words and pause, then summarize toward "That's Right".
+
+**Never split the difference.** Compromise is lazy; find creative solutions that give both sides what they actually need.
 
 ---
 

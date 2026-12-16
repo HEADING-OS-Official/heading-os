@@ -4,7 +4,15 @@ The self-notification boundary's limit, which the always-on rule bounds and defe
 
 Consumed by: .claude/rules/lethal-trifecta.md
 
-Last Updated: 2026-10-29
+Last Updated: 2026-12-07
+
+## How the self-notification allowlist is resolved
+
+`scripts/utils/telegram_notify.py` resolves an allowlist of the operator's own sinks from the ENVIRONMENT (pinned by `HEADING_OS_SELF_TELEGRAM_TARGET`, else the per-feature `*_TELEGRAM_TARGET` set) and REFUSES any other recipient with a logged `REFUSED` line and no send. Absent, blank or unrecognised configuration refuses; it never falls back to sending somewhere.
+
+That closes a recipient a caller can produce WITHOUT touching the environment, the shape a prompt-injected instruction reaches for: a literal in a caller, a value derived from fetched content, an argument handed in by a skill. It does NOT close a value the running process assigned to one of those names: the read is `os.environ`, not the `.env` FILE, so such a value is indistinguishable from one the operator typed (measured 2026-09-01).
+
+Nothing may widen that transport to carry a recipient that arrived through the running process rather than from the operator's own configuration: a rule for whoever edits this next, not a property the code checks. No other send path inherits this exception.
 
 ## What the self-notification boundary does NOT close
 

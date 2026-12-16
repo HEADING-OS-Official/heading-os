@@ -1,18 +1,9 @@
 # Workspace Deep Audit - Inventory Streams
 
 Consumed by: `.claude/skills/workspace-deep-audit/SKILL.md` Phase 1.
-Last Updated: 2026-10-31
+Last Updated: 2026-12-07
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 7 parallel inventory streams. Each is a self-contained agent prompt. Concurrency cap 5 per wave: if running all 7, batch 5 + 2. Dispatch each wave in one message from the session that runs the skill; dispatch the second wave after the first wave's results are in, and never write the report while a stream is outstanding.
 
@@ -113,8 +104,8 @@ All streams are READ-ONLY. None modifies workspace files. Each returns an inline
 
 > Read `requirements.txt` and `requirements-dev.txt`. For every pinned package:
 >
-> 1. Resolve the Context7 library ID via `mcp__plugin_context7_context7__resolve-library-id` with the package name
-> 2. Fetch latest version via `mcp__plugin_context7_context7__query-docs` (look for version metadata in the docs response)
+> 1. Run `.venv/bin/python scripts/context7.py "<package>" --list` with the package name
+> 2. Take the highest version in the `Versions:` field of the matching library
 > 3. Compare pinned version vs latest. Categorize:
 >    - **CRITICAL** - outdated 10+ minor versions OR has known security advisory OR enables a major workspace capability we're not using (e.g., anthropic prompt caching pre-0.97)
 >    - **HIGH** - 1+ major version behind, OR enables a meaningful new feature
@@ -126,7 +117,7 @@ All streams are READ-ONLY. None modifies workspace files. Each returns an inline
 >
 > Return as 4 categorized tables (CRITICAL / HIGH / MEDIUM / CURRENT) plus a Mismatch section.
 >
-> If Context7 returns no results for a package, report it as `UNVALIDATED - Context7 no match` and proceed.
+> If the command prints no library or no version for a package, report it as `UNVALIDATED - Context7 no match` and proceed.
 
 ---
 

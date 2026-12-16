@@ -38,6 +38,7 @@ read exactly.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 #: THE constant. Relative to the data root, and the only data address the engine
@@ -260,6 +261,12 @@ def subject_roots_from_files(data_root: Path | None, engine_root: Path) -> tuple
         try:
             text = registry.read_text(encoding="utf-8")
         except (FileNotFoundError, NotADirectoryError):
+            text = ""
+        except (OSError, UnicodeDecodeError) as exc:
+            # Unreadable is not absent, so it is said; the answer is still the
+            # fail-closed default the docstring promises.
+            print(f"registry_bootstrap: {registry} unreadable ({exc}); "
+                  f"the engine default answers", file=sys.stderr)
             text = ""
         value = read_roots_line(text, str(registry))
         if value is not None:

@@ -1214,11 +1214,14 @@ def changed_files(root: Path, base: str | None) -> tuple[list[str], str]:
     def git(*args: str) -> list[str]:
         return _git_z(root, *args)
 
+    # `--no-renames` on all three (HOS-548): with git's default rename detection
+    # a renamed file is listed under its new name only, so its old path was
+    # never reported as "no longer tracked" and no test naming it was selected.
     if base:
-        paths.update(git("diff", "--name-only", "-z", base, "HEAD"))
+        paths.update(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD"))
         origin.append(f"committed since {base}")
-    paths.update(git("diff", "--name-only", "-z", "HEAD"))
-    paths.update(git("diff", "--name-only", "-z", "--cached"))
+    paths.update(git("diff", "--name-only", "-z", "--no-renames", "HEAD"))
+    paths.update(git("diff", "--name-only", "-z", "--no-renames", "--cached"))
     paths.update(git("ls-files", "--others", "--exclude-standard", "-z"))
     origin.append("working tree and index")
     return sorted(paths), " + ".join(origin)

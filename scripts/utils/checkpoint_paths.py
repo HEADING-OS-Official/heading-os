@@ -45,6 +45,11 @@ from pathlib import Path
 # Pointer dirs and state files are per session and never revisited once it ends.
 KEEP_DAYS = 14
 KEEP_MAX = 25
+# The count cap spares whatever was touched in the last KEEP_FRESH_HOURS. Rank
+# alone says nothing about whether a session still runs: with more than
+# KEEP_MAX sessions writing, a compaction in one of them removed the pointer
+# folder and the state file of another that was still open (HOS-544).
+KEEP_FRESH_HOURS = 24
 
 # A pointer carries at most this much summary, bounded at the WRITE so the file
 # equals what gets injected (MEASURED: a live pointer reached 32261 bytes against
@@ -537,9 +542,15 @@ def local_now() -> datetime:
     """
     try:
         from scripts.utils.workspace import get_default_tz
-    except Exception:  # noqa: BLE001 - UTC is the wrong day, not a lost handoff
+        return datetime.now(get_default_tz())
+    except Exception as exc:  # noqa: BLE001 - UTC is the wrong day, not a lost handoff
+        # HOS-544: the zone was built outside this `try`, so a mistyped
+        # `HEADING_OS_TZ` raised out of the post-compact save before it wrote
+        # anything. Said on stderr, because the file name then carries a UTC day.
+        print(f"checkpoint: the local timezone is unavailable "
+              f"({type(exc).__name__}: {exc}); the file name uses UTC",
+              file=sys.stderr)
         return datetime.now(timezone.utc)
-    return datetime.now(get_default_tz())
 
 
 def env_int(name: str, default: int, *, minimum: int = 0, maximum: int = 100) -> int:
@@ -700,8 +711,9 @@ def file_lock(lock_path: Path, *, wait: float = LOCK_WAIT_SECONDS, label: str = 
     """Hold an exclusive lock on `lock_path` for the block; yields whether it is held.
 
     Bounded, never blocking: a Stop hook has a 90-second budget and the
-    statusline runs every turn, so on expiry the block proceeds UNLOCKED with a
-    line on stderr. Without `fcntl` (Windows) the lock is skipped. Used beyond
+    statusline runs every turn, so on expiry the block runs with the lock NOT
+    held (it yields False) and a line on stderr; each caller decides whether to
+    write unlocked or refuse. Without `fcntl` (Windows) the lock is skipped. Used beyond
     this module (email-intelligence, ops-radar, ...), hence `label`.
     """
     try:
@@ -727,8 +739,8 @@ def file_lock(lock_path: Path, *, wait: float = LOCK_WAIT_SECONDS, label: str = 
             except OSError:
                 if time.monotonic() >= deadline:
                     print(
-                        f"{label}: {lock_path.name} busy for {wait:.0f}s; "
-                        "writing unlocked",
+                        f"{label}: {lock_path.name} busy for {wait:.0f}s; lock not held, "
+                        "the caller decides whether to write",
                         file=sys.stderr,
                     )
                     break
@@ -777,9 +789,11 @@ def bound_summary(text: str, archive_ref: str, limit: int = MAX_POINTER_SUMMARY)
 
 def _prune(entries: list[tuple[float, Path]], remove) -> None:
     entries.sort(key=lambda item: item[0], reverse=True)
-    cutoff = utc_now().timestamp() - KEEP_DAYS * 86400
+    now = utc_now().timestamp()
+    cutoff = now - KEEP_DAYS * 86400
+    floor = now - KEEP_FRESH_HOURS * 3600
     doomed = [p for mtime, p in entries if mtime < cutoff]
-    doomed.extend(p for _, p in entries[KEEP_MAX:] if p not in doomed)
+    doomed.extend(p for mtime, p in entries[KEEP_MAX:] if mtime < floor and p not in doomed)
     for path in doomed:
         try:
             remove(path)
@@ -788,7 +802,14 @@ def _prune(entries: list[tuple[float, Path]], remove) -> None:
 
 
 def prune_pointer_dirs(handoff: Path, keep_slug: str, root: Path | None = None) -> None:
-    """Drop pointer dirs of sessions long gone. Never a checkout's pair, never an archive."""
+    """Drop pointer dirs of sessions long gone. Never a checkout's pair, never an archive.
+
+    Never a folder that holds a pins file either, whatever its age or rank
+    (HOS-544): the pins are the operator's own words, kept nowhere else until a
+    handoff copies them, and `read_pins` answers an empty list for a missing
+    file, so a pruned pin vanished without a word. Such a folder is not counted
+    against `KEEP_MAX`.
+    """
     base = latest_root(handoff, root)
     if not base.is_dir():
         return
@@ -797,6 +818,8 @@ def prune_pointer_dirs(handoff: Path, keep_slug: str, root: Path | None = None) 
         if not child.is_dir() or child.name in (keep_slug, CHECKOUT_DIRNAME):
             continue
         try:
+            if (child / PINS_FILENAME).exists():
+                continue
             mtime = max(
                 (f.stat().st_mtime for f in child.iterdir()),
                 default=child.stat().st_mtime,
@@ -806,6 +829,8 @@ def prune_pointer_dirs(handoff: Path, keep_slug: str, root: Path | None = None) 
         entries.append((mtime, child))
 
     def remove(path: Path) -> None:
+        if (path / PINS_FILENAME).exists():
+            return  # pinned between the listing above and this removal
         for f in path.iterdir():
             if f.is_file():
                 f.unlink()
@@ -1144,15 +1169,43 @@ def continuation_prompt(archive_ref: str) -> str:
             f"{CONTINUATION_RULES}\n")
 
 
+# The opening text of a prompt the harness submits by itself. The owner of the
+# list is `MACHINE_ENVELOPE_PREFIXES` in `scripts/utils/hook_common.py`; it is
+# imported inside the function like every in-tree name here, and the literal is
+# only the fallback for a tree without that module. Nothing checks the two stay
+# equal. Filled once, at the first transcript record read.
+_MACHINE_PREFIXES: list[tuple[str, ...]] = []
+
+
+def _machine_prefixes() -> tuple[str, ...]:
+    """The machine envelope openings, read once (HOS-575)."""
+    if not _MACHINE_PREFIXES:
+        try:
+            from scripts.utils.hook_common import MACHINE_ENVELOPE_PREFIXES
+            _MACHINE_PREFIXES.append(tuple(MACHINE_ENVELOPE_PREFIXES))
+        except Exception as exc:  # noqa: BLE001 - a bundled tree may not carry the module
+            print(f"checkpoint: hook_common unavailable ({exc}); using the literal "
+                  f"notification opening", file=sys.stderr)
+            _MACHINE_PREFIXES.append(("<task-notification>",))
+    return _MACHINE_PREFIXES[0]
+
+
 def _operator_text(entry: dict) -> str | None:
     """The text the operator typed in one transcript record, or None.
 
     A `user` record is usually a tool result, a meta line, a hook's output or a
     compaction summary. A typed slash command is rendered back as `/x args`.
+    A background task's notification and a Stop hook's feedback are `user`
+    records too, with no meta flag: the harness marks them with `origin.kind`
+    `task-notification`, and a notification opens with a machine envelope
+    (HOS-575). Neither is the operator's.
     """
     if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
         return None
     if entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
+        return None
+    origin = entry.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "task-notification":
         return None
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
@@ -1166,6 +1219,8 @@ def _operator_text(entry: dict) -> str | None:
     if not isinstance(content, str) or not content.strip():
         return None
     text = content.strip()
+    if text.startswith(_machine_prefixes()):
+        return None
     if text.startswith(("<local-command-stdout>", "<local-command-caveat>",
                         "<local-command-stderr>")):
         return None
@@ -1475,16 +1530,23 @@ def clear_passport(text: str, path: Path | None, *, session: str, master: str,
 
 
 def set_header_lines(text: str, lines: list[str]) -> str:
-    """Put script-owned header lines under the title, replacing older ones. Idempotent."""
+    """Put script-owned header lines under the title, replacing older ones.
+
+    An older line is replaced only inside the header block: the lines after
+    the title and the blank lines under it (from the first line, in a text
+    with no title), up to the first blank line or the first line that starts
+    with `#`. Every later line is kept as it is, whatever it starts with.
+    Idempotent for a text that opens with a title.
+    """
     prefixes = tuple(line.split(":", 1)[0] + ":" for line in lines)
-    body = [ln for ln in text.splitlines() if not ln.startswith(prefixes)]
-    if body and body[0].startswith("# "):
-        rest = body[1:]
-        while rest and not rest[0].strip():
-            rest = rest[1:]
-        out = [body[0], ""] + lines + rest
-    else:
-        out = lines + [""] + body
+    body = text.splitlines()
+    titled = bool(body) and body[0].startswith("# ")
+    rest = body[1:] if titled else body
+    while titled and rest and not rest[0].strip():
+        rest = rest[1:]
+    end = next((i for i, ln in enumerate(rest) if not ln.strip() or ln.startswith("#")), len(rest))
+    rest = [ln for ln in rest[:end] if not ln.startswith(prefixes)] + rest[end:]
+    out = [body[0], ""] + lines + rest if titled else lines + [""] + rest
     return "\n".join(out).rstrip("\n") + "\n"
 
 

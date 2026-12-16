@@ -159,7 +159,9 @@ def _section_bounds(body: str, section_header: str) -> tuple[int, int] | None:
 def _tick_followup(body: str, index: int) -> str:
     """Convert the Nth `- [ ]` line IN THE FOLLOW-UPS SECTION to `- [x]`.
 
-    Index is stable: items are appended, never prepended.
+    The index counts only the lines still open (`- [ ]`), so once one item is
+    ticked every later item moves down by one; read the index again after each
+    `--done`. Items are appended, never prepended.
 
     The scan used to run over the whole file, while the CLI help promised an
     "index of follow-up". Any checkbox in Notes or Decisions -- or one written
@@ -268,10 +270,13 @@ def cmd_log(args: argparse.Namespace) -> int:
         if artifact not in thread.links["outputs"]:
             thread.links["outputs"].append(artifact)
     for decision in (args.decision or []):
+        # Sanitized as the event is: a line break would start a false section.
+        decision = re.sub(r"\s+", " ", decision.replace("\r", "")).strip()
         thread.body = _append_under_section(
             thread.body, "## Decisions", f"- {today} - {decision}",
         )
     for follow_up in (args.follow_up or []):
+        follow_up = re.sub(r"\s+", " ", follow_up.replace("\r", "")).strip()
         # Append (not prepend) so --done <N> indexes stay stable across adds.
         thread.body = _append_under_section(
             thread.body, "## Open follow-ups", f"- [ ] {follow_up}",

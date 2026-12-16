@@ -16,7 +16,7 @@ On a fresh public install it first runs `scripts/apply-wizard-answers.py --statu
 You:        /prime
 Assistant:  Previous session handoff, generated 2026-11-03 18:40. Next: finish the Northwind Logistics pricing note. Resume this work, or start fresh?
             Relationship radar: 2 RED, 3 YELLOW. Active threads (4): Acme Corp renewal, last 2026-11-02 [2 follow-ups open] ...
-            Sync data: fresh (all <48h). Suggested today: /meeting-prep, /follow-up.
+            Sync data: fresh (all <48h). Suggested today: /meeting-prep, /email-draft follow-up.
             What are we working on today?
 ```
 
@@ -34,7 +34,7 @@ Tells you the logical next step and the exact command to type, based on what jus
 
 ```text
 You:        /next
-Assistant:  You debriefed the Acme Corp expo yesterday -> run /follow-up (three warm leads have no follow-up yet).
+Assistant:  You logged the Acme Corp expo contacts yesterday -> run /email-draft follow-up (three warm leads have no follow-up yet).
             The plan for the weekly summary is written -> run /implement (the plan is marked Ready).
 ```
 
@@ -107,24 +107,9 @@ Assistant:  Continuity: 2 of 3 priorities done; the Northwind Logistics proposal
 
 **When not to use it.** For the daily briefing, use `/dashboard`. For overdue actions only, use `/radar`.
 
-## /event-debrief
+## After an event
 
-Turns your raw notes from a conference, summit or important visit into a structured debrief. It reads your pipeline, people and strategy records first, then produces ten sections: a summary, a leads table with interest level, owner and deadline, the meetings held, what competitors showed, market signals, what worked, what to improve, action items, and suggested updates to your pipeline and people records. Afterwards it offers to log each meeting in the CRM, add new commitments to the contact, and create cards for hot or warm contacts with `/crm add`. It then offers to capture the takeaways with `/odin log` or `/zk distill`. The skill sets no save location.
-
-**How to call it.** `/event-debrief [event name]`, then paste your notes, as messy as they are. Or say it in your own words, for example: "event debrief", "debrief the Acme Corp partner summit".
-
-**Example.**
-
-```text
-You:        /event-debrief Northwind Logistics Partner Summit
-            (pastes notes: met Dana Whitfield, wants a demo in December; competitor booth next to ours ...)
-Assistant:  Summary: strong presence, 7 leads, 2 hot. Top outcome: Dana Whitfield asked for a December demo.
-            Leads table and 6 action items below. Shall I log the 4 meetings in the CRM and add a card for Dana Whitfield?
-```
-
-**What it needs.** Your pipeline, people and strategy records, and your contacts in the CRM for the logging step.
-
-**When not to use it.** To write the follow-up emails to the people you met, use `/follow-up` for each one. To prepare for a meeting before it happens, use `/meeting-prep`.
+There is no skill for an event debrief any more: the `/event-debrief` command is removed, and no skill writes the ten-section debrief it produced. After a conference, a summit or an important visit, log each person you met with `/crm log`. For an event it adds each new commitment from your notes to that contact, runs once per contact, offers a card through `/crm add` for a hot or warm contact who has none, and then offers to capture the takeaways with `/odin log` or `/zk distill`. To write to the people you met, run `/email-draft follow-up` once for each person. Both are described in `SKILLS-COMMUNICATION.md`.
 
 ## /thread
 

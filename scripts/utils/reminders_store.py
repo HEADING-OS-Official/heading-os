@@ -10,6 +10,7 @@ docs/superpowers/specs/2026-07-14-durable-reminders-design.md.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -20,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from scripts.utils.data_path import data_path
 from scripts.utils.atomic import atomic_write_text  # noqa: E402
+from scripts.utils.checkpoint_paths import file_lock  # noqa: E402
 
 RECURRENCE_RULES = {"first-friday-minus-1"}
 
@@ -33,6 +35,26 @@ RECURRING_CATCHUP_GRACE_DAYS = 7
 def store_path() -> Path:
     """The reminders store, resolved by the registry name `reminders`."""
     return data_path('reminders')
+
+
+class StoreLocked(RuntimeError):
+    """The store's lock was not obtained in time; nothing was written."""
+
+
+@contextlib.contextmanager
+def _locked():
+    """Hold the store's sidecar lock for one load, change and save (HOS-573).
+
+    `add`, `remove` and `mark_fired` each loaded, changed and saved the whole
+    file with no lock, so two writers could lose a reminder. `file_lock` yields
+    False instead of raising when the lock stays busy; writing then would be
+    the same lost update, so this raises and the caller says so.
+    """
+    path = store_path()
+    with file_lock(path.with_name(path.name + ".lock"), label="reminders") as held:
+        if not held:
+            raise StoreLocked(f"reminders store busy: {path.name}.lock not obtained; nothing written")
+        yield
 
 
 def load() -> list[dict]:
@@ -73,35 +95,38 @@ def add(record: dict) -> dict:
         rec.setdefault("status", "active")
     elif rec.get("kind") == "recurring":
         rec.setdefault("last_fired", None)
-    records = load()
-    records.append(rec)
-    save(records)
+    with _locked():
+        records = load()
+        records.append(rec)
+        save(records)
     return rec
 
 
 def remove(rid: str) -> bool:
-    records = load()
-    kept = [r for r in records if r.get("id") != rid]
-    if len(kept) == len(records):
-        return False
-    save(kept)
-    return True
+    with _locked():
+        records = load()
+        kept = [r for r in records if r.get("id") != rid]
+        if len(kept) == len(records):
+            return False
+        save(kept)
+        return True
 
 
 def mark_fired(rid: str, today: date) -> None:
-    records = load()
-    for r in records:
-        if r.get("id") == rid:
-            if r.get("kind") == "once":
-                r["status"] = "fired"
-            else:
-                # Record the MATCHED target, not `today` -- on a catch-up day
-                # those differ, and stamping `today` would leave the real
-                # target date perpetually re-firing.
-                target = _current_recurring_target(r, today)
-                r["last_fired"] = target.isoformat() if target else today.isoformat()
-            break
-    save(records)
+    with _locked():
+        records = load()
+        for r in records:
+            if r.get("id") == rid:
+                if r.get("kind") == "once":
+                    r["status"] = "fired"
+                else:
+                    # Record the MATCHED target, not `today` -- on a catch-up day
+                    # those differ, and stamping `today` would leave the real
+                    # target date perpetually re-firing.
+                    target = _current_recurring_target(r, today)
+                    r["last_fired"] = target.isoformat() if target else today.isoformat()
+                break
+        save(records)
 
 
 def first_friday_minus_1(year: int, month: int) -> date:

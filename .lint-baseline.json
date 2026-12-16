@@ -1,6 +1,6 @@
 {
   ".claude/hooks/data-path-redirect.py::SIM102": 2,
-  ".claude/skills/flux-image/scripts/generate_image.py::S310": 2,
+  ".claude/skills/image/scripts/generate_image.py::S310": 2,
   ".claude/skills/pptx-generator/cookbook/corner-anchor-slide.py::SIM108": 1,
   ".claude/skills/pptx-generator/generate-cookbook-preview.py::B905": 2,
   ".claude/skills/telegram/scripts/telegram_client.py::B904": 2,

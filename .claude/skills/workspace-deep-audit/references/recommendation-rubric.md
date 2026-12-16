@@ -1,7 +1,7 @@
 # Recommendation Priority Rubric
 
 Consumed by: `.claude/skills/workspace-deep-audit/SKILL.md` Phase 6.
-Last Updated: 2026-09-25
+Last Updated: 2026-12-07
 
 Every gap surfaced in Phases 1-5 must be categorized as P0 / P1 / P2 / P3 using the rules below. Each recommendation needs 4 required fields: priority, effort, impact, acceptance criteria.
 
@@ -17,12 +17,6 @@ A recommendation is P0 if it meets ALL of:
 - **High-ROI ratio:** effort ≤3 days AND impact is one of: cost reduction ≥30%, security control restoration, blocker for downstream work
 - **No dependencies:** can be shipped in current sprint without waiting on external decisions
 
-Examples:
-- Critical security CVE in a pinned package
-- API key leaked in tracked file
-- Production-blocking dependency missing
-- Single highest-ROI capability bump (e.g., prompt caching when SDK supports it)
-
 ### P1 — Quick Wins (1-2 weeks)
 
 A recommendation is P1 if it meets ALL of:
@@ -30,12 +24,6 @@ A recommendation is P1 if it meets ALL of:
 - **Measurable improvement:** delivers an observable workspace property change (test pass rate, eval coverage, compliance %, etc.)
 - **Effort ≤2 weeks** including testing
 - **Bounded scope:** doesn't require architectural decisions or CEO judgment calls
-
-Examples:
-- Add evals/ to N critical skills
-- Pre-commit hook for sync enforcement
-- Bump package within same major (no breaking changes)
-- Add Last Verified dates to stale rules
 
 ### P2 — Structural Improvements (quarter)
 
@@ -45,11 +33,6 @@ A recommendation is P2 if it meets ANY of:
 - **Effort >2 weeks** for full implementation
 - **Multiple subsystems affected** (rule + skill + script + hook)
 - **Workflow change** for the CEO (new gate, new approval step)
-
-Examples:
-- Add observability stack (Langfuse / LangSmith)
-- Refactor 10+ skills against new pattern
-- Add per-task budget caps with hook integration
 
 ### P3 — Strategic Shifts (6+ months)
 
@@ -66,52 +49,7 @@ Never propose an item the operator excluded: the anti-practices table in `refere
 
 ## Effort Estimation Bands
 
-| Band | Hours | Examples |
-|---|---|---|
-| Tiny | <1 hour | Bump one package version |
-| Small | 1-4 hours | Add one hook, write one rule |
-| Medium | 1-2 days | Add evals to one skill, refactor one script |
-| Large | 3-7 days | New skill from scratch, add observability layer |
-| XL | 1-2 weeks | Refactor 10+ skills, add staging branch system |
-| XXL | 1-2 months | Migrate dependency stack, add web UI |
-
----
-
-## Impact Categories
-
-Every recommendation must state impact in concrete terms:
-
-| Impact type | How to phrase |
-|---|---|
-| Cost reduction | "X% input-token reduction on cache hit" / "$Y/month savings" |
-| Security control | "Closes lethal trifecta exfiltration vector" |
-| Compliance | "Restores 100% Last Verified coverage on always-active rules" |
-| Capability unlock | "Enables [specific feature] not previously available" |
-| Risk mitigation | "Reduces architectural risk #N from HIGH to MEDIUM" |
-| Regression detection | "Catches model-update regression on N hot-path skills" |
-| Drift prevention | "Eliminates manual doc propagation step" |
-
-**Vague impact statements are unacceptable.** Reject "improves quality" / "better security" / "more robust" — these aren't measurable. Force concrete.
-
----
-
-## Acceptance Criteria Format
-
-Every recommendation includes 3-7 checkbox-style criteria. Each criterion must be:
-
-- **Verifiable** — can be observed as true/false after implementation
-- **Specific** — names file paths, command outputs, or measurable thresholds
-- **Independent** — doesn't depend on other criteria in the same item
-
-Example bad criteria:
-- [ ] Improve security posture
-- [ ] Make the code more maintainable
-
-Example good criteria:
-- [ ] `_dispatch.py` has new function `check_rate_limit` registered in CHECKS block
-- [ ] Hook blocks Write call when daily count >500
-- [ ] State persists across sessions in `.claude/state/` (gitignored)
-- [ ] Pre-commit hook `runtime-state-guard` updated to ignore new state file
+Bands: Tiny (<1 hour), Small (1-4 hours), Medium (1-2 days), Large (3-7 days), XL (1-2 weeks), XXL (1-2 months).
 
 ---
 
@@ -162,11 +100,3 @@ The audit should NOT produce these as recommendations:
 6. **Future-feature bets** — "add support for Claude 5 when released" — wait until needed
 
 If a candidate recommendation fits any anti-pattern, drop it rather than recommend it.
-
----
-
-## Honesty Floor
-
-If the audit finds zero P0 items, the report says so explicitly. Do NOT manufacture P0 items to fill a perceived "P0 must have entries" expectation. The honest verdict that the workspace has no critical immediate issues is more valuable than a fabricated P0 list.
-
-Similarly: if the audit's recommendations all converge into one priority band (e.g., all P2 structural items), report that as the actual finding, not as a defect requiring spreading across all 4 priorities.

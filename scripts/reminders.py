@@ -41,7 +41,11 @@ def cmd_add(args) -> int:
         rec["command"] = args.command
     if args.thread:
         rec["thread"] = args.thread
-    saved = rs.add(rec)
+    try:
+        saved = rs.add(rec)
+    except rs.StoreLocked as exc:
+        print(f"not added: {exc}", file=sys.stderr)
+        return 1
     print(f"added {saved['id']} ({saved['kind']})")
     return 0
 
@@ -62,7 +66,11 @@ def cmd_list(args) -> int:
 
 
 def cmd_rm(args) -> int:
-    ok = rs.remove(args.id)
+    try:
+        ok = rs.remove(args.id)
+    except rs.StoreLocked as exc:
+        print(f"not removed: {exc}", file=sys.stderr)
+        return 1
     print("removed" if ok else "not found", args.id)
     return 0 if ok else 1
 

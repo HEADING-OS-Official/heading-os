@@ -1,6 +1,6 @@
 ---
 name: image
-description: "Images for content, in two modes. prompt: write a photorealistic text-to-image prompt for Midjourney, DALL-E or Stable Diffusion from content just produced (a post, article, email or slide copy), text only (\"image prompt\", \"visualize this\", an image or illustration to go with a piece). generate: produce an actual image file on disk through Replicate, Nano Banana 2 by default or FLUX.2 max (\"generate an image\", \"create an image\", \"make a picture\", \"flux\", turn a prompt into a real picture). Do NOT use for full design work such as logos, infographics, mockups or brochures (use /design), or to draft the post or article itself."
+description: "Images for content, in two modes. prompt: write a text-to-image prompt for Midjourney, DALL-E or Stable Diffusion from content just produced, text only (\"image prompt\", \"visualize this\"). generate: produce an image file through Replicate (\"generate an image\", \"create an image\", \"make a picture\", \"flux\"). Do NOT use for design work such as logos, infographics, mockups or brochures (use /design), or to draft the post itself."
 argument-hint: "[prompt|generate] [content to visualize, or the image prompt]"
 allowed-tools: "Read, Bash(.venv/bin/python:*), Bash(cd:*), Bash(git:*)"
 metadata:
@@ -49,5 +49,3 @@ One skill, two modes. Each mode's whole procedure is in its reference file.
 
 - `prompt`: read `references/prompt.md` and follow it.
 - `generate`: read `references/generate.md` and follow it.
-
-The aliases `/image-prompt` and `/flux-image` run the same two modes.

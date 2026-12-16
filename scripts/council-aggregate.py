@@ -56,7 +56,7 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
 from scripts.utils.colors import CYAN, GREEN, RESET, YELLOW  # noqa: E402
-from scripts.utils.council_models import VERDICT_CHOICES  # noqa: E402
+from scripts.utils.remote_models import VERDICT_CHOICES  # noqa: E402
 from scripts.utils.jsonl_lines import jsonl_lines  # noqa: E402
 from scripts.utils.markdown import FM_OK, split_frontmatter  # noqa: E402
 from scripts.utils.data_path import data_path, data_read  # noqa: E402

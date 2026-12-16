@@ -9,7 +9,6 @@ metadata:
 argument-hint: "[focus]"
 context: fork
 allowed-tools: "WebSearch, WebFetch, Read, Bash(.venv/bin/python:*)"
-model: sonnet
 x-heading-capability:
   what: >
     A confidential CEO-eyes-only world intelligence brief - geopolitics, cybersecurity, markets, and the company's priority regions, each section framed through the company's own lens (read from its records) with direct business implications and action items.
@@ -30,16 +29,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # CEO Intelligence Brief
 
@@ -81,35 +71,7 @@ The priority regions are the ones `strategy` names (up to three). With none name
 
 ## Phase 1: Research (Parallel)
 
-Before searching, read `search-domains` for domain filtering configuration.
-
-Run these searches in parallel to gather live intelligence. Use `allowed_domains` from the matching topic group(s):
-
-1. **Geopolitics & Security** - WebSearch for major world events, conflicts, policy changes
-   - `allowed_domains`: Geopolitics & Defense group
-2. **Cybersecurity** - WebSearch for cyber incidents, threat actors, vulnerabilities, breaches
-   - `allowed_domains`: Cybersecurity + General Tech groups
-3. **[Priority Region 1]** - WebSearch for the developments in that region that touch the company's sector
-   - `allowed_domains`: [Priority Region 1] + Geopolitics & Defense groups
-4. **[Priority Region 2]** - WebSearch for the priority region and regional developments
-   - `allowed_domains`: [Priority Region 2] + Geopolitics & Defense groups
-5. **[Priority Region 3]** - WebSearch for sector, infrastructure and investment developments
-   - `allowed_domains`: [Priority Region 3] + the group matching the company's sector
-6. **Markets & Sector** - WebSearch for capital markets and the company's own industry trends
-   - `allowed_domains`: Markets & Finance + the group matching the company's sector
-7. **Perplexity Deep Research** - Run with domain filtering:
-   ```bash
-   .venv/bin/python scripts/perplexity-research.py --domains "reuters.com,bbc.com,ft.com,bleepingcomputer.com,darkreading.com,therecord.media" "current world events [focus area] cybersecurity [company sector] markets [current month] [current year]"
-   ```
-
-A topic group that `search-domains` does not have is skipped for that stream, with `blocked_domains` still applied.
-
-Also fetch World Monitor for aggregated intelligence:
-- https://worldmonitor.app/
-- https://tech.worldmonitor.app/
-- https://finance.worldmonitor.app/
-
-After WebSearch returns article URLs, batch-scrape top articles via `.venv/bin/python scripts/firecrawl.py batch` for full content instead of relying on search snippets. Before the first firecrawl call, run the VPN pre-flight gate in `reference/vpn-preflight.md` and wait for an explicit answer.
+Read `reference/world-intel-research.md` and run the research it describes: seven parallel search streams, the World Monitor pages and a batch scrape of the top articles. It places the VPN pre-flight gate of `reference/vpn-preflight.md` before the first `scripts/firecrawl.py` call.
 
 ---
 
@@ -208,26 +170,15 @@ With no `strategy` or `pipeline` record, the callouts and implications stay at t
 
 4. Report both file paths (HTML + PDF), hidden character status, and any company record Phase 0 found missing.
 
-5. **Post-synthesis audit:** run `/brain-audit --sources <the brief source files>` (omit `--entity` — this is a multi-region brief, not entity-scoped) and append the returned footer. Per development-standards, any synthesis-over-sources skill composes /brain-audit.
+5. **Post-synthesis audit:** run `/brain-audit --sources <the brief source files>` (omit `--entity` — this is a multi-region brief, not entity-scoped) and append the returned footer. Per `.claude/rules/skill-standards.md`, any synthesis-over-sources skill composes /brain-audit.
 
 ---
 
 ## Voice Rules
 
-- **Intelligence sections**: Third-person, objective, factual. Authoritative.
 - **Relevance callouts**: Direct, tactical, second-person ("you", "your"). Speak to the operator as the captain.
-- **Strategic Implications**: Action-oriented. Specific. No hedging.
-- **Overall**: Hyphens only (never em-dashes). Product names styled exactly as `business-info` writes them.
+- **Overall**: Product names styled exactly as `business-info` writes them.
 - **Length**: Total brief should fit on 1-2 A4 pages. Concise is better.
-
-## What Makes This Different from /intel-briefing-newsletter
-
-This brief is the OPPOSITE of the public newsletter:
-- It names partners, clients, pipeline deals, and investors where relevant
-- It contains direct business advice and action items
-- It references internal strategy, pricing, and competitive positioning
-- It frames every piece of intelligence through "what should the operator do about this?"
-- It is NEVER shared externally
 
 ## NEVER
 - Share this document outside CEO context

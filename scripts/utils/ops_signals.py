@@ -25,8 +25,11 @@ HOS-398 added six machine checks with the same split: `disk_space_state`,
 `classify_*`. The dependency audit and MCP liveness keep a JSON cache under the
 caller's `cache_dir` and re-measure only when called with `refresh=True`.
 
-READ ONLY. No function here mutates workspace state; the only writes are those
-two runtime caches, atomically. Consumed by scripts/ops-radar.py.
+Mostly read only. The two runtime caches are written atomically, and two
+probes reach further: `_probe_http` appends a line to the presence record
+through `presence.note_network_failure`, which creates its state folder, and
+`_probe_stdio` starts each configured stdio MCP server it probes. Nothing else
+here mutates workspace state. Consumed by scripts/ops-radar.py.
 """
 from __future__ import annotations
 
@@ -89,6 +92,10 @@ EXCHANGE_SYNC_HIGH_HOURS = 24      # ... escalates to high
 
 # Tier-A (machine-domain, auto-heal) thresholds.
 INDEX_STALE_DAYS = 2               # index older than this (build age) -> rebuild
+# The refresh timer fires hourly (scripts/templates/systemd/memory-index-refresh.timer),
+# plus 15 minutes for the run; a source newer than the build counts against the
+# index only after it has waited longer than this.
+INDEX_REFRESH_GRACE_MIN = 75
 AUTOHEAL_ESCALATE = 2              # consecutive auto-heal failures before surfacing in the nudge
 
 # Fallback endpoint for `ollama_state` when this machine pins no host. It is NOT
@@ -110,14 +117,14 @@ OLLAMA_HOST = "http://localhost:11434"
 # ============================================================
 
 def classify_backup(uncommitted: int, oldest_age_hours: float | None, ahead: int,
-                    unreadable: int = 0) -> dict:
+                    unreadable: int = 0, ahead_unknown: int = 0, no_git: int = 0) -> dict:
     """Pure: turn measured git primitives into the backup signal dict.
 
     due when uncommitted work has sat >= BACKUP_UNCOMMITTED_HOURS, OR any commit
     is unpushed (ahead > 0). Severity escalates with the age of the oldest
     uncommitted change; >= BACKUP_CRITICAL_HOURS is the crunch-piercing floor.
 
-    Two arguments carry "I could not measure this", and both escalate rather
+    Four arguments carry "I could not measure this", and both escalate rather
     than reassure:
 
     `oldest_age_hours=None` means dirty paths exist and NONE of them could be
@@ -130,14 +137,19 @@ def classify_backup(uncommitted: int, oldest_age_hours: float | None, ahead: int
     `unreadable` counts repos whose `git status` itself failed. That returned
     (0, 0.0) and summed into a clean total, so a repo git could not read at all
     reported as a repo with nothing to back up.
+
+    `ahead_unknown` counts repos whose unpushed count could not be read, and
+    `no_git` counts roots that hold no git folder (HOS-573). Each used to read
+    as zero unpushed and nothing to back up.
     """
     age_known = oldest_age_hours is not None
     age = oldest_age_hours if age_known else 0.0
     stale = uncommitted > 0 and (not age_known or age >= BACKUP_UNCOMMITTED_HOURS)
-    due = stale or ahead > 0 or unreadable > 0
+    unmeasured = unreadable + ahead_unknown + no_git
+    due = stale or ahead > 0 or unmeasured > 0
     if uncommitted > 0 and age_known and age >= BACKUP_CRITICAL_HOURS:
         severity = "critical"
-    elif (unreadable > 0
+    elif (unmeasured > 0
           or (uncommitted > 0 and not age_known)
           or (uncommitted > 0 and age >= BACKUP_HIGH_HOURS)):
         severity = "high"
@@ -149,6 +161,10 @@ def classify_backup(uncommitted: int, oldest_age_hours: float | None, ahead: int
     summary = (f"backup: {uncommitted} uncommitted ({age_text}), {ahead} unpushed")
     if unreadable:
         summary += f", {unreadable} repo(s) git could not read"
+    if ahead_unknown:
+        summary += f", unpushed count not measured in {ahead_unknown} repo(s)"
+    if no_git:
+        summary += f", {no_git} repo(s) not measured (no git folder)"
     return {
         "key": "backup",
         "value": {
@@ -156,6 +172,8 @@ def classify_backup(uncommitted: int, oldest_age_hours: float | None, ahead: int
             "oldest_age_hours": round(age, 1) if age_known else None,
             "ahead": ahead,
             "unreadable": unreadable,
+            "ahead_unknown": ahead_unknown,
+            "no_git": no_git,
         },
         "threshold": BACKUP_UNCOMMITTED_HOURS,
         "due": due,
@@ -272,17 +290,17 @@ def _repo_uncommitted(repo: Path) -> tuple[int | None, float | None]:
     return len(entries), age_hours
 
 
-def _repo_ahead(repo: Path) -> int:
-    """Commits on HEAD not on the upstream (or origin/main fallback)."""
+def _repo_ahead(repo: Path) -> int | None:
+    """Commits on HEAD not on the upstream (or origin/main fallback); None when neither count could be read."""
     rc, out = _run_git(repo, ["rev-list", "--count", "@{u}..HEAD"])
     if rc != 0:
         rc, out = _run_git(repo, ["rev-list", "--count", "origin/main..HEAD"])
     if rc != 0:
-        return 0
+        return None
     try:
         return int(out.strip() or "0")
     except ValueError:
-        return 0
+        return None
 
 
 def backup_state(engine_root: Path, data_root: Path) -> dict:
@@ -298,23 +316,31 @@ def backup_state(engine_root: Path, data_root: Path) -> dict:
     oldest_age: float | None = 0.0
     total_ahead = 0
     unreadable = 0
+    ahead_unknown = 0
+    no_git = 0
     for repo in repos:
         if not (repo / ".git").exists():
+            # HOS-573: a root with no git folder was skipped and read as clean.
+            no_git += 1
             continue
+        ahead = _repo_ahead(repo)
+        if ahead is None:
+            ahead_unknown += 1
+        else:
+            total_ahead += ahead
         n, age = _repo_uncommitted(repo)
         if n is None:
             # git could not read this repo at all. Counted and reported; the old
             # code summed its (0, 0.0) into the totals and said nothing.
             unreadable += 1
-            total_ahead += _repo_ahead(repo)
             continue
         total_uncommitted += n
         if age is None:
             oldest_age = None  # unknown wins: it can only be older, never newer
         elif oldest_age is not None:
             oldest_age = max(oldest_age, age)
-        total_ahead += _repo_ahead(repo)
-    return classify_backup(total_uncommitted, oldest_age, total_ahead, unreadable)
+    return classify_backup(total_uncommitted, oldest_age, total_ahead, unreadable,
+                           ahead_unknown, no_git)
 
 
 # ============================================================
@@ -394,7 +420,8 @@ def _review_files(review_dirs: tuple[Path, ...]) -> list[Path]:
     found: dict[Path, None] = {}
     for review_dir in review_dirs:
         if review_dir.is_dir():
-            for p in sorted(review_dir.rglob("*")):
+            # The filename shape the docstring of `weekly_review_state` names.
+            for p in sorted(review_dir.rglob("*-weekly-review.md")):
                 if p.is_file():
                     found[p] = None
     return list(found)
@@ -476,8 +503,9 @@ def classify_queue(ready: int, failed: int) -> dict:
 def queue_state(data_root: Path) -> dict:
     """Count Action Queue cards awaiting the CEO (ready_for_review) and failed
     sends, then classify. Reads the queue store under the DATA root through
-    `action_queue.queue_path`, the same resolver the writers use; degrades
-    to zero (not due) when the store is absent or unreadable.
+    `action_queue.queue_path`, the same resolver the writers use; reads zero
+    (not due) when the store is absent, and not measured (due, high) when it is
+    there and cannot be read or has the wrong shape (HOS-573).
 
     It COMPOSED that path here until 2026-09-20, from the four constants, for a
     reason this docstring gave as "a health probe must not materialise the
@@ -491,14 +519,17 @@ def queue_state(data_root: Path) -> dict:
     ready = failed = 0
     try:
         data = json.loads(qpath.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except FileNotFoundError:
+        # No store yet: nothing was ever queued, and zero is the measurement.
+        return classify_queue(ready, failed)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         # UnicodeError: the queue store is appended to by a live process, so a
         # torn write is the ordinary corruption, and `read_text` answers it with
         # UnicodeDecodeError -- a ValueError, caught by neither clause here.
         # `json.loads` never sees the bytes, so JSONDecodeError cannot stand in
-        # for it. The docstring promises a degrade to zero; this raised into the
-        # radar instead.
-        return classify_queue(ready, failed)
+        # for it. Until HOS-573 this read as zero drafts, not due.
+        print(f"ops_signals: queue store unreadable ({type(exc).__name__})", file=sys.stderr)
+        return _not_measured("queue", "queue", 1, "the queue store could not be read")
 
     # Valid JSON of the WRONG SHAPE was not handled, and only OSError and
     # JSONDecodeError were caught. Five payloads written to the real queue path
@@ -509,7 +540,7 @@ def queue_state(data_root: Path) -> dict:
     # malformed queue file took out every other signal beside it.
     actions = data.get("actions") if isinstance(data, dict) else None
     if not isinstance(actions, list):
-        return classify_queue(ready, failed)
+        return _not_measured("queue", "queue", 1, "the queue store has the wrong shape")
     for c in actions:
         if not isinstance(c, dict):
             continue
@@ -534,11 +565,14 @@ def odin_cadence_state(engine_root: Path) -> dict:
     The run, the `returncode` check and the object-shape guard moved into
     `scripts/utils/odin_cadence.read_cadence_json` on 2026-08-29, unchanged in
     behaviour: `scripts/generate-dashboard.py` made the identical call and had
-    neither guard, so a crashed helper reached its panel as a blank. This site
-    ignores the reason string because the radar has always degraded to a
-    not-due signal here and widening that is a separate decision.
+    neither guard, so a crashed helper reached its panel as a blank. Since
+    HOS-573 a run that failed is reported as not measured, due and high; the
+    reason string goes to stderr and never into the summary.
     """
-    cadence, _error = read_cadence_json(engine_root, timeout=60)
+    cadence, error = read_cadence_json(engine_root, timeout=60)
+    if error is not None:
+        print(f"ops_signals: odin cadence not measured ({error})", file=sys.stderr)
+        return _not_measured("odin_cadence", "odin", 0, "the cadence script failed")
     return classify_odin(cadence)
 
 
@@ -936,12 +970,17 @@ def ollama_state(host: str | None = None, timeout: int = 3) -> dict:
 # Tier-A: memory-index freshness (fs)
 # ============================================================
 
-def classify_index(build_age_days: int | None, sources_newer: bool) -> dict:
-    """Pure: index build age + whether sources are newer than the last build.
+def classify_index(build_age_days: int | None, sources_newer: bool,
+                   pending: bool = False) -> dict:
+    """Pure: index build age + whether sources newer than the last build count against it.
 
     None build age means the index was never built (due, high). Otherwise due
-    when sources changed since the last build OR the build is older than
-    INDEX_STALE_DAYS.
+    when `sources_newer` OR the build is older than INDEX_STALE_DAYS.
+    `sources_newer` means the oldest source newer than the build has waited
+    longer than INDEX_REFRESH_GRACE_MIN. `pending` means sources newer than the
+    build exist but are still inside that grace, waiting for the next refresh;
+    it changes neither `due` nor `severity`, only `value` and `summary`. The two
+    are never both true.
     """
     if build_age_days is None:
         return {
@@ -962,7 +1001,8 @@ def classify_index(build_age_days: int | None, sources_newer: bool) -> dict:
         severity = "ok"
     return {
         "key": "memory_index",
-        "value": {"build_age_days": build_age_days, "sources_newer": sources_newer},
+        "value": {"build_age_days": build_age_days, "sources_newer": sources_newer,
+                  "sources_pending": pending},
         "threshold": INDEX_STALE_DAYS,
         "due": due,
         "severity": severity,
@@ -970,6 +1010,7 @@ def classify_index(build_age_days: int | None, sources_newer: bool) -> dict:
         "summary": (
             f"memory-index: {build_age_days}d old"
             + (", sources newer" if sources_newer else "")
+            + (", sources waiting for the next refresh" if pending else "")
         ),
     }
 
@@ -1067,25 +1108,24 @@ def _index_source_globs(engine_root: Path, data_root: Path | None = None) -> lis
     return patterns or None
 
 
-def _newest_mtime(base: Path, rel_dirs) -> float | None:
-    newest = None
+def _source_mtimes(base: Path, rel_dirs) -> list[float]:
+    """Modification times of the `*.md` files under the fallback directories."""
+    mtimes: list[float] = []
     for rel in rel_dirs:
         d = base / rel
         if not d.is_dir():
             continue
         for p in d.rglob("*.md"):
             try:
-                mt = p.stat().st_mtime
+                mtimes.append(p.stat().st_mtime)
             except OSError:
                 continue
-            if newest is None or mt > newest:
-                newest = mt
-    return newest
+    return mtimes
 
 
-def _newest_by_glob(base: Path, patterns) -> float | None:
-    """Newest mtime among the files the indexer would actually ingest."""
-    newest = None
+def _source_mtimes_by_glob(base: Path, patterns) -> list[float]:
+    """Modification times of the files the indexer would actually ingest."""
+    mtimes: list[float] = []
     base = Path(base)
     for pattern in patterns:
         try:
@@ -1094,12 +1134,10 @@ def _newest_by_glob(base: Path, patterns) -> float | None:
             continue
         for p in matches:
             try:
-                mt = p.stat().st_mtime
+                mtimes.append(p.stat().st_mtime)
             except OSError:
                 continue
-            if newest is None or mt > newest:
-                newest = mt
-    return newest
+    return mtimes
 
 
 def index_freshness_state(engine_root: Path, data_root: Path, now: float | None = None) -> dict:
@@ -1108,7 +1146,9 @@ def index_freshness_state(engine_root: Path, data_root: Path, now: float | None 
     The content index is runtime-junk/memory-index/cache/index.db under the DATA
     root (`memory-index.py`'s `content_store_path`); its mtime is the proxy for
     the last successful build (the build writes it on success and fails loud
-    otherwise). Sources newer than that mtime -> the index is stale. Spelled
+    otherwise). Sources newer than that mtime make the index stale only once
+    the oldest of them has waited longer than INDEX_REFRESH_GRACE_MIN; before
+    that they are pending, waiting for the next hourly refresh. Spelled
     through `runtime_root`, which creates nothing: a health probe must not
     materialise the directory it is asking about.
     """
@@ -1135,17 +1175,34 @@ def index_freshness_state(engine_root: Path, data_root: Path, now: float | None 
         print(f"[ops_signals] {_INDEX_CONFIG_REL} unreadable; the staleness check "
               f"covers only {', '.join(_FALLBACK_DATA_NAMES + _FALLBACK_ENGINE_DIRS)}",
               file=sys.stderr)
-        newest_data = _newest_mtime(data_root, _fallback_data_dirs(data_root))
-        newest_engine = _newest_mtime(engine_root, _FALLBACK_ENGINE_DIRS)
+        mtimes = (_source_mtimes(data_root, _fallback_data_dirs(data_root))
+                  + _source_mtimes(engine_root, _FALLBACK_ENGINE_DIRS))
     else:
         # Each glob is tried against BOTH roots: the config does not say which
         # store a layer lives in, and a pattern that matches nothing under one
         # root simply yields nothing.
-        newest_data = _newest_by_glob(data_root, patterns)
-        newest_engine = _newest_by_glob(engine_root, patterns)
-    newest_source = max((m for m in (newest_data, newest_engine) if m is not None), default=None)
-    sources_newer = newest_source is not None and newest_source > build_mtime
-    result = classify_index(build_age_days, sources_newer)
+        mtimes = (_source_mtimes_by_glob(data_root, patterns)
+                  + _source_mtimes_by_glob(engine_root, patterns))
+    # HOS-522: the refresh timer runs hourly, so a source written after the last
+    # build is normal until it has waited longer than one refresh interval. The
+    # OLDEST pending source decides: it has waited the longest.
+    oldest_pending = min((m for m in mtimes if m > build_mtime), default=None)
+    if oldest_pending is None:
+        sources_newer = pending = False
+    else:
+        waited_min = (now - oldest_pending) / 60
+        try:
+            from scripts.utils import presence
+            waited_min -= presence.absent_minutes(
+                datetime.fromtimestamp(oldest_pending, timezone.utc),
+                datetime.fromtimestamp(now, timezone.utc))
+        except Exception as exc:  # noqa: BLE001 - presence unreadable: wall-clock wait
+            print(f"[ops_signals] presence not read ({type(exc).__name__}: {exc}); "
+                  f"the wait of the oldest pending source is wall-clock", file=sys.stderr)
+        waited_min = max(0.0, waited_min)
+        sources_newer = oldest_pending is not None and waited_min > INDEX_REFRESH_GRACE_MIN
+        pending = oldest_pending is not None and not sources_newer
+    result = classify_index(build_age_days, sources_newer, pending)
     if absent > 0:
         result["summary"] += f" (laptop absent {absent} min of it)"
     return result
@@ -1159,6 +1216,7 @@ def index_freshness_state(engine_root: Path, data_root: Path, now: float | None 
 ROUTER_ACCURACY_DROP_PCT = 10.0    # a skill dropping > this many points vs baseline is due (warn)
 ROUTER_ACCURACY_HIGH_PCT = 20.0    # ... a bigger single-skill drop escalates to high
 ROUTER_ACCURACY_BASELINE_N = 7     # rolling-baseline window (prior records), mirrors eval-drift
+ROUTER_ACCURACY_STALE_DAYS = 2     # newest measurement dated longer ago than this -> due (the job is nightly)
 
 
 def classify_router_accuracy(latest: dict | None, baseline: dict | None) -> dict:
@@ -1283,7 +1341,12 @@ def router_accuracy_state(data_root: Path) -> dict:
     trend that exists but has < 2 records, or carries no prior run on the current
     judge, is the not-due case (a baseline legitimately forming). The trend lives
     at the `router-accuracy-trend` address under the data root, written by
-    router-accuracy-nightly.py."""
+    router-accuracy-nightly.py.
+
+    A newest measurement dated more than ROUTER_ACCURACY_STALE_DAYS days ago, or
+    carrying no readable date, is due at warn as well (HOS-549): refusals are
+    not measurements, so a trend whose last real measurement is old says the
+    nightly run stopped producing data."""
     # The READ half of a pair. `router-accuracy-nightly.out_dir()` is the write
     # half and asks the registry for this same `router-accuracy-trend` row, so
     # there is one address and nothing for the two halves to disagree about.
@@ -1299,6 +1362,33 @@ def router_accuracy_state(data_root: Path) -> dict:
     # so counting it as a data point would rebuild the sibling daemon's 0/0
     # baseline in a new place: a trend of pure refusals must read as no data.
     records = [r for r in records if r.get("status") != "refused"]
+    if records:
+        # HOS-549: the trend file stays on disk after the nightly run stops, and
+        # its last lines went on reading "stable" for as long as nobody looked at
+        # their date. The date is the writer's local day (`get_default_tz`), so
+        # today is taken the same way. A newest measurement with no readable
+        # date cannot be called fresh, and is said.
+        from scripts.utils.workspace import get_default_tz
+        newest = str(records[-1].get("date") or "")
+        try:
+            age_days = (datetime.now(get_default_tz()).date()
+                        - datetime.fromisoformat(newest).date()).days
+        except ValueError:
+            age_days = None
+        if age_days is None or age_days > ROUTER_ACCURACY_STALE_DAYS:
+            summary = ("router-accuracy: the newest measurement carries no readable date, "
+                       "so its age is unknown" if age_days is None else
+                       f"router-accuracy: the newest measurement is dated {newest}, "
+                       f"{age_days} days ago - the nightly run is not producing data")
+            return {
+                "key": "router_accuracy",
+                "value": {"worst_skill": None, "worst_drop_pts": 0.0, "overall_drop_pts": 0.0},
+                "threshold": ROUTER_ACCURACY_DROP_PCT,
+                "due": True,
+                "severity": "warn",
+                "tier": "B",
+                "summary": summary,
+            }
     if len(records) < 2:
         return classify_router_accuracy(records[-1] if records else None, None)
     latest = records[-1]
@@ -1550,7 +1640,8 @@ def unit_drift_state(engine_root: Path) -> dict:
             "_ops_unit_drift", engine_root / "scripts" / "check-unit-drift.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        result = mod.survey(mod.default_units_dir(), engine_root / "scripts" / "templates" / "systemd")
+        # HOS-617: the default survey, both unit directories when XDG_CONFIG_HOME moves systemd's.
+        result = mod.survey_default(engine_root / "scripts" / "templates" / "systemd")
     except Exception as exc:  # noqa: BLE001 - any failure is reported as "not checked"
         print(f"ops_signals: unit drift survey failed: {exc}", file=sys.stderr)
         return classify_unit_drift(None)
@@ -1688,7 +1779,7 @@ def load_pinned_hostnames(data_root: Path | None = None) -> list[str]:
         return []
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         print(f"ops_signals: {path.name} unreadable: {exc}; nothing checked", file=sys.stderr)
         return []
     hosts = doc.get("hosts") if isinstance(doc, dict) else None
@@ -1874,6 +1965,12 @@ def _not_checked(key: str, label: str, threshold: int, why: str) -> dict:
     return _tier_b(key, None, threshold, "ok", f"{label}: not checked ({why})")
 
 
+def _not_measured(key: str, label: str, threshold: int, why: str) -> dict:
+    """A check that could not measure: due and high, the way `classify_backup` treats a
+    repo git could not read (HOS-573). `why` is fixed words, never a path or an error text."""
+    return _tier_b(key, None, threshold, "high", f"{label}: not measured ({why})")
+
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
 
@@ -1993,7 +2090,13 @@ def _run_in_own_group(cmd: list[str], *, cwd: str | None = None, timeout: float,
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _kill_group(proc, MCP_KILL_GRACE)
-        proc.communicate()
+        try:
+            proc.communicate(timeout=MCP_KILL_GRACE)
+        except subprocess.TimeoutExpired:
+            # HOS-573: a descendant that left the process group still holds the
+            # output pipe; the wait ends here instead of holding the radar open.
+            print(f"ops_signals: output of child {proc.pid} still open {MCP_KILL_GRACE} s "
+                  f"after the kill; abandoned", file=sys.stderr)
         raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
@@ -2408,6 +2511,8 @@ def classify_disabled_timers(states: dict[str, str] | None, error: str = "") -> 
     """Pure: {timer: `systemctl --user is-enabled` word} -> signal; anything not enabled is warn."""
     if states is None:
         return _not_checked("disabled_timers", "timers", 1, error or "systemctl --user failed")
+    if not states:
+        return _not_measured("disabled_timers", "timers", 1, "the list of expected timers is empty")
     off = sorted(t for t, s in states.items() if s not in TIMER_ENABLED_STATES)
     if off:
         detail = ", ".join(f"{t} ({states[t]})" for t in off)
@@ -2863,6 +2968,9 @@ def _mcp_classify_present(record: dict | None, vpn_servers: set[str], now: float
 
 # -- 7. update-manager telemetry ----------------------------------------------
 
+UPDATE_STATE_STALE_HOURS = 48      # the check is daily; two missed runs and the verdicts are called old
+
+
 def update_telemetry_state(data_root: Path) -> dict:
     """Components whose recorded telemetry verdict is not `off` (HOS-412, rule M056).
 
@@ -2870,7 +2978,10 @@ def update_telemetry_state(data_root: Path) -> dict:
     `update-manager.py check` writes. high when any verdict is `on`, warn when
     any is `unverified`; an entry with no `telemetry` record (a state older
     than the check, or a stale one) counts as unverified. A missing or
-    unreadable state is not checked.
+    unreadable state is not checked. A state that lists no components is not
+    measured, due and high (HOS-573). A state whose `generated` stamp is older
+    than UPDATE_STATE_STALE_HOURS, or cannot be read, is warn at least, with
+    its age in the summary (HOS-549).
     """
     label = "update telemetry"
     try:
@@ -2884,6 +2995,8 @@ def update_telemetry_state(data_root: Path) -> dict:
     comps = state.get("components") if isinstance(state, dict) else None
     if not isinstance(comps, dict):
         return _not_checked("update_telemetry", label, 1, "update state has no components")
+    if not comps:
+        return _not_measured("update_telemetry", label, 1, "the update state lists no components")
     flagged: list[tuple[str, str]] = []
     for name, entry in comps.items():
         rec = entry.get("telemetry") if isinstance(entry, dict) else None
@@ -2891,8 +3004,20 @@ def update_telemetry_state(data_root: Path) -> dict:
         verdict = verdict if verdict in ("off", "on") else "unverified"
         if verdict != "off":
             flagged.append((name, verdict))
+    # HOS-549: the verdicts are as old as the state that carries them. A state
+    # last written long ago went on reading "telemetry off for all N
+    # components", so a check that had stopped running looked like a pass.
+    age = _age_seconds(state.get("generated"), time.time())
+    if age is None:
+        old = "; the update state carries no readable `generated` stamp, so these verdicts cannot be dated"
+    elif age > UPDATE_STATE_STALE_HOURS * 3600:
+        old = (f"; the update state is {math.floor(age / 8640) / 10} days old, so these verdicts "
+               f"are that old (update-manager.py check is not writing it)")
+    else:
+        old = ""
     if not flagged:
-        return _tier_b("update_telemetry", 0, 1, "ok", f"telemetry off for all {len(comps)} components")
+        return _tier_b("update_telemetry", 0, 1, "warn" if old else "ok",
+                       f"telemetry off for all {len(comps)} components{old}")
     severity = "high" if any(v == "on" for _, v in flagged) else "warn"
-    summary = "telemetry not verified off: " + ", ".join(f"{n} ({v})" for n, v in flagged)
+    summary = "telemetry not verified off: " + ", ".join(f"{n} ({v})" for n, v in flagged) + old
     return _tier_b("update_telemetry", len(flagged), 1, severity, summary)

@@ -55,6 +55,8 @@ Exit codes:
   1  degraded: no judge verdict was produced (sensitivity or proxy)
   2  bad arguments
   3  the reproduction did not reproduce, or the promotion had nothing to join
+     (no stored reproduction, a command other than the stored one, or a
+     command that still fails)
   4  the command did not run its check, so its exit code is not evidence
 """
 from __future__ import annotations
@@ -77,7 +79,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.utils.colors import GREEN, RED, RESET, YELLOW  # noqa: E402
-from scripts.utils.council_models import get_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
+from scripts.utils.remote_models import (  # noqa: E402
+    ModelUnavailable, UntrustedModel, assert_trusted_astra)
 from scripts.utils.proxy_transport import call_model  # noqa: E402
 from scripts.utils.user_agent import user_agent  # noqa: E402
 from scripts.utils.venv_guard import venv_python  # noqa: E402
@@ -92,9 +96,12 @@ from scripts.utils.observability import observe  # noqa: E402
 
 # No judge is pinned in this file, and that is deliberate.
 #
-# The external sides resolve through the council seam, so a new flagship is
-# `python scripts/council-models.py --set kimi_reasoning=<new>` (or
-# `chatgpt_reasoning=<new>`) and no code changes. The Claude side has no pin AT
+# The external sides are the roles judge-kimi and judge-chatgpt of the remote
+# models file (HOS-609), so a new Kimi flagship is
+# `.venv/bin/python scripts/models.py set judge-kimi=<new>` and no code
+# changes. A new Astra flagship needs no set at all: judge-chatgpt resolves to
+# the newest Astra on the proxy, and its floor is only the fallback.
+# The Claude side has no pin AT
 # ALL: that judge is the running session, so it is always whatever Opus the
 # session is on, and a newer Opus reaches the judge layer the day it ships
 # without anyone editing this skill.
@@ -212,12 +219,16 @@ OUTPUT_TAIL_CHARS = 800
 
 def kimi_model() -> str:
     """The Kimi judge pin, resolved at call time so a bump needs no code edit."""
-    return get_model("kimi_reasoning")
+    return remote_models.model("judge-kimi")
 
 
 def chatgpt_model() -> str:
-    """The ChatGPT judge pin, resolved at call time like its Kimi sibling."""
-    return get_model("chatgpt_reasoning")
+    """The ChatGPT judge id, resolved at call time like its Kimi sibling, and
+    checked by assert_trusted_astra before it is returned: raises
+    UntrustedModel for an id the trust rule refuses (HOS-604 review round 3, P1)."""
+    model = remote_models.model("judge-chatgpt")
+    assert_trusted_astra(model)
+    return model
 
 
 # The resolver for each EXTERNAL judge family. `claude` is absent on purpose: it
@@ -481,9 +492,23 @@ def judge(
               f"dispatched{RESET}", file=sys.stderr)
         return 1
 
+    # The id is resolved and checked before the call: a refused id is a
+    # degraded side with its reason, and nothing is sent (HOS-604 review round 3, P1);
+    # a role that names no model degrades the same way (HOS-609 final round, CR2).
+    try:
+        model = resolve()
+    except ModelUnavailable as exc:
+        why = ("untrusted judge model refused" if isinstance(exc, UntrustedModel)
+               else "judge model unavailable")
+        append_row(run_id=run_id, kind="degraded", target=target,
+                   finding_id=finding_id,
+                   degraded=f"{why}, nothing was sent: {exc}")
+        print(f"{RED}{family} judge not dispatched: {exc}{RESET}", file=sys.stderr)
+        return 1
+
     try:
         response = call_model(
-            resolve(), brief, temperature=0.4, max_tokens=4096,
+            model, brief, temperature=0.4, max_tokens=4096,
             reasoning_effort=JUDGE_REASONING[family],
         )
     except Exception as exc:  # noqa: BLE001 - any transport fault degrades identically
@@ -910,6 +935,10 @@ def promote(*, run_id: str, target: str, finding_id: str, cmd: list[str],
             source: str | None = None) -> int:
     """Join a stored pre-fix exit to a freshly observed post-fix one.
 
+    The join is refused, with a `degraded` row and exit 3, unless `cmd` is the
+    command the stored reproduction ran: two exits prove a fix only when they
+    come from one command. A refused command is not run.
+
     `source` is the raw `--cmd` string when the CLI supplied one, so the
     shell-syntax guard can read quoting that `shlex.split` has erased.
     An in-process caller passing a ready argv list omits it.
@@ -918,6 +947,30 @@ def promote(*, run_id: str, target: str, finding_id: str, cmd: list[str],
     if not prior or not (prior.get("reproduction") or {}).get("exit_before"):
         print(f"{RED}no prior reproduction for {finding_id}: nothing to promote{RESET}",
               file=sys.stderr)
+        return 3
+    # HOS-537: any command that exited 0 used to be joined to the stored failure
+    # of another one, and the row read FALSIFIED for a check that never failed.
+    # The argv lists are compared, not the strings, so the same command typed
+    # with other quoting or spacing still joins. A stored command that is
+    # missing or cannot be split is not the same command.
+    stored = prior["reproduction"].get("cmd")
+    try:
+        stored_argv = shlex.split(stored) if isinstance(stored, str) else None
+    except ValueError as exc:
+        print(f"{RED}the stored reproduction command cannot be parsed: {exc}{RESET}",
+              file=sys.stderr)
+        stored_argv = None
+    if stored_argv != cmd:
+        append_row(run_id=run_id, kind="degraded", target=target,
+                   finding_id=finding_id,
+                   degraded="promotion refused: the command is not the one "
+                            "that reproduced the finding")
+        print(f"{RED}promotion refused: this is not the command that reproduced "
+              f"{finding_id}, and it was not run.\n"
+              f"  reproduced with: {stored!r}\n"
+              f"  promote got:     {_recorded_cmd(cmd, source)!r}\n"
+              f"Give --promote the reproducing command, or --reproduce the new "
+              f"command first.{RESET}", file=sys.stderr)
         return 3
     run = _run(cmd, source=source)
     if run.unusable:

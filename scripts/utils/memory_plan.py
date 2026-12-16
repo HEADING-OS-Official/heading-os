@@ -53,7 +53,9 @@ twin's ledger ids only when the twin file on disk names a SHA-256 of the member 
 its provenance header AND carries the bytes the ledger last recorded for it; a
 twin that is absent or belongs to another original contributes nothing. Then
 the guard: more than `max_deletes`, or more than `max_fraction` of the paths the
-ledger shows as uploaded, empties the delete list and sets `blocked`. Before
+ledger shows as uploaded, empties the delete list and sets `blocked`. A batch of
+exactly one deletion is never over the fraction, however few paths are uploaded
+(operator decision 2026-12-09, HOS-570); two or more are judged as before. Before
 the guard, any delete whose ledger path this same plan uploads or holds, or
 that the scan saw only mid-edit, is dropped: a path is never sent and deleted
 in one pass, whatever the registry says about who owns it.
@@ -100,6 +102,9 @@ _UNKNOWN_DATE = "дата неизвестна"
 #: fraction of the paths the ledger shows as uploaded. `plan()` blocks a family
 #: batch over it; hindsight-sync's mirror step deletes up to it and leaves the
 #: rest for the next passes (HOS-188).
+#: The fraction never blocks a batch of one: with fewer than 100 paths uploaded
+#: it refused every single deletion, while the mirror step always allowed one
+#: (operator decision 2026-12-09, HOS-570).
 MAX_DELETES = 20
 MAX_FRACTION = 0.01
 
@@ -419,7 +424,7 @@ def plan(state: vr.State, ledger: dict[str, dict], result: ScanResult, uploaded_
             p.notes.append(f"scan incomplete: {len(p.delete)} planned deletion(s) dropped this pass")
         p.delete, p.delete_path = [], {}
     n = len(p.delete)
-    if n and (n > max_deletes or n > max_fraction * uploaded_count):
+    if n and (n > max_deletes or n > max(1, max_fraction * uploaded_count)):
         p.blocked = (f"{n} deletions exceed the guard; review them with `hindsight-sync.py blocked list`, "
                      "then run `hindsight-sync.py blocked delete --confirm <N:H>`")
         p.delete, p.delete_path = [], {}

@@ -99,6 +99,18 @@ def declared_sensitivity(text: str) -> tuple[str | None, str | None, str | None]
     not be read: the caller must refuse, because a record that might say
     `ceo-only` and cannot be parsed is not a record that said nothing.
     """
+    # HOS-550: a byte order mark, or blank lines, in front of the opening fence
+    # made the reader below answer "no frontmatter", which this function reads
+    # as "no claim", so a record marked `ceo-only` passed the attachment check.
+    # `publish_refusal` decodes with "utf-8", which keeps the mark. Only the
+    # mark and whitespace-only lines are dropped, and only for this reading:
+    # the file is not changed.
+    text = text.lstrip(chr(0xFEFF))
+    while True:
+        first, sep, rest = text.partition("\n")
+        if not sep or first.strip():
+            break
+        text = rest
     data, kind, detail = parse_frontmatter_strict(text)
     if kind not in _NO_CLAIM_KINDS:
         if kind in _NO_FRONTMATTER_KINDS:

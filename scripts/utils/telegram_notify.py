@@ -182,7 +182,12 @@ def _own_sink(target: str) -> tuple[str, TelegramBot] | None:
     why nothing may be sent. One copy on purpose: a second transcription of the
     allowlist check is the one that stops being fixed.
     """
-    load_env()
+    try:
+        load_env()
+    except (OSError, UnicodeDecodeError) as exc:
+        # Both senders promise never to raise: an unreadable .env sends nothing.
+        logger.warning("telegram_notify: .env unreadable (%s) - no notification sent", exc)
+        return None
     token = os.environ.get("TELEGRAM_NOTIFY_BOT_TOKEN")
     if not token:
         logger.warning(

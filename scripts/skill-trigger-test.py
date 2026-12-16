@@ -43,6 +43,8 @@ session answers: given EVERY model-invocable skill description and the router
 under test, which one skill (or none) does this message go to? No detail file is
 sent, because a live session does not read one before choosing. Scored by exact
 match, per skill, per overlap cluster (`OVERLAP_CLUSTERS`) and overall.
+A skill closed to model invocation (`disable-model-invocation: true`) is left
+out of this mode and named on stderr and in the report's `closed_skills`.
 
   python scripts/skill-trigger-test.py --all --competitive --model opus --extra-cases cases.json --json
   python scripts/skill-trigger-test.py --cluster corporate --competitive --router-file <.claude/rules/*.md>
@@ -829,9 +831,23 @@ def main_competitive(args) -> int:
         print(f"{RED}ERROR{RESET}: {exc}", file=sys.stderr)
         return 2
     skills = list(snap.cases_by_skill)
+    # HOS-574. A skill closed to model invocation is absent from the list the
+    # judge chooses from, so no case that expects it can be measured. Its
+    # triggers.json cases and the extra cases that expect it are left out
+    # and named here. It is kept out of `unmeasured_skills`: `--strict` fails
+    # on a skill that should have been measured, never on one that cannot be.
+    closed_skills = [s for s in selected if s in snap.closed]
+    closed_extras = [c for c in extras if normalise_answer(c["skill"]) in snap.closed]
+    extras = [c for c in extras if normalise_answer(c["skill"]) not in snap.closed]
+    if closed_skills or closed_extras:
+        print(f"{YELLOW}Left out and unmeasured (closed to model invocation, so absent "
+              f"from the list the judge chooses from): "
+              f"{', '.join(closed_skills) or 'no selected skill'}; "
+              f"{len(closed_extras)} extra case(s){RESET}", file=sys.stderr)
     # Named, never dropped: a selected skill with no case measured nothing,
     # and `--strict` fails on it, `--changed` included.
-    unmeasured_skills = [s for s in selected if s not in snap.cases_by_skill]
+    unmeasured_skills = [s for s in selected
+                         if s not in snap.cases_by_skill and s not in snap.closed]
     cases = build_competitive_cases(snap.cases_by_skill, extras)
     if not cases:
         if unmeasured_skills:
@@ -897,6 +913,8 @@ def main_competitive(args) -> int:
                                   "unmeasured_cases")},
         "invalid_answers": sum(1 for r in results if r["invalid"]),
         "unmeasured_skills": unmeasured_skills,
+        "closed_skills": closed_skills,
+        "closed_extra_cases": len(closed_extras),
         "api_calls": api_calls,
         "by_kind": scores["by_kind"],
         "clusters": scores["clusters"],

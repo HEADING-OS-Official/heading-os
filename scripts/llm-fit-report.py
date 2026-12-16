@@ -296,8 +296,8 @@ def render_markdown(agg: dict, window_days: int, run_iso: str, total_traces: int
             lines.append(
                 f"- **{name}**: {b['downgrade_candidates']}/{b['flag_eligible']} flagged "
                 f"({b['downgrade_pct']:.1f}%). Median {b['median_output_tokens']} output "
-                f"tokens. If this skill is on Sonnet/Opus, a Haiku swap is worth "
-                f"manual A/B-testing before formalising the route."
+                f"tokens. A smaller model for a skill is the operator's decision; "
+                f"this line is a measurement, not a recommendation."
             )
         lines.append("")
 

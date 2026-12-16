@@ -39,6 +39,20 @@ from scripts.utils.atomic import atomic_write_text  # noqa: E402
 MARK = "# added by HEADING OS: PATH"
 
 
+class LinkedStartupFile(OSError):
+    """A startup file that needs a line is a symbolic link; nothing was written."""
+
+
+def linked_file_message(paths: list[Path], lines: str) -> str:
+    """The one refusal text for a startup file that is a symbolic link (HOS-550)."""
+    names = ", ".join(str(p) for p in paths)
+    return (f"a startup file that is a symbolic link is never written through "
+            f"and never replaced: {names}. Nothing was written to any startup "
+            f"file. Put these lines into the file each link points to yourself "
+            f"(in place of an older HEADING OS block, if one is there), then run "
+            f"the same command again:\n{lines}")
+
+
 def login_shell() -> str:
     """The user's login shell name (`bash`, `zsh`, ...): $SHELL, else the passwd entry."""
     shell = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "sh"
@@ -86,7 +100,7 @@ def add_to_path(directory: Path, *, home: Path | None = None,
     line = _line(directory, home)  # refuses a bad name before anything is created
     directory.mkdir(parents=True, exist_ok=True)
     marker = line.splitlines()[0]
-    changed = []
+    pending = []
     for path in startup_files(home, login or login_shell()):
         try:
             text = path.read_text(encoding="utf-8")
@@ -95,6 +109,18 @@ def add_to_path(directory: Path, *, home: Path | None = None,
             text, mode = "", 0o644
         if marker in text.splitlines():
             continue
+        pending.append((path, text, mode))
+    # HOS-550: the atomic write renames a new file over `path` itself, so a
+    # startup file that is a symbolic link (into a dotfiles folder, say) was
+    # replaced by a regular file and the link was gone, without a word. Every
+    # file is looked at before the first one is written, so a refusal leaves
+    # all of them as they were. A link whose target already holds the line
+    # needs no write and is not refused.
+    linked = [path for path, _text, _mode in pending if path.is_symlink()]
+    if linked:
+        raise LinkedStartupFile(linked_file_message(linked, line))
+    changed = []
+    for path, text, mode in pending:
         sep = "" if not text or text.endswith("\n") else "\n"
         atomic_write_text(path, text + sep + line, mode=mode)
         changed.append(path)
@@ -126,7 +152,12 @@ def main(argv: list[str] | None = None) -> int:
         # The real startup files must name the main clone's paths, never a yard's.
         from scripts.utils.clone_guard import require_main_clone
         require_main_clone(__file__)
-    for path in add_to_path(args.directory, home=args.home, login=args.shell):
+    try:
+        changed = add_to_path(args.directory, home=args.home, login=args.shell)
+    except LinkedStartupFile as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    for path in changed:
         print(f"added to {path}")
     return 0
 

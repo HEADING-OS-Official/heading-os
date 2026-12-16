@@ -138,13 +138,20 @@ ABSENT_BY_DESIGN_PATHS = {
     "outputs/browser/browser-cdp.json":  # leak-guard: ok (comparison key)
         "the CDP endpoint scripts/browser.py writes while a browser is "
         "attached, and removes when it is not",
-    "config/claude-models.json":
-        "the optional first step of the Claude model resolution order, which "
-        "the index itself records as normally absent; the cache and the live "
-        "API answer when it is",
     ".claude/ralph-loop.local.md":
         "written by the ralph-loop plugin for the duration of a loop and "
         "removed on every terminal path it has",
+    # HOS-540: until 2026-12-08 this path sat in REMOVED_AND_RECORDED_PATHS
+    # below with the words "nothing read it". `hold_reason` in
+    # scripts/night-repair.py reads it, for `--run` there and for `--notify`
+    # and `--file-issue` in scripts/audit-rotation.py, so a hold file the operator wrote was
+    # reported as a retired file that came back, with the advice to drop the
+    # record. The file is absent unless a freeze stands.
+    "config/automation-hold.json":
+        "the dated freeze scripts/night-repair.py --run and "
+        "scripts/audit-rotation.py --notify and --file-issue read; the "
+        "operator writes it by hand while a freeze stands, and its absence "
+        "means no freeze",
 }
 
 # Paths that are absent because the thing was DELETED, and are named on purpose
@@ -168,15 +175,19 @@ ABSENT_BY_DESIGN_PATHS = {
 # floor below holds it: an entry whose path EXISTS again fails, so this registry
 # cannot outlive its sites.
 REMOVED_AND_RECORDED_PATHS = {
+    "config/claude-models.json":
+        "the Claude override, removed by HOS-609 yard 2; a pin is now the id "
+        "of the claude-<family> role in the remote models file",
     "config/classification.json":
         "replaced by config/routing-map.yaml, removed 2026-06-14",
+    "config/council-models.json":
+        "the council pins, removed by HOS-609 yard 2; every remote model is a "
+        "role in the remote models file (registry name remote-models)",
     "corporate/requirements.txt":  # leak-guard: ok (a removal record keyed by the deleted path; the revival check refuses if it exists again)
         "the executive workspace's copy-into-workspace path; the copy step "
         "was deleted, and HOS-130 removed the executive model 2026-09-25",
     "docs/SETUP-GUIDE.md":
         "retired doc; its links were repointed to docs/DEPLOYMENT.md",
-    "reference/31c-docs-dark-theme.css":
-        "removed with the setup-guide builder",
     "scripts/build-setup-guide-html.py":
         "removed with docs/SETUP-GUIDE.md and the dark theme",
     "scripts/canary-smoke.py":
@@ -218,8 +229,6 @@ REMOVED_AND_RECORDED_PATHS = {
     "config/audit-rotation-ledger.json":
         "moved to the data repository 2026-10-16, registry name "
         "audit-rotation-ledger",
-    "config/automation-hold.json":
-        "deleted 2026-10-16 in the engine audit; nothing read it",
     "scripts/install-memory-auto-retire-timer.sh":
         "deleted 2026-10-16 with scripts/memory-auto-retire.py",
     "scripts/memory-auto-retire.py":

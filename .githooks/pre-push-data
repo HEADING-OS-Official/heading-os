@@ -41,10 +41,20 @@ else
          "toolchain. Re-arm with: python scripts/install-git-hooks.py" >&2
 fi
 
+# The operator's word before anything else (HOS-619): a push started from a
+# Claude Code session is refused unless that session's latest operator prompt
+# asks for it, whatever spelling started it; a push from the operator's own
+# terminal is not touched; an unreadable transcript is refused.
+if ! "$PY" "$ENGINE/scripts/utils/operator_word.py" push </dev/null; then
+    echo "data overlay push refused: the operator did not ask for it" >&2
+    exit 1
+fi
+
 # The push-path secret scan (engine audit A-1.1, 2026-10-16): a plain
 # `git push` runs the scan push-all.py runs before its commit; push-all's own
 # push is not scanned twice. A refusal stops the push here.
-if ! replay_refs | "$PY" "$ENGINE/scripts/push-all.py" --pre-push-scan data --repo "$ROOT"; then
+if ! replay_refs | "$PY" "$ENGINE/scripts/push-all.py" --pre-push-scan data --repo "$ROOT" \
+        --remote "${1:-}"; then
     echo "data overlay content scan refused the push" >&2
     exit 1
 fi

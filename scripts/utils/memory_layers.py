@@ -114,7 +114,12 @@ def resolve_layer(layer: dict, root: Path) -> dict:
     label = layer.get("layer")
     dir_names = list(layer.get("names") or [])
     file_names = list(layer.get("files") or [])
-    groups = load_groups(root) if (layer.get("groups") or layer.get("file_groups")) else {}
+    try:
+        groups = load_groups(root) if (layer.get("groups") or layer.get("file_groups")) else {}
+    except DataPathError as exc:  # said, then the groups claim nothing, as `_rels` does
+        sys.stderr.write(f"[memory-index] layer {label!r}: the data registry's `groups:` "
+                         f"is unreadable ({exc}); its groups claim nothing\n")
+        groups = {}
     for key, into in (("groups", dir_names), ("file_groups", file_names)):
         for group in layer.get(key) or []:
             if group in groups:

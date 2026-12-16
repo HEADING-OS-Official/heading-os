@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""council-models-notify.py -- daily timer entrypoint: nudge on stale /council pins.
+"""council-models-notify.py -- daily timer entrypoint: nudge on a stale or broken remote model.
 
 Thin orchestrator (no LLM, no config write). On each fire it runs the read-only
-freshness check across every council provider -- the roster is
-`council_models.COUNCIL_PROVIDERS`, so a voice added there is checked here the
-same day and nothing has to be re-typed -- and, when a pin is BROKEN, pushes a
-one-line nudge with the exact bump command to the CEO's Telegram alert channel.
-When every pin is current it sends nothing.
+freshness check over every role of the remote models file called through the
+proxy (`council_freshness.assess`, HOS-609: the roles are read from the file,
+so a role added there is checked here the same day and nothing has to be
+re-typed) and, when a role is BROKEN or an Astra role is STALE (behind, or
+missing beside, the newest Astra on the proxy), pushes a one-line nudge naming
+the field to change to the CEO's Telegram alert channel. When every role is
+current it sends nothing.
 
-Not naggy: it dedups on the actionable finding set, so an unchanged finding is
-announced ONCE, not every day. The nudge re-fires only when the
-finding set changes (a new model appears, or a pin breaks). `/prime` and a
-manual `python scripts/council-models.py --check` remain the backstop for a
-still-pending bump. Adoption is always the CEO's one-command `--set`.
+Not naggy: it dedups on the actionable finding set, each finding keyed
+`role:status:candidate:reason`, so an unchanged finding is announced ONCE, not
+every day. The nudge re-fires only when the finding set changes (a new model
+appears, a role breaks, or the reason a role is broken changes). `/prime` and a
+manual `.venv/bin/python scripts/models.py check` remain the backstop for a
+still-pending change. Adoption is always the CEO's one-command
+`scripts/models.py set`.
 
 Recipient is read from the gitignored engine .env, never hardcoded here:
     COUNCIL_MODELS_TELEGRAM_TARGET -> OPS_RADAR_TELEGRAM_TARGET
@@ -64,11 +68,13 @@ def _log(msg: str) -> None:
 
 
 def _signature(findings: list[dict]) -> list[str]:
-    """Stable, sorted signature of the actionable findings (dedup key)."""
+    """Stable, sorted signature of the actionable findings (dedup key):
+    `provider:status:candidate:reason` (HOS-609 plan Step 7, deferral C3), so a
+    role that stays broken for another reason is announced again."""
     from scripts.utils.council_freshness import is_actionable
 
     return sorted(
-        f"{f['provider']}:{f['status']}:{f.get('candidate') or '-'}"
+        f"{f['provider']}:{f['status']}:{f.get('candidate') or '-'}:{f.get('reason') or '-'}"
         for f in findings
         if is_actionable(f)
     )
@@ -133,7 +139,7 @@ def _save_signature(signature: list[str]) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Nudge Telegram when a /council model pin is stale.")
+    ap = argparse.ArgumentParser(description="Nudge Telegram when a remote model role is stale or broken.")
     ap.add_argument("--force", action="store_true",
                     help="Send even when the finding set is unchanged (delivery test).")
     args = ap.parse_args()
@@ -169,7 +175,7 @@ def _run(args: argparse.Namespace) -> int:
 
     line = freshness.nudge_line(findings)
     if not line:
-        _log("all council pins current -- no nudge")
+        _log("all remote models current -- no nudge")
         _save_signature([])  # reset so the next new finding re-fires
         return 0
 

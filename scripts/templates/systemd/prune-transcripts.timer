@@ -1,0 +1,20 @@
+[Unit]
+Description=Daily session-transcript cleanup (03:40, configured timezone)
+
+[Timer]
+# 03:40, after the 02:50 archive and the 03:00 chronicle build. The order
+# matters in one direction: the archive run of the same night has already
+# refreshed any copy that had fallen behind, so the cleanup compares against
+# the newest copy there is. In the other order nothing is lost, because a
+# transcript whose copy does not match is kept, but the run would exit 1 over a
+# copy the archive was about to bring up to date.
+#
+# The zone is named rather than inherited so a host on another zone does not
+# move this ahead of the archive run.
+#
+# Persistent=true runs a fire missed while the machine was off, on next boot.
+OnCalendar=*-*-* 03:40:00 {{TZ}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

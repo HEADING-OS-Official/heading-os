@@ -5,11 +5,10 @@ description: >
   a source set. Returns a stable three-section footer reporting newest-source
   dates per cited file, comms/intel modalities not found for a named entity,
   and disagreements between cited sources. Composed by every synthesis skill
-  (see the brain-audit section of development-standards); a new synthesis
+  (see the brain-audit section of skill-standards); a new synthesis
   skill adopts it with one line. No daemon, no persistence, no workspace scan.
 argument-hint: "--sources <paths> [--entity <name>] [--modalities <list>]"
 allowed-tools: "Read, Glob, Grep, Bash(git log:*), Bash(.venv/bin/python:*)"
-model: haiku
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -42,24 +41,13 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # /brain-audit - post-synthesis audit primitive
 
 A small composable skill. Takes a list of source file paths and an optional entity name. Runs three checks against the sources. Returns a stable markdown footer that the composing skill pastes beneath its synthesis.
 
-The skill does not synthesize, does not query a workspace-wide index, does not write state. It reads the files passed in and scans canonical workspace locations for the named entity. It then runs one LLM call to detect source disagreements, and emits a three-section footer.
-
-CEO may also invoke directly for ad-hoc audits.
+It runs no daemon and persists nothing. It never scans the whole workspace: it reads the sources passed in and the modality locations for the named entity.
 
 ## Phase 1: Argument parsing and sanity checks
 
@@ -184,45 +172,15 @@ Return one of five footer shapes as the entire skill output. Stable header `## B
 
 ### 3.2 Single-source footer
 
-```
-## Brain audit
-
-**Newest source per claim:**
-<2.1 output for the one source>
-
-**Modality coverage for <entity>:**
-<2.2 output - per-line list>
-
-**Disagreements among sources:** single source, no comparison
-```
+The standard footer, except that its last section is one line: `**Disagreements among sources:** single source, no comparison`
 
 ### 3.3 No-entity footer
 
-```
-## Brain audit
-
-**Newest source per claim:**
-<2.1 output - per-line list>
-
-**Modality coverage:** no entity specified, modality check skipped
-
-**Disagreements among sources:**
-<2.3 output - per-line list or "none detected">
-```
+The standard footer, except that its middle section is one line: `**Modality coverage:** no entity specified, modality check skipped`
 
 ### 3.4 Degraded footer (LLM call failed)
 
-```
-## Brain audit
-
-**Newest source per claim:**
-<2.1 output - per-line list>
-
-**Modality coverage for <entity>:**
-<2.2 output - per-line list>
-
-**Disagreements among sources:** contradiction check unavailable (LLM call failed)
-```
+The standard footer, except that its last section is one line: `**Disagreements among sources:** contradiction check unavailable (LLM call failed)`
 
 ### 3.5 No-sources footer
 
@@ -234,8 +192,6 @@ Footer always renders three sections (or the single-line skipped case). Never pa
 
 ## Voice rules
 
-- Single hyphens `-` in prose, never `--`.
-- No em-dashes in any output this skill generates.
 - Output is English-only regardless of conversation language. The footer is structural, not conversational.
 - Workspace terminology per `.claude/rules/terminology.md` where it appears in flagged claims.
 

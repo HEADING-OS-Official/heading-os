@@ -1,20 +1,9 @@
 ---
 name: dream
 disable-model-invocation: true
-description: >
-  Reflective memory consolidation - performs a periodic pass over memory files,
-  synthesizing recent learnings into durable, well-organized memories for future
-  sessions. Validates technical claims against Context7, enforces security protocols,
-  rewrites and merges stale entries in place, surfaces what has gone dormant, and
-  produces a structured consolidation report.
-  Use when the user says "dream", "/dream", "consolidate memories", "memory cleanup",
-  "reflect on recent sessions", "update memories", or at the end of a productive
-  session when significant new information was learned.
-  Do NOT use for: simple memory writes (use auto-memory), knowledge base operations
-  (use /zk), or session initialization (use /prime).
+description: "Consolidate the memory files: merge and rewrite stale entries in place, check technical claims against Context7, list what went dormant, and write a consolidation report. Typed command only."
 argument-hint: "[optional: focus area or specific topic to investigate]"
 allowed-tools: "Read, Write, Edit, Glob, Grep, Bash(grep:*), Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -43,16 +32,7 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Dream - Reflective Memory Consolidation
 
@@ -64,7 +44,7 @@ Perform a reflective pass over memory files. Synthesize recent learnings into du
   ```bash
   .venv/bin/python -c "from scripts.utils.workspace import get_auto_memory_dir; print(get_auto_memory_dir())"
   ```
-  This is the authoritative store. Do NOT operate on the native harness store `~/.claude/projects/<project-slug>/memory/` - nothing syncs it any more (memory-reconcile retired 2026-12-03); the canonical dir is the only store.
+  This is the authoritative store. Do NOT operate on the native harness store `~/.claude/projects/<project-slug>/memory/`: nothing syncs it, and the canonical dir is the only store.
 - **Index file:** `MEMORY.md` (inside that dir, 200-line and 25000-unit budget). Since 2026-09-20 it is a router plus the rules whose violation cannot be undone. It links no individual record. Read it. Never write into it. Only the operator puts a line there. A pointer line (`- [Title](file.md)`) written into it is moved to `MEMORY-catalog.md` beside it by `.claude/hooks/memory-index-contract.py`; the catalog is not loaded at session start.
 - **Transcripts:** `~/.claude/projects/<project-slug>/*.jsonl`
 - **Context7:** `.venv/bin/python scripts/context7.py "<library>" "<topic>"`
@@ -87,12 +67,9 @@ Understand the current state of the memory system before making any changes.
    ls "$(.venv/bin/python -c 'from scripts.utils.workspace import get_auto_memory_dir; print(get_auto_memory_dir())')"
    ```
 
-2. **Read the index:** Read `MEMORY.md` for the rules it carries and for where it says the rest of memory went. It is context for this pass, never a target of it.
+2. **Read the index:** Read `MEMORY.md`. It is context for this pass, never a target of it.
 
-3. **Skim existing files:** For each memory file, read the first 10-15 lines to understand its coverage:
-   - What topic does it cover?
-   - When was it last updated (check content dates)?
-   - Is the information still likely current?
+3. **Skim existing files:** For each memory file, read the first 10-15 lines to understand its coverage.
 
 4. **Detect orphans:** An orphan is a record `MEMORY.md` does not link AND Hindsight's bank `main` holds no document for. The index links no record since 2026-09-20, so ask Hindsight, never the index:
    ```bash
@@ -201,11 +178,7 @@ Write or update memory files based on signals gathered in Phase 1. Every write m
 
 1. **Merge, don't duplicate:** Before creating a new file, check if an existing memory covers the topic. If yes, update the existing file.
 
-2. **Use correct memory types:**
-   - `user` - Information about the user's role, preferences, knowledge
-   - `feedback` - Guidance on how to approach work (corrections AND confirmations)
-   - `project` - Ongoing work, goals, decisions, deadlines
-   - `reference` - Pointers to external systems and resources
+2. **Use correct memory types:** `user`, `feedback`, `project` or `reference`, as in the file format below.
 
 3. **Follow the file format**, the shape the store's files carry. `written_by` is `operator` when the operator dictated the text, `helm` when this session wrote it:
    ```markdown
@@ -223,14 +196,11 @@ Write or update memory files based on signals gathered in Phase 1. Every write m
 
 4. **File naming:** kebab-case, no underscore, named for the fact itself (e.g., `run-targeted-tests-after-a-fix.md`), matching every name already in the store
 
-5. **Absolute dates:** Convert all relative dates to absolute:
-   - "yesterday" -> "2026-03-24" (based on today's date)
-   - "last week" -> "week of 2026-03-17"
-   - "recently" -> specific date if known, or remove
+5. **Absolute dates:** Convert every relative date to an absolute one, from today's date. Remove a date that is not known.
 
 6. **Fix contradictions at the source:** If a memory file contains a fact that is now wrong, edit the file directly. Don't leave stale information.
 
-7. **Superseding a memory means editing it, not removing it.** When a fact is replaced, rewrite the file in place so the current fact stands and the record survives. Retiring a file outright happens ONLY on an explicit instruction from the operator ("delete this memory"). Use `.venv/bin/python scripts/retire-memory.py <name.md>` for it, which removes the file from the canonical store AND every native harness store. A plain rm is no longer resurrected: memory-reconcile was retired on 2026-12-03. Still retire through retire_memory. Then the per-project copies and the index stay consistent.
+7. **Superseding a memory means editing it, not removing it.** Rewrite the file in place so the current fact stands. Retire a file ONLY on an explicit instruction from the operator. Use `.venv/bin/python scripts/retire-memory.py <name.md>` for it, never a plain rm.
 
 8. **Do not stamp `expires:`.** Auto-memory is never retired on a clock. A fact whose relevance ends on a known date is rewritten to say so, not scheduled for deletion. There is no auto-retire script or timer.
 
@@ -241,15 +211,6 @@ Resolve the report directory with `.venv/bin/python scripts/data-path.py path me
 ### Read the shadow worklist's dormancy list (informational)
 
 The latest `*_dream-shadow_report.md` under `.venv/bin/python scripts/data-path.py path dream-reports` carries a "## Dormant" section listing memories the retriever has not surfaced lately. It is context, not a worklist: nothing there is a candidate for removal. Use it to notice what has gone quiet - a dormant fact may be worth rewriting, cross-linking, or simply leaving alone.
-
-### What NOT to Write
-
-Follow the exclusion rules from the auto-memory system:
-- Code patterns, conventions, architecture - derivable from reading the project
-- Git history - `git log` / `git blame` are authoritative
-- Debugging solutions - the fix is in the code
-- Anything already documented in CLAUDE.md files
-- Ephemeral task details only useful in the current conversation
 
 ---
 
@@ -323,14 +284,9 @@ Do not write the trace from an inline `python - <<'PY'` block. The overlay write
 
 ## NEVER
 
-- NEVER read entire JSONL transcript files - grep narrowly for specific terms only
-- NEVER write secrets, API keys, tokens, or credentials into memory files
-- NEVER create duplicate memories - always merge into existing topic files
 - NEVER write anything at all into MEMORY.md, content or pointer. It carries what the operator put there. Propose a line in the report and let him decide.
-- NEVER skip the security gate - run it on every pass, and record which of the two protocol files it read
 - NEVER modify files outside the memory directory during a dream pass (running `scripts/retire-memory.py` and appending the consolidation trace under `dream-reports` are permitted memory-maintenance actions)
-- NEVER delete a memory file on one store only - always retire via `scripts/retire-memory.py` so the delete sticks on both stores
+- NEVER delete a memory file by hand. Always retire it through `scripts/retire-memory.py`.
 - NEVER delete memory files without explaining the reason in the consolidation report
-- NEVER proceed to Phase 2 if the security gate returned BLOCKED
 - NEVER store code patterns, git history, or ephemeral task details in memory
 - NEVER retire, prune, or propose removing a memory file on your own initiative. Deletion happens only when the operator explicitly asks for it.

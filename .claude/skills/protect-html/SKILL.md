@@ -1,14 +1,12 @@
 ---
 name: protect-html
 description: >
-  Make a password-protected copy of an HTML file the operator names, with StatiCrypt 3.5.4: the page is
-  encrypted (AES-256, password from STATICRYPT_PASSWORD in the engine .env) and opens only after
-  the password is typed in the browser. Writes <name>-protected.html beside the original. Use when
-  the user says "protect this HTML", "password-protect this page", "encrypt this HTML file"
+  Make a password-protected copy of an HTML file with StatiCrypt: the page opens only after the
+  password is typed in the browser. Use when the user says "protect this HTML",
+  "password-protect this page", "encrypt this HTML file"
   or names an HTML file that must be protected
-  with cryptography. Do NOT use for a PDF or DOCX (StatiCrypt encrypts HTML only and would copy
-  them unencrypted), for sending or publishing the protected page (a separate step that waits for
-  the operator every time), or for gpg or backup encryption.
+  with cryptography. Do NOT use for a PDF or DOCX, for sending or publishing the protected page,
+  or for gpg or backup encryption.
 argument-hint: "<html file>"
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
 metadata:
@@ -43,7 +41,7 @@ One HTML file in, one password-protected copy out. When the operator names a fil
 
 ## Phase 0: the file
 
-Take the path from the message. With no file named, ask for it once; never guess one. Resolve a registry name with `python scripts/data-path.py path <name>` first; never type a data path by hand.
+Take the path from the message. With no file named, ask for it once; never guess one. Resolve a registry name with `.venv/bin/python scripts/data-path.py path <name>` first; never type a data path by hand.
 
 HTML only. StatiCrypt 3.5.4 encrypts only names that end in `.html` or `.htm` (lowercase). It copies every other file unchanged, so a PDF or DOCX would come out unencrypted. The command refuses them; say so plainly and stop. This skill cannot protect a PDF.
 

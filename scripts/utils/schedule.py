@@ -251,7 +251,7 @@ def _install_systemd_user_timer(
         StandardError=append:{log_path}
         Environment=PYTHONUNBUFFERED=1
     """)
-    service_unit.write_text(service_content, encoding="utf-8")
+    _write_atomic(service_unit, service_content.encode("utf-8"))
 
     timer_unit = user_units_dir / f"{unit_name}.timer"
     timer_content = textwrap.dedent(f"""\
@@ -267,7 +267,7 @@ def _install_systemd_user_timer(
         [Install]
         WantedBy=timers.target
     """)
-    timer_unit.write_text(timer_content, encoding="utf-8")
+    _write_atomic(timer_unit, timer_content.encode("utf-8"))
 
     _run(["systemctl", "--user", "daemon-reload"])
     result = _run(["systemctl", "--user", "enable", "--now", f"{unit_name}.timer"])
@@ -447,6 +447,7 @@ class ServiceFamily:
     this_machine: bool = True                  # False: the unit belongs on another host
     adopts_foreign: bool = True                # a unit file of that name not written here is left alone
     conflicts_with: tuple[str, ...] = ()       # units whose presence here means this family stays off
+    installer_renders: bool = True             # False: its installer leaves these unit files as they are
 
     @property
     def kind(self) -> str:
@@ -496,6 +497,7 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
     # An agentsview.service not written here is adopted, never replaced or removed.
     ServiceFamily("agentsview", ("agentsview.service",), True, adopts_foreign=True),
     _timer_family("archive-transcripts"),
+    _timer_family("audit-rotation", False, "files a weekly backlog issue listing the next engine files to audit; opt-in, installed only on the operator's word, a fresh install does not run it"),
     _timer_family("backup-pull", False, "pulls a backup repository from the operator's own database server; a fresh install has none"),
     _timer_family("chronicle"),
     _timer_family("commitments", False, "extracts one operator's commitments from his own mail and chats on the local model; opt-in, a fresh install does not run it"),
@@ -536,7 +538,7 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
     # HOS-464: retired laptop transcription, kept for its templates; its installer is the meeting loop's, which disables this timer.
     ServiceFamily("meeting-process", _pair("meeting-process"), False,
                   "retired (HOS-464): transcription moved to the AI server; installing it runs the meeting-loop installer, which leaves this timer off",
-                  installer=("scripts/install-meeting-loop-timers.sh",)),
+                  installer=("scripts/install-meeting-loop-timers.sh",), installer_renders=False),
     _timer_family("memory-hygiene"),
     _timer_family("memory-index-refresh", installer="install-memory-index-timer.sh"),
     _timer_family("nightly-refresh", False, "runs the engine's full test suite every night; a development machine's job"),
@@ -544,6 +546,7 @@ SERVICE_FAMILIES: tuple[ServiceFamily, ...] = (
     _timer_family("odin-propose"),
     _timer_family("ops-radar"),
     _timer_family("proxy-usage-dashboard", installer="install-proxy-usage-timer.sh"),
+    _timer_family("prune-transcripts", False, "deletes session transcripts older than 90 days once their archive copy is verified; deleting them is the operator's choice, so a fresh install does not turn it on"),
     _timer_family("recall-calibration"),
     _timer_family("reminders"),
     _timer_family("router-accuracy"),
@@ -727,6 +730,13 @@ def manifest_rows() -> list[dict]:
 
 
 # -- rendering, through the installers' own shell functions -------------------
+
+# Neither script below reaches render_unit's `declare -gA`, the one line of
+# scripts/lib/render-units.sh that needs bash 4.2: _unit_identity calls no
+# render, and render_unit_text renders to /dev/stdout, which is not a .timer
+# destination. So they run under the bash 3.2 macOS ships, for launchd; the
+# version check sits in render_unit's .timer branch (HOS-595 review, round 22).
+
 
 @functools.lru_cache(maxsize=None)
 def _unit_identity(workspace_dir: Path) -> tuple[str, str]:
@@ -1254,6 +1264,12 @@ def remove_services(fams: list[ServiceFamily], *, target_platform: str | None = 
                 _run(["systemctl", "--user", "stop", *services])
             for unit in fam.units:
                 (dest / unit).unlink(missing_ok=True)
+                if unit.endswith(".timer"):
+                    # The rendering render_unit keeps beside a timer whose
+                    # calendar it refused, as uninstall_units of
+                    # scripts/lib/render-units.sh removes it (HOS-595 review,
+                    # round 25).
+                    (dest / f"{unit}.rejected").unlink(missing_ok=True)
             _run(["systemctl", "--user", "daemon-reload"])
             still = [u for u in fam.units if not is_template_unit(u)
                      and _run(["systemctl", "--user", "is-active", u]).returncode == 0]
@@ -1284,13 +1300,26 @@ def remove_services(fams: list[ServiceFamily], *, target_platform: str | None = 
 
 def service_status(fams: list[ServiceFamily], *, target_platform: str | None = None) -> bool:
     """Print one line per unit or agent; True when every mandatory family here is installed and running
-    (a family of templates only, never enabled: when its files are installed)."""
+    (a family of templates only, never enabled: when its files are installed).
+
+    A family that `install_services` leaves off because a unit it conflicts with is installed
+    (`conflict_reason`) is one warning line and does not count, as long as none of its own files is
+    there; with a file of its own present it is reported like any other family (HOS-549)."""
     target = _target(target_platform)
     _preflight(target, dry_run=False)
     healthy = True
     for fam in fams:
         if target not in fam.platforms or not fam.this_machine:
             continue
+        # HOS-549: install skips such a family on purpose, and status then called
+        # its absence a failure on every run. The reason is install's own line.
+        left_off = conflict_reason(fam)
+        if left_off:
+            own = ([systemd_user_dir() / u for u in fam.units] if target == "linux"
+                   else [_launchd_agents_dir() / f"{label}.plist" for label in _launchd_labels(fam)])
+            if not any(p.is_file() for p in own):
+                _warn(left_off)
+                continue
         if target == "linux":
             dest = systemd_user_dir()
             if not fam.enable_units:

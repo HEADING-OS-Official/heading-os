@@ -68,7 +68,18 @@ def parse_thread_file(path: Path) -> ThreadFile:
     frontmatter_raw, body, kind = split_frontmatter(text)
     if frontmatter_raw is None or kind != FM_OK:
         raise ValueError(f"{path}: missing YAML frontmatter")
-    fm: dict[str, Any] = yaml.safe_load(frontmatter_raw) or {}
+    # HOS-549: a YAML error is not a ValueError, and a header that parses to a
+    # number raised TypeError two lines below, so one damaged thread file ended
+    # the morning dashboard and `thread.py list` with a traceback. Both are
+    # raised as the ValueError every caller already catches for the other
+    # shapes of a bad header, with the YAML message folded to one line.
+    try:
+        fm: dict[str, Any] = yaml.safe_load(frontmatter_raw) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(
+            f"{path}: frontmatter is not valid YAML: {' '.join(str(exc).split())}") from exc
+    if not isinstance(fm, dict):
+        raise ValueError(f"{path}: frontmatter is {type(fm).__name__}, not a mapping")
 
     for required in REQUIRED_FIELDS:
         if required not in fm:

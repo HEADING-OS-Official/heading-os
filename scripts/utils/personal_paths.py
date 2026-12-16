@@ -53,7 +53,9 @@ def _registry_archive_re() -> "re.Pattern[str] | None":
     The static shapes above know two layouts; a third one would be followed by
     the registry and missed by them. Imported here, lazily, because the hook
     that calls this runs on every tool call and the resolver is not free. A
-    failure is said on stderr and leaves the static shapes standing.
+    failure is said on stderr and leaves the static shapes standing;
+    `personal_addresses_unresolved` tells the wall when a registry that exists
+    should have answered (HOS-541).
     """
     try:
         from scripts.utils.data_path import data_path
@@ -80,7 +82,9 @@ def personal_home_dir() -> "Path | None":
     """The personal threads' home, resolved, or None when it has no address here.
 
     Lazy for the reason `_registry_archive_re` gives. A failure is said on
-    stderr; the static shapes still guard the pre-C3 spelling.
+    stderr; the static shapes still guard the pre-C3 spelling, and
+    `personal_addresses_unresolved` tells the wall when a registry that exists
+    should have answered (HOS-541).
     """
     try:
         from scripts.utils.data_path import data_path
@@ -106,6 +110,37 @@ def _home_tail() -> "tuple[str, ...]":
               f"({type(exc).__name__}: {exc}); only the static shapes apply",
               file=sys.stderr)
         return ()
+
+
+@functools.lru_cache(maxsize=1)
+def personal_addresses_unresolved() -> "tuple[str, str] | None":
+    """What the registry fails to place, and the registry file, or None.
+
+    HOS-541. `personal_home_dir`, `_home_tail` and `_registry_archive_re` each
+    answer None or `()` when a name does not resolve, and every question built
+    on them then answers "not personal": the wall stood open for the real home
+    with one line on stderr. That silence is right only where there is nothing
+    to guard, a checkout with no data repository or a tree with no registry
+    file, and this function answers None there. Where the registry file exists,
+    or cannot be looked for, it answers `(the names without a usable address,
+    the registry file as a POSIX path)` and the wall refuses on it.
+    """
+    missing = []
+    if not _home_tail():
+        missing.append(repr(PERSONAL_HOME_NAME))
+    if _registry_archive_re() is None:
+        missing.append("'threads-archive'")
+    if not missing:
+        return None
+    names = " and ".join(missing)
+    try:
+        from scripts.utils.data_path import registry_path
+        registry = registry_path().resolve()
+        if not registry.is_file():
+            return None
+    except Exception as exc:  # noqa: BLE001 (said to the caller: unknown counts as present)
+        return (names, f"not found: {type(exc).__name__}: {exc}")
+    return (names, registry.as_posix())
 
 
 def personal_home_fragment() -> "str | None":

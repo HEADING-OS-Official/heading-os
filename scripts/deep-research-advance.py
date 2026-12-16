@@ -44,22 +44,31 @@ from scripts.utils.data_path import data_path
 from scripts.utils.colors import GREEN, YELLOW, RED, RESET  # noqa: E402
 from scripts.utils.proxy_transport import call_model as _proxy_call_model  # noqa: E402
 from scripts.utils.perplexity_client import research as pplx_research  # noqa: E402
-from scripts.utils.council_freshness import probe_proxy  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
+from scripts.utils.remote_models import probe_proxy  # noqa: E402
 from scripts.utils.deep_research_prompts import (  # noqa: E402
     build_decompose_prompt,
     build_reason_prompt,
 )
 
 
-def kimi_reason(prompt, model="k3", temperature=0.3, max_tokens=12000, timeout=180.0,
+# The two roles of the remote models file this script reads (HOS-609).
+REASONER_ROLE = "research-reasoner"
+DEGRADED_ROLE = "research-reasoner-degraded"
+
+
+def kimi_reason(prompt, model=None, temperature=0.3, max_tokens=12000, timeout=180.0,
                 reasoning_effort="max"):
     """Deep-research reasoning via the shared proxy transport (was ollama Kimi).
 
-    Uses k3 at max thinking effort — deep research is the deepest-reasoning caller
-    (2026-07-18 amendment). Kept as a named local shim so the existing call sites
-    read unchanged. Sends a raw prompt (no company coupling) — the privacy boundary
-    the old ollama research transport enforced is preserved here. k3 always thinks
-    and eats budget, so the default max_tokens/timeout are raised."""
+    Uses the research-reasoner role at max thinking effort: deep research is the
+    deepest-reasoning caller (2026-07-18 amendment). Kept as a named local shim
+    so the existing call sites read unchanged. Sends a raw prompt (no company
+    coupling): the privacy boundary the old ollama research transport enforced
+    is preserved here. The reasoner always thinks and eats budget, so the
+    default max_tokens/timeout are raised. `model` None reads the role now."""
+    if not model:
+        model = remote_models.model(REASONER_ROLE)
     return _proxy_call_model(model, prompt, temperature=temperature,
                              max_tokens=max_tokens, timeout=timeout,
                              reasoning_effort=reasoning_effort)
@@ -67,15 +76,17 @@ def kimi_reason(prompt, model="k3", temperature=0.3, max_tokens=12000, timeout=1
 
 def _reason_model_for(catalog):
     """Pick (model, reasoning_effort) for the reasoning phases from the proxy
-    catalog. k3 at max thinking when k3 is on the proxy; when the catalog is
-    known and lacks k3, fall back to kimi-for-coding with no effort so the
-    analysis phase still runs (mirrors /council's k3->kimi-for-coding degrade)
-    instead of dropping to corpus-only. An unreachable catalog (None) stays
-    optimistic on k3 — a real k3 failure is still caught by the phase-level
-    degrade below."""
-    if catalog is not None and "k3" not in catalog:
-        return "kimi-for-coding", None
-    return "k3", "max"
+    catalog. The research-reasoner role at max thinking when its model is on
+    the proxy; when the catalog is known and lacks it, the
+    research-reasoner-degraded role with no effort, so the analysis phase still
+    runs instead of dropping to corpus-only. An unreachable catalog (None)
+    stays optimistic on the reasoner: a real failure is still caught by the
+    phase-level degrade below. Raises remote_models.ModelUnavailable when a
+    role names no usable model (both roles carry on_missing error)."""
+    reasoner = remote_models.model(REASONER_ROLE)
+    if catalog is not None and reasoner not in catalog:
+        return remote_models.model(DEGRADED_ROLE), None
+    return reasoner, "max"
 
 DEFAULT_DEPTH = 4
 MAX_DEPTH = 8
@@ -166,13 +177,26 @@ def run(question: str, depth: int = DEFAULT_DEPTH, critical: bool = False,
         "degraded_reason": "",
     }
 
-    # Choose the reasoning model once: k3/max normally, kimi-for-coding when k3
-    # has dropped off the proxy catalog — so a missing k3 degrades to shallower
-    # analysis rather than to no analysis at all.
-    reason_model, reason_effort = _reason_model_for(probe_proxy())
-    if reason_model != "k3":
-        print(f"{YELLOW}k3 absent from the proxy catalog; reasoning falls back to "
-              f"{reason_model}.{RESET}", file=sys.stderr)
+    # Choose the reasoning model once: the reasoner role at max normally, the
+    # degraded role when the reasoner's model has dropped off the proxy catalog,
+    # so a missing reasoner degrades to shallower analysis rather than to no
+    # analysis at all.
+    catalog = probe_proxy()
+    # The cause of a failed read, taken right after this probe (HOS-604 review
+    # round 3, A7), before anything else can probe again.
+    probe_cause = remote_models._last_probe_cause
+    try:
+        reason_model, reason_effort = _reason_model_for(catalog)
+    except remote_models.ModelUnavailable as e:
+        print(f"{RED}{e.reason}{RESET}", file=sys.stderr)
+        raise SystemExit(3) from e
+    if reason_effort is None:
+        print(f"{YELLOW}the {REASONER_ROLE} model is absent from the proxy catalog; "
+              f"reasoning falls back to {reason_model}.{RESET}", file=sys.stderr)
+    elif catalog is None:
+        print(f"{YELLOW}proxy catalog unreadable "
+              f"({probe_cause or 'unknown cause'}); "
+              f"reasoning stays on {reason_model}.{RESET}", file=sys.stderr)
 
     # Phase 0 — decompose (Kimi). Fall back to the bare question on failure.
     try:

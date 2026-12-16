@@ -124,9 +124,26 @@ class Provider:
     prefixes: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
     required: bool = False
+    # A provider that needs model names, not prefixes, reads them from this list
+    # of the remote models file's `proxy:` section (HOS-609): no name in code.
+    names_from: str | None = None
+
+    def all_names(self) -> tuple[str, ...]:
+        if self.names_from is None:
+            return self.names
+        from scripts.utils import remote_models
+        # An absent key is an empty list; an explicit null is refused like any
+        # other non-list (review round 2, 2:5).
+        listed = remote_models.section("proxy").get(self.names_from, [])
+        if not isinstance(listed, list):
+            # A scalar would be iterated letter by letter (review round 1, 1:18).
+            raise InstallError(f"proxy.{self.names_from} in {remote_models.config_path()} "
+                               f"is not a list of model names")
+        return self.names + tuple(n for n in listed if isinstance(n, str) and n)
 
     def listed(self, models: list[str] | None) -> bool:
-        return any(m.startswith(self.prefixes) or m in self.names for m in models or [])
+        names = self.all_names()
+        return any(m.startswith(self.prefixes) or m in names for m in models or [])
 
 
 # Order is the order they are offered (HOS-307 decisions). Claude is required:
@@ -138,7 +155,7 @@ PROVIDERS = (
     Provider("antigravity", "Google Antigravity (Gemini)", "-antigravity-login", ("gemini-",)),
 )
 KIMI = Provider("kimi", "Kimi (an API key from your Kimi for coding plan)", "",
-                names=("kimi-for-coding", "k3", "k3.1-pro"))
+                names_from="kimi")
 
 
 # ============================================================
@@ -609,10 +626,16 @@ KIMI_USER_AGENT = "KimiCLI/0.77"
 
 
 def _kimi_block(key: str) -> dict:
-    """CLIPROXY.md section 4.3, in the v8 `api-keys.claude` form."""
+    """CLIPROXY.md section 4.3, in the v8 `api-keys.claude` form. The model names are the
+    `proxy.kimi` list of the remote models file; an empty list is refused, never filled in."""
+    names = KIMI.all_names()
+    if not names:
+        raise InstallError("the remote models file lists no Kimi model under proxy.kimi; add the "
+                           "names your Kimi plan serves there (scripts/remote-models.example.yaml), "
+                           "then run this again")
     return {"name": "kimi", "base-url": "https://api.kimi.com/coding",
             "headers": {"User-Agent": KIMI_USER_AGENT}, "keys": [{"api-key": key}],
-            "models": [{"name": n, "alias": n} for n in KIMI.names]}
+            "models": [{"name": n, "alias": n} for n in names]}
 
 
 def config_main(mode: str, config: Path, env_file: Path) -> int:

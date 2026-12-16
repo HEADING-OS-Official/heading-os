@@ -252,7 +252,7 @@ def main() -> None:
         f"The pinned host `{fallback.get('wanted')}` did not answer; this recall "
         f"used `{fallback.get('got')}` instead. Tell the operator in your reply, "
         "at the top, before anything else. Recall results below are still usable "
-        "(both hosts run the same bge-m3 digest), but no INDEX BUILD may run until "
+        "(both hosts run the same embedding model digest), but no INDEX BUILD may run until "
         "the pinned host is back.\n\n"
     ) if fallback else ""
 

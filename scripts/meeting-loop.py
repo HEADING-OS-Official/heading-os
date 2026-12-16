@@ -271,6 +271,7 @@ def _mail_lines(addresses: list[str]) -> dict[str, list[str]]:
         print(f"meeting-loop: exchange-email-cache cannot be named: {exc}", file=sys.stderr)
         return {a: [] for a in addresses}
     order = 0
+    tz = get_default_tz()
     for fname in MAIL_FILES:
         path = cache / fname
         if not path.is_file():
@@ -282,6 +283,13 @@ def _mail_lines(addresses: list[str]) -> dict[str, list[str]]:
             continue
         for lines in mail_sections(text).values():
             when = mail_meta(lines).get("Date", "")
+            # HOS-566 S14.N1: the cache writes the Date text in UTC with no zone marker
+            try:
+                stamp = datetime.strptime(when, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+            except ValueError:
+                stamp = None  # an empty Date shows as "undated", any other unreadable text unchanged
+            if stamp is not None:
+                when = stamp.astimezone(tz).strftime("%Y-%m-%d %H:%M")
             for line in lines:
                 order += 1
                 low = line.casefold()

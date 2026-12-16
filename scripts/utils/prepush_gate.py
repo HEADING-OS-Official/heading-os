@@ -2,9 +2,11 @@
 """What the pre-push gate runs: the whole suite, or the tests this push can reach.
 
 `scripts/run-tests.py --pre-push` calls `decide()` with the ref lines git writes
-to a pre-push hook's stdin, and runs whatever comes back. Nothing else in the
-workspace narrows: a bare `python scripts/run-tests.py`, CI, and the night's full
-run all still run everything.
+to a pre-push hook's stdin, and runs whatever comes back. `--staged` calls
+`decide_staged()` for HELM's merge step and is the only other mode that narrows;
+it never widens, and `decide_staged` says what that leaves out. A bare
+`python scripts/run-tests.py`, CI, and the night's full run all still run
+everything.
 
 WHY THE RANGE COMES FROM STDIN AND NOT FROM `origin/main..HEAD`. Git hands the
 hook one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`, and
@@ -80,6 +82,8 @@ day it stopped working.
     the last full run went red                       the premise is false
     the recorded green is outside the range          it does not cover the remote
     a changed file no route reaches                  day mode could not decide
+    a changed file git no longer tracks              a deletion, or a rename's old side: a
+                                                     test that imported it cannot be found
     day mode raises, or git does                     the selector has no answer
     anything else at all                             the bare `except Exception` below
 
@@ -153,6 +157,9 @@ class Decision:
     changed: list[str] = field(default_factory=list)
     total_tests: int = 0
     notes: list[str] = field(default_factory=list)
+    # `--staged` only: changed files no selection covers. `decide()` never sets
+    # it, so the `--pre-push` result is what it was before the field existed.
+    uncovered: list[str] = field(default_factory=list)
 
 
 def is_null_sha(sha: str) -> bool:
@@ -230,8 +237,13 @@ def _changed_in_range(root: Path, ref: RefUpdate) -> set[str]:
     NET, deliberately. A file touched and reverted inside the range leaves the
     pushed tree byte-identical to the tree CI already ran the whole suite over,
     so there is nothing new to test in it.
+
+    `--no-renames` (HOS-548): with git's default rename detection this listing
+    carried only the NEW name of a renamed file, so the old path, the one an
+    untouched test may still import, never entered the change set.
     """
-    return set(_paths(root, "diff", "--name-only", "-z", ref.remote_sha, ref.local_sha))
+    return set(_paths(root, "diff", "--name-only", "-z", "--no-renames",
+                      ref.remote_sha, ref.local_sha))
 
 
 def _is_ancestor(root: Path, earlier: str, later: str) -> bool:
@@ -346,6 +358,60 @@ def _refuse_unless_tree_matches(root: Path, refs: list[RefUpdate]) -> None:
         )
 
 
+def decide_staged(root: Path) -> Decision:
+    """The tests the staged change can reach, for HELM's merge step (HOS-593).
+
+    After `git merge --no-ff --no-commit <sha>` (the sha `herdr-relay.py
+    --check-merge <branch>` approved, never the branch name) the index differs from HEAD
+    by exactly the merge's change, so this reads that difference and selects
+    with the same `build_index` and `select` that `_decide` uses. There is no
+    second selector.
+
+    IT NEVER WIDENS. Where `_decide` raises `_Widen` (a changed file no route
+    reaches, a changed file git no longer tracks), this keeps the selection it
+    has and lists every such file in `uncovered`, which `run-tests.py` prints as
+    NOT covered by the run. None of the push-range premises apply: there is no
+    remote range, no full-run verdict is asked, and a dirty working tree is not
+    refused. What the run leaves out is therefore everything day mode cannot
+    reach from the staged files (`scripts/utils/day_mode.py` states those
+    bounds) plus the `uncovered` list, and both are said out loud rather than
+    covered by a full run.
+
+    An empty `changed` means nothing is staged; an empty `tests` with a
+    non-empty `changed` means the selection holds no test file. Both come back
+    as data and the caller decides what they exit with. Nothing here catches
+    an exception: a git failure (`DayModeError`) or a selector error reaches
+    the caller, which turns it into its own exit code and never into a
+    fallback.
+
+    `--no-renames`, as `_changed_in_range` does since HOS-548: with rename
+    detection a renamed file lists only its new name, and the old path, the one
+    an untouched test may still import, would never enter the change set.
+    """
+    root = Path(root)
+    changed = sorted(set(_git_z(
+        root, "diff", "--cached", "--name-only", "-z", "--no-renames"
+    )))
+    if not changed:
+        return Decision(full=False, reason="nothing is staged against HEAD")
+
+    index = build_index(root)
+    selection = select(index, changed)
+    uncovered = sorted(set(selection.unknown_changed) | set(selection.undecided))
+    return Decision(
+        full=False,
+        reason=(
+            f"{len(selection.tests)} of {selection.total_tests} test files for "
+            f"{len(selection.changed)} staged file(s)"
+        ),
+        tests=selection.tests,
+        changed=selection.changed,
+        total_tests=selection.total_tests,
+        notes=[f"{route}: {count}" for route, count in selection.by_route().items()],
+        uncovered=uncovered,
+    )
+
+
 def _decide(root: Path, stdin_text: str) -> Decision:
     refs = parse_refs(stdin_text)
 
@@ -384,6 +450,17 @@ def _decide(root: Path, stdin_text: str) -> Decision:
     # not. So the sharper rule would have widened in almost the same cases, for a
     # new mechanism and a second read of every test file. It is not built, and this
     # paragraph is here so the next person does not re-derive it.
+    # HOS-548. A changed path git no longer tracks (a deletion, or a rename's
+    # old side) is `unknown_changed`, not `undecided`, and day mode's own header
+    # says a test that reached it only through an import cannot be found at
+    # all. This gate read only `undecided`, narrowed, and let the push go
+    # without the tests that would have failed on the missing module.
+    if selection.unknown_changed:
+        raise _Widen(
+            f"{len(selection.unknown_changed)} changed file(s) are no longer "
+            f"tracked (deleted or renamed), first {selection.unknown_changed[0]}; "
+            f"a test that imported one cannot be found"
+        )
     if selection.undecided:
         raise _Widen(
             f"day mode could not decide which tests reach "

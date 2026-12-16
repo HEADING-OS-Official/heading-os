@@ -122,8 +122,12 @@ def get_credentials():
 def _configure_session_wal(client, busy_timeout_ms=30000):
     """Set WAL journal mode and busy_timeout on the session's sqlite3 connection.
 
-    WAL allows concurrent reads while writes proceed, preventing 'database is
-    locked' errors between Sentinel, telegram_client.py, and the assistant-inbox reader.
+    WAL lets readers run beside a writer, but never two writers. Telethon
+    commits only in its once-a-minute save, longer than the busy timeout, so
+    a second process sharing the session failed with 'database is locked'
+    (HOS-582). The connection therefore runs in autocommit, and each
+    multi-statement write (the session row, an entity batch) is one short
+    BEGIN IMMEDIATE transaction.
     Monkey-patches _cursor() so pragmas survive connection recycling.
     """
     session = client.session
@@ -135,6 +139,7 @@ def _configure_session_wal(client, busy_timeout_ms=30000):
         if was_none and session._conn is not None:
             session._conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')
             session._conn.execute('PRAGMA journal_mode = WAL')
+            session._conn.isolation_level = None
         return cursor
 
     session._cursor = _patched_cursor
@@ -144,6 +149,24 @@ def _configure_session_wal(client, busy_timeout_ms=30000):
     if conn is not None:
         conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')
         conn.execute('PRAGMA journal_mode = WAL')
+        conn.isolation_level = None
+
+    def _in_transaction(method):
+        def wrapper(*args, **kwargs):
+            session._cursor().close()
+            session._conn.execute('BEGIN IMMEDIATE')
+            try:
+                result = method(*args, **kwargs)
+                session._conn.execute('COMMIT')
+                return result
+            except BaseException:
+                if session._conn.in_transaction:
+                    session._conn.execute('ROLLBACK')
+                raise
+        return wrapper
+
+    session._update_session_table = _in_transaction(session._update_session_table)
+    session.process_entities = _in_transaction(session.process_entities)
 
 
 def ensure_session_dir():

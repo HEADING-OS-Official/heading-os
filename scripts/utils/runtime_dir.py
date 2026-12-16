@@ -96,6 +96,7 @@ from __future__ import annotations
 import contextlib
 import os
 import stat
+import sys
 from pathlib import Path
 
 from scripts.utils.paths import require_outside_engine_clone, require_writable_data_root
@@ -562,8 +563,10 @@ def ensure_store_root(data_root: Path | None = None) -> Path:
     """Create the store root once, private to the owner, with its README; return it.
 
     0700 because the junk includes browser cookies, whole drafted email bodies
-    in the action queue and calendar dumps. Only applied at creation; an
-    operator who loosened it on purpose is not fought.
+    in the action queue and calendar dumps. Applied at creation, and again
+    whenever the root is found with any group or other permission bit set:
+    operator decision 2026-12-09 (HOS-571), which replaces the earlier choice
+    not to fight an owner who had loosened it.
 
     Called by `data_write_dir`, the front door's write operation, before it
     makes a runtime directory, and by nothing that resolves an address: this
@@ -572,6 +575,15 @@ def ensure_store_root(data_root: Path | None = None) -> Path:
     """
     root = runtime_root(data_root)
     if root.is_dir():
+        try:
+            if stat.S_IMODE(os.stat(root).st_mode) & (stat.S_IRWXG | stat.S_IRWXO):
+                os.chmod(root, stat.S_IRWXU)
+        except OSError as exc:
+            # Said, never raised: a writer must not lose its write because the
+            # root's mode could not be changed, and must not read as tightened.
+            print(f"[runtime-dir] the store root {root} is open to other users and "
+                  f"could not be set to owner-only ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
         return root
     root.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):  # a filesystem without POSIX modes; the directory still exists

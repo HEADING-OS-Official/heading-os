@@ -1,7 +1,7 @@
 # Observability Layer - /scrutinize Telemetry
 
 **Consumed by:** `.claude/skills/scrutinize/SKILL.md` (Phase 0, all subsequent phases)
-**Last Updated:** 2026-10-31
+**Last Updated:** 2026-12-13
 
 Langfuse Cloud telemetry contract for /scrutinize. Closes R9 from the 2026-05-27 meta-review. Uses the existing `scripts/utils/observability.py` `@observe` decorator and is fail-closed on sensitivity: telemetry flows only when `SENSITIVE_MODE` is deliberately cleared, so an unset or garbage value keeps tracing off. See `SECURITY-MODEL.md` in the data repository (registry name `spec-docs`).
 
@@ -17,8 +17,8 @@ What is traced today, and only this: every subcommand of `scripts/scrutinize-dis
 | `relentless` | bool | resolved in Phase 0 (`--relentless` flag present) |
 | `iteration` | int (only during --relentless loop) | Phase 4 closure per iteration |
 | `judge_family_rotation` | `split` / `fixed-claude` | resolved per `bias-mitigation.md`, over the three-family roster; the tag name predates the split and is kept so older traces stay comparable |
-| `kimi_model` | model id | `get_model("kimi_reasoning")` at call time, tagged when the k3 side ran; the reasoning pin, never `kimi-for-coding` |
-| `chatgpt_model` | model id | `get_model("chatgpt_reasoning")` at call time, tagged when the ChatGPT side ran; the judge pin, which can move without moving the `chatgpt` council pin |
+| `kimi_model` | model id | `remote_models.model("judge-kimi")` at call time, tagged when the k3 side ran; the reasoning pin, never `kimi-for-coding` |
+| `chatgpt_model` | model id | `remote_models.model("judge-chatgpt")` at call time, tagged when the ChatGPT side ran; the newest gpt-*-astra on the proxy, the same id `chatgpt` resolves to (HELM's design in the HOS-604 round 0 brief, under the operator's instruction of 2026-12-12 to always use the newest Astra); `scripts/models.py set judge-chatgpt.floor=<new>` sets only the fallback used when the proxy list is unreadable |
 | `claude_model` | model id | the running session's model, whatever it is - never a pin this skill carries |
 
 ## Per-phase span metadata

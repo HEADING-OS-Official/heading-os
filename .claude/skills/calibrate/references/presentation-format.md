@@ -22,10 +22,10 @@ and grammar table live here.
 ═══ SETTINGS ({S} items) ═══
 {...}
 
-═══ SKILLS ({K} items, private) ═══
+═══ SKILLS ({K} items, proposal, queued) ═══
 {...}
 
-═══ RULES ({R} items, private) ═══
+═══ RULES ({R} items, proposal, queued) ═══
 {...}
 
 ═══ ENGINE REVIEW QUEUE ({C} items, NOT auto-applied) ═══
@@ -51,5 +51,5 @@ grammar reminder.
 | `apply all except 3, 5` | apply all except those numbers |
 | `apply 1, 3, 5` | apply only those numbers |
 | `show diff 4` | display the proposed diff for item 4 inline, then loop back to this prompt |
-| `cancel` | exit Phase 4 without applying, no file written, no commit |
+| `cancel` | exit Phase 4 without applying; nothing written |
 | anything else | re-prompt with grammar reminder |

@@ -1008,7 +1008,18 @@ def _caller_frames(limit=8):
     import sys as _sys
 
     engine = str(Path(__file__).resolve().parents[2])
-    venv = str(Path(engine) / ".venv")
+    venv = str(Path(engine) / ".venv") + os.sep
+    # HOS-550: code kept in the data repository is workspace code too, from
+    # every checkout. It was only ever seen where the data repository's path
+    # begins with the checkout's own path as a STRING (a main clone named as a
+    # prefix of its data repository); a yard's path does not, and nor does a
+    # main clone named otherwise, so there an untracked script kept in the data
+    # repository (its scratch folder included) was no caller at all, and the
+    # write it made was allowed and only logged. The structural root, never the
+    # environment, for the reason `_structural_overlay_root` gives. None on a
+    # clone with no data repository beside it, which changes nothing there.
+    overlay = _structural_overlay_root()
+    data_repo = None if overlay is None else f"{overlay}{os.sep}"
 
     frames, caller = [], None
     frame = _sys._getframe(1)
@@ -1020,7 +1031,8 @@ def _caller_frames(limit=8):
             entry = f"{name}:{frame.f_lineno}:{frame.f_code.co_name}"
             frames.append(entry)
             if caller is None and not synthetic \
-                    and absolute.startswith(engine) \
+                    and (absolute.startswith(engine)
+                         or (data_repo is not None and absolute.startswith(data_repo))) \
                     and not absolute.startswith(venv):
                 caller = entry
         frame = frame.f_back
@@ -1158,6 +1170,39 @@ def _refuse_overlay_path(target, verb, dir_fd=None):
     raise OverlayWriteRefused(_refusal_message(text, verb))
 
 
+def _in_watched_overlay(target):
+    """Whether a path's own spelling lies under a watched root. False for what is no path."""
+    try:
+        text = os.fspath(target)
+    except TypeError:
+        return False
+    if isinstance(text, bytes):
+        text = os.fsdecode(text)
+    return any(prefix in text for prefix in _OVERLAY_PREFIXES)
+
+
+def _refuse_move(src, dst, verb, kwargs):
+    """The two questions of a rename or a replace: where it lands, then what it takes away.
+
+    HOS-571. Only the destination was asked, so a record could be moved out
+    of the watched data area by a caller that could not have removed it. A
+    move INSIDE the area is judged once, by its destination, which keeps the
+    atomic write (a temporary file renamed over its target) at one journal
+    line. Each side is judged where its descriptor puts it (HOS-576: a
+    destination named by `dst_dir_fd` and a relative name was not, so a move
+    into the area landed unrefused). A relative name with no descriptor names
+    nothing a prefix test can see, on either side.
+    """
+    src_fd, dst_fd = kwargs.get("src_dir_fd"), kwargs.get("dst_dir_fd")
+    _refuse_overlay_path(dst, verb, dir_fd=dst_fd)
+    src_at = _resolve_dir_fd_path(src, src_fd)
+    dst_at = _resolve_dir_fd_path(dst, dst_fd)
+    if src_at is not _DIR_FD_UNRESOLVED and dst_at is not _DIR_FD_UNRESOLVED \
+            and _in_watched_overlay(src_at) and _in_watched_overlay(dst_at):
+        return
+    _refuse_overlay_path(src, "move a record out of", dir_fd=src_fd)
+
+
 # The three spellings `sys.argv[0]` takes when the program the interpreter is
 # running was never written down: `-` for `python - <<'PY'` and for anything
 # piped in with an argument after it, `-c` for `python -c '...'`, and the empty
@@ -1217,6 +1262,16 @@ def _under_live_overlay(text):
 # nothing", which must not read as "nothing is tracked, refuse everything".
 _TRACKED = None
 
+# When the listing in `_TRACKED` is PARTIAL (one repository answered, the
+# other did not), the monotonic moment it was taken; None when it is
+# complete or not taken. A partial listing is asked again once it is this
+# many seconds old (HOS-571). The interval is a chosen value, not a
+# measurement: a repository that keeps failing costs one listing pair per
+# interval rather than one per write, and a passing failure is gone within
+# seconds rather than at the end of the process.
+_TRACKED_PARTIAL_AT = None
+_TRACKED_RETRY_SECONDS = 5.0
+
 
 def _tracked_in(repo):
     """`git ls-files` for one repo, absolute paths, or None when it cannot be asked."""
@@ -1274,10 +1329,15 @@ def tracked_workspace_files(refresh=False):
     a guard that cannot tell tracked from untracked must not refuse the
     operator's own tools because git was unavailable. A partial answer (one repo
     readable, the other not) is returned as the partial union rather than None,
-    because refusing to answer would disarm the half that did work.
+    because refusing to answer would disarm the half that did work. It is
+    kept for `_TRACKED_RETRY_SECONDS` and then asked again (HOS-571): kept for
+    the life of the process, one failed listing made every tracked writer of
+    the repository that did not answer read as untracked until restart.
     """
-    global _TRACKED
-    if _TRACKED is not None and not refresh:
+    global _TRACKED, _TRACKED_PARTIAL_AT
+    retry_due = (_TRACKED_PARTIAL_AT is not None
+                 and time.monotonic() - _TRACKED_PARTIAL_AT >= _TRACKED_RETRY_SECONDS)
+    if _TRACKED is not None and not refresh and not retry_due:
         return _TRACKED
 
     repos = [Path(__file__).resolve().parents[2]]
@@ -1285,16 +1345,21 @@ def tracked_workspace_files(refresh=False):
     if overlay is not None and (overlay / ".git").exists():
         repos.append(overlay)
 
-    union, any_answer = set(), False
+    union, answered = set(), 0
     for repo in repos:
         found = _tracked_in(repo)
         if found is None:
             continue
-        any_answer = True
+        answered += 1
         union |= found
-    if not any_answer:
-        return None
+    if not answered:
+        # Nothing new was learned. An earlier partial listing stays in force
+        # and waits one more interval; with none, the answer is None as before.
+        if _TRACKED is not None:
+            _TRACKED_PARTIAL_AT = time.monotonic()
+        return _TRACKED
     _TRACKED = frozenset(union)
+    _TRACKED_PARTIAL_AT = time.monotonic() if answered < len(repos) else None
     return _TRACKED
 
 
@@ -1390,7 +1455,10 @@ def _spawn_is_inward(argv):
     program = os.path.basename(argv[0]).lower()
     if program in ("gh", "gh.exe"):
         return len(words) > 1 and words[1] in _INWARD_SUBCOMMANDS
-    return words[0] in _INWARD_SUBCOMMANDS
+    if program in ("git", "git.exe"):
+        return words[0] in _INWARD_SUBCOMMANDS
+    # Neither: no verb this rule knows, so refused, as the docstring says.
+    return False
 
 
 def _spawn_argv(cmd):
@@ -1412,6 +1480,14 @@ def _spawn_argv(cmd):
             out.append(os.fsdecode(text) if isinstance(text, bytes) else text)
         return out
     return None
+
+
+def _spawn_command(args, kwargs):
+    """The command a `Popen(...)` call names: its first positional argument, or `args=` by keyword.
+
+    None when the call names none; `Popen` then raises its own error.
+    """
+    return args[0] if args else kwargs.get("args")
 
 
 def _refuse_foreign_spawn(cmd, kwargs):
@@ -1692,11 +1768,11 @@ def _install_overlay_write_guard():
         return real_open(file, mode, *args, **kwargs)
 
     def guarded_replace(src, dst, *args, **kwargs):
-        _refuse_overlay_path(dst, "replace")
+        _refuse_move(src, dst, "replace", kwargs)
         return real_replace(src, dst, *args, **kwargs)
 
     def guarded_rename(src, dst, *args, **kwargs):
-        _refuse_overlay_path(dst, "rename onto")
+        _refuse_move(src, dst, "rename onto", kwargs)
         return real_rename(src, dst, *args, **kwargs)
 
     # `dir_fd` is keyword-only on all five primitives that take it, so reading it
@@ -1824,15 +1900,16 @@ def _install_overlay_write_guard():
     # `Path.touch` reaching `os.open` rather than `builtins.open`.
     class _GuardedPopen(real_sp_popen):
         def __init__(self, *args, **kwargs):
-            if args:
+            cmd = _spawn_command(args, kwargs)
+            if cmd is not None:
                 # REFUSAL FIRST, and OUTSIDE `_record_spawn`. That function
                 # swallows every exception on purpose, because a diagnostic must
                 # never break a run; a refusal raised inside it would be
                 # swallowed too and the wall would be a wall that never says no.
                 # This is the only line in this class that can raise, and it
                 # raises BEFORE the child exists rather than after.
-                _refuse_foreign_spawn(args[0], kwargs)
-                _record_spawn(args[0], kwargs)
+                _refuse_foreign_spawn(cmd, kwargs)
+                _record_spawn(cmd, kwargs)
             super().__init__(*args, **kwargs)
 
     os.open = guarded_os_open

@@ -279,8 +279,31 @@ def _rank(t: Taint | None) -> int:
     return 1
 
 
+def _refusable(t: Taint) -> bool:
+    """Would the report refuse a write through this rooted path as it stands?
+
+    Asked of `offending` itself, on a site with no file, so no exemption row
+    can match and the answer is the path's own.
+    """
+    chain = inside_overlay(t.root, t.chain)
+    if chain is None:
+        return False
+    return bool(offending([WriteSite("", 0, "", t.root, chain, t.sanctioned)]))
+
+
 def _worse(a: Taint | None, b: Taint | None) -> Taint | None:
-    """Of two branches, the one a refusal would care about."""
+    """Of two branches, the one a refusal would care about.
+
+    Two rooted paths are first asked the report's own question (HOS-548): the
+    rank below never looked at the chain, so of two rooted paths bound to one
+    name the FIRST won, and a junk path named second was never judged. Only one
+    of the two is kept, as before: of two paths the report would both refuse,
+    the second is seen once the first is repaired.
+    """
+    if a is not None and b is not None and a != b and a.rooted and b.rooted:
+        first, second = _refusable(a), _refusable(b)
+        if first != second:
+            return a if first else b
     return a if _rank(a) >= _rank(b) else b
 
 
@@ -576,8 +599,28 @@ def _first_arg(node: ast.Call, index: int = 0, keyword: str | None = None) -> as
 
 def _argument_for(node: ast.Call, info: FnInfo, param: str, env: Env) -> Taint | None:
     """The taint the caller passes for `param`, or the parameter's default."""
-    if param in info.params:
-        index = info.params.index(param)
+    params = info.params
+    receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+    # HOS-548. A method's own parameter list starts with `self` (or `cls`), and
+    # a call through an instance or a class does not pass it: for
+    # `def _write(self, path, data)` the call `self._write(p, d)` carries `path`
+    # at position 0, and counting `self` read `d` instead. The list is kept as
+    # written for a module alias (`mod.fn(...)`) and for the explicit form,
+    # where the instance IS the first argument: `Base.method(self, ...)`, and
+    # an instance method called through its class with an instance of any
+    # name, `Base.method(obj, ...)`. Nothing in a call says whether a plain
+    # name holds a class or an instance, so a receiver is taken for a class
+    # when its name starts with a capital letter, as this tree spells classes.
+    explicit = bool(params) and bool(node.args) and isinstance(node.args[0], ast.Name) \
+        and node.args[0].id == params[0]
+    through_class = bool(params) and params[0] == "self" \
+        and isinstance(receiver, ast.Name) and receiver.id[:1].isupper()
+    if params and params[0] in ("self", "cls") and receiver is not None \
+            and not (isinstance(receiver, ast.Name) and receiver.id in env.modules) \
+            and not explicit and not through_class:
+        params = params[1:]
+    if param in params:
+        index = params.index(param)
         expr = _first_arg(node, index, param)
     else:
         expr = _first_arg(node, 99, param)

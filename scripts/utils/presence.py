@@ -44,9 +44,12 @@ or `send`. Only an absence that has ended starts a grace. `preview` answers the
 same without writing, for a dry run. Only the
 resources in `EXTERNAL_RESOURCES` are gated; every other one is `send`. Every
 outcome on a listed resource writes a record in `held-alerts.json`, which is
-both the hold queue and the marker that one failure was already reported.
-`release_due(now)` sends every held record past its deadline that is still
-failing, labelled with the absence, and marks the resolved ones.
+both the hold queue and the marker that one failure was already reported. A
+`held-alerts.json` or `failing.json` that cannot be read is moved into
+`.quarantine/` beside it and a fresh one is started; a failure met at that
+moment is sent at once. `release_due(now)` sends every held record past its
+deadline that is still failing, labelled with the absence, and marks the
+resolved ones.
 
 Every function here may raise; the callers (the watchdog, ops-radar, the
 unit-failure alert and the checks) catch at the call site and log, so a broken
@@ -67,6 +70,7 @@ from urllib.parse import urlsplit
 
 from scripts.utils.checkpoint_paths import file_lock
 from scripts.utils.data_path import data_path, data_write_dir
+from scripts.utils.quarantine import quarantine_file, quarantine_ref
 from scripts.utils.timeparse import parse_iso
 from scripts.watchdog_core import (RESUME_GAP_S, RESUME_GRACE_S, SystemdReader,
                                    SystemdUnreadable, parse_systemd_ts)
@@ -733,9 +737,25 @@ def gate(resource: str, failed_since: datetime, now: datetime, *, level: str = "
             logger.warning("presence: %s lock not held; %s sent without a record", path.name, name)
             return Decision("send")
         held = _load_json(path)
-        if held is None:
-            held = {}
         key = _key(name, failed_since)
+        if held is None:
+            # HOS-573: a damaged file is moved aside whole, never written over;
+            # writing it back erased every other held alert. This alert goes out
+            # now, the loud direction, and is recorded as sent in a fresh file.
+            try:
+                wreck = quarantine_file(path)
+            except OSError as exc:
+                logger.warning("presence: %s is damaged and could not be moved aside (%s); "
+                               "%s sent without a record", path.name, exc, name)
+                return Decision("send")
+            logger.warning("presence: %s was damaged; moved to %s, started fresh, %s sent now",
+                           path.name, quarantine_ref(wreck), name)
+            rec = {"resource": name, "failed_since": _iso(failed_since), "level": level,
+                   "summary": summary, "detail": detail, "source": source, "channel": channel,
+                   "heading": heading, "label": "", "window": None, "state": "sent",
+                   "held_at": None, "deadline": None, "closed_at": _iso(now)}
+            _write_json_atomic(path, {key: rec})
+            return Decision("send", record=rec)
         existing = _reported(held, key)
         if existing is not None:
             # `seen_at` keeps the unit-failure alert's marker current on a
@@ -802,6 +822,21 @@ def mark_failing(resource: str, now: datetime) -> datetime:
     with file_lock(path.with_name(path.name + ".lock"), label="presence") as locked:
         data = _load_json(path)
         if data is None:
+            if not locked:
+                # Never moved or written unlocked; the next call repairs it.
+                logger.warning("presence: %s is damaged and its lock is not held; %s not stored",
+                               path.name, name)
+                return _aware(now)
+            # HOS-573: a damaged file is moved aside whole, never written over;
+            # writing it back erased every other resource's clock.
+            try:
+                wreck = quarantine_file(path)
+            except OSError as exc:
+                logger.warning("presence: %s is damaged and could not be moved aside (%s); "
+                               "%s not stored", path.name, exc, name)
+                return _aware(now)
+            logger.warning("presence: %s was damaged; moved to %s, clocks started fresh",
+                           path.name, quarantine_ref(wreck))
             data = {}
         since = parse_iso(data.get(name))
         if since is None:

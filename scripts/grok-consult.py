@@ -10,13 +10,17 @@ and transcript persistence.
 Transport, auth, retry, and error classification all live in proxy_transport.call_model;
 this module is a thin delegate that owns only the Grok-specific prompt/CLI surface.
 
-Update DEFAULT_MODEL when xAI ships a new flagship model (via
-config/council-models.json, see scripts/council-models.py --set).
+The model is the role council-grok of the remote models file (registry name
+`remote-models`), resolved when the call is made, never at import: --help
+makes no proxy probe (HOS-609). `--role` names another role, and `--model` an
+explicit id, which a private role still puts through the trust check
+(remote_models.assert_trusted) before it is sent. Change the role's model
+with scripts/models.py set council-grok=<id>.
 
 Usage:
   python scripts/grok-consult.py --mode independent --question "..." [--context "..."]
   python scripts/grok-consult.py --mode critique    --draft "..."    [--context "..."]
-  python scripts/grok-consult.py --mode independent --question "..." --model grok-4.5
+  python scripts/grok-consult.py --mode independent --question "..." --role council-grok
 
 The parser and the exit-code contract (0 ok, 2 argument error or missing key,
 3 API call failed) are shared with the other wrappers in
@@ -38,17 +42,18 @@ from scripts.lib.council_cli import (  # noqa: E402
     DEFAULT_MAX_TOKENS,
     DEFAULT_TEMPERATURE,
 )
-from scripts.utils.council_models import get_model  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
 from scripts.utils.proxy_transport import call_model  # noqa: E402
 
 # ============================================================
 # Configuration
 # ============================================================
 
-# Resolved from config/council-models.json (single source of truth). Bump the
-# pin with: python scripts/council-models.py --set grok=<new>. Falls back to the
-# baseline in scripts/utils/council_models.py if the config is missing.
-DEFAULT_MODEL = get_model("grok")
+# The model is resolved when the call is made (`consult_grok` with model None),
+# never at import, as in chatgpt-consult.py (HOS-609): the role council-grok
+# of the remote models file names it. --help shows the default as None.
+DEFAULT_MODEL = None
+DEFAULT_ROLE = "council-grok"
 
 
 # ============================================================
@@ -57,18 +62,23 @@ DEFAULT_MODEL = get_model("grok")
 
 def consult_grok(
     prompt: str,
-    model: str = DEFAULT_MODEL,
+    model: Optional[str] = DEFAULT_MODEL,
     temperature: float = DEFAULT_TEMPERATURE,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     timeout: Optional[float] = None,
+    *,
+    role: str = DEFAULT_ROLE,
 ) -> str:
     """Send the council prompt to Grok through the proxy; return the answer text.
 
     `timeout` overrides the proxy socket timeout (seconds). Leave None to inherit
-    proxy_transport.DEFAULT_TIMEOUT. grok-4.5 is a thinking model, so a large
+    proxy_transport.DEFAULT_TIMEOUT. The Grok model thinks, so a large
     critique can exceed the default in the reasoning phase, and the truncation
     error the transport raises tells the operator to raise this exact flag.
     """
+    # An empty --model "" is no model (HOS-609 final round, CR3). Any role but
+    # this wrapper's own is checked as private (review round 1, 1:7).
+    model = remote_models.consult_model(model, role, default_role=DEFAULT_ROLE)
     kwargs = {"temperature": temperature, "max_tokens": max_tokens}
     if timeout is not None:
         kwargs["timeout"] = timeout
@@ -83,7 +93,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse CLI arguments and validate mode-specific requirements."""
     return council_cli.parse_args(
         argv, prog="grok-consult.py", voice="Grok",
-        default_model=DEFAULT_MODEL, timeout_subject="grok-4.5 critique")
+        default_model=DEFAULT_MODEL, default_role=DEFAULT_ROLE, timeout_subject="Grok critique")
 
 
 def main(argv: Optional[list[str]] = None) -> int:

@@ -90,6 +90,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from scripts.utils.engine_guard import scan_engine_repo
+from scripts.utils.paths import is_engine_tree
 from scripts.utils.stream_safe import safe_for_stream
 from scripts.utils.supervise import run_supervised
 from scripts.utils.user_agent import user_agent
@@ -409,9 +410,15 @@ def remote_objection(repo, *, token: Optional[str] = None,
             f"WARNING: could not resolve the workspace roots, so the offline "
             f"remote check did not run for {Path(repo).name}. Reason: {exc}"))
         return None
-    if data == engine:
+    if data == engine and not is_engine_tree(engine):
         # Pre-cutover single repository: one repo, one remote, nothing to
         # compare. Comparing it to itself would refuse every backup.
+        #
+        # Not when the tree is an engine checkout (HOS-548). Its data root
+        # equals it only when HEADING_OS_DATA names it, and this return then
+        # let every OTHER repository through unjudged; an engine checkout
+        # itself has already left above, through `_is_split_engine`. Such a
+        # repository is now compared with the engine's remotes like any other.
         return None
 
     urls = _push_urls(repo, remote, env=env)

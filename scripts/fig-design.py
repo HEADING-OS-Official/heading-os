@@ -119,14 +119,31 @@ def slug(s: str) -> str:
 
 
 def split_parts(doc, n) -> list:
+    """The parts a wide node is rendered as: its sizable visible children, level by level.
+
+    A part wider than SPLIT_WIDTH is replaced by its children that are visible
+    and at least SPLIT_MIN_CHILD wide. A wide part with no such child is kept
+    and rendered whole, with one line on stderr (HOS-536: before it, such a
+    part was dropped, so `render` wrote no file for it and still exited 0).
+    """
     parts = [n]
+    whole = set()  # id() of the wide parts that have nothing to split into
     rounds = 0
-    while any(p["size"]["x"] > SPLIT_WIDTH for p in parts) and rounds < MAX_SPLIT_ROUNDS:
+    while (any(p["size"]["x"] > SPLIT_WIDTH and id(p) not in whole for p in parts)
+           and rounds < MAX_SPLIT_ROUNDS):
         nxt = []
         for p in parts:
-            if p["size"]["x"] > SPLIT_WIDTH:
-                nxt += [c for c in doc.kids.get(K(p["guid"]), [])
+            if p["size"]["x"] > SPLIT_WIDTH and id(p) not in whole:
+                kids = [c for c in doc.kids.get(K(p["guid"]), [])
                         if c.get("size", {}).get("x", 0) >= SPLIT_MIN_CHILD and c.get("visible", True)]
+                if kids:
+                    nxt += kids
+                else:
+                    whole.add(id(p))
+                    nxt.append(p)
+                    print(f"fig-design: {p.get('name', '')!r} is {round(p['size']['x'])} wide (over {SPLIT_WIDTH}) "
+                          f"and has no visible child at least {SPLIT_MIN_CHILD} wide; rendered whole",
+                          file=sys.stderr)
             else:
                 nxt.append(p)
         parts = nxt

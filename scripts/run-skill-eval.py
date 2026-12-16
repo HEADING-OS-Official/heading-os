@@ -390,8 +390,8 @@ def call_skill(system_prompt: str, user_input: str, model: str) -> tuple[str, di
 
 # Family used when a skill does not declare its own (e.g. content skills). A
 # family, never a version: `claude_models.latest` turns it into today's newest
-# release, so a new Haiku reaches the eval harness without a code edit.
-DEFAULT_FAMILY = "haiku"
+# release, so a new Sonnet reaches the eval harness without a code edit.
+DEFAULT_FAMILY = "sonnet"
 
 
 def resolve_model(frontmatter: dict, override: str | None) -> str:

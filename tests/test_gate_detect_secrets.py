@@ -41,6 +41,7 @@ import ast
 import base64
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -198,11 +199,15 @@ def test_the_places_the_gate_stops_looking_have_not_grown(hook):
     Every alternative in `exclude` is a path the gate does not read. Shrinking
     the list widens coverage and needs no permission here; growing it narrows
     coverage and must be a deliberate edit to this number with a reason written
-    beside the new entry in the config.
+    beside the new entry in the config. Counted per `|`-separated alternative,
+    not per line, so a second exclusion written on an existing line counts
+    (HOS-566). An exclusion passed through the hook's `args` or the baseline's
+    filters is not read here.
     """
     block = hook.get("exclude") or ""
-    alternatives = [line.strip().rstrip("|") for line in block.splitlines()
-                    if line.strip() and line.strip() not in ("(?x)^(", ")$")]
+    alternatives = [alt for line in block.splitlines()
+                    if line.strip() and line.strip() not in ("(?x)^(", ")$")
+                    for alt in re.split(r"(?<!\\)\|", line.strip()) if alt]
     assert 0 < len(alternatives) <= EXCLUSION_CEILING, (
         f"the exclusion block holds {len(alternatives)} alternatives against the "
         f"ceiling of {EXCLUSION_CEILING}, each with its reason in the config. "

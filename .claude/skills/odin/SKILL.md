@@ -1,19 +1,6 @@
 ---
 name: odin
-description: >
-  Odin - personal AI advisor with persistent knowledge brain.
-  Ingests books, articles, videos, documents. Builds principles
-  and positions. Gives referenced advice prioritizing learned
-  knowledge. Nine modes: learn (ingest material), consult (give advice),
-  reflect (review brain), recall (query brain), teach (direct learning),
-  log (record an episode - something that happened), collect (scan
-  business threads + captured comms for episodes you forgot to log),
-  compile (unified linting across brain and ZK),
-  skill-proposal (propose a reflection-derived how-to principle as a checklist step in a target skill - proposal only).
-  Triggers on "Odin" as name/address, "ask Odin", "what would Odin say",
-  "/odin". DO NOT trigger on "odin" as the Russian numeral "one" in
-  phrases like "odin variant" or "another one". Only trigger when used
-  as a proper name or form of address.
+description: "Odin, the personal advisor with a persistent knowledge brain. Nine modes: learn, consult, reflect, recall, teach, log, collect, compile, skill-proposal. Triggers on \"Odin\" as a name or form of address, \"ask Odin\", \"what would Odin say\", \"/odin\". DO NOT trigger on \"odin\" as the Russian numeral \"one\", as in \"odin variant\" or \"another one\"."
 argument-hint: "[learn|consult|recall|reflect [--propose]|teach|log|collect|compile|skill-proposal] [source or question]"
 allowed-tools: "Read, Write, Edit, Grep, Glob, Bash, Agent, WebFetch, WebSearch"
 metadata:
@@ -65,16 +52,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Odin - Virtual Advisor
 

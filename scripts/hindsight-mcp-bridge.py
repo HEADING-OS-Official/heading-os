@@ -48,6 +48,8 @@ WHAT A FAILED CALL SAYS, because a retry is where a memory gets written twice.
   also takes `update_mode`, a free string whose other values were not read, so
   any value but "replace" is treated as not idempotent. That narrowing is this
   script's own inference, not a documented fact.
+  When that replay fails without being executed, the answer is still outcome
+  unknown: "not executed" would be true of the replay only (HOS-570).
 
 The read-only set below is a list, not the tools' `readOnlyHint`: an annotation is
 the server describing itself, and whether a replay is safe is not a thing to take on
@@ -284,6 +286,10 @@ def load_headers(path: str) -> dict[str, str]:
         if not isinstance(key, str) or not isinstance(value, str) or not key \
                 or any(c in key for c in ":\r\n \t") or "\r" in value or "\n" in value:
             raise UpstreamError("not_sent", "header file holds a malformed header")
+        # http.client encodes names as ASCII and values as Latin-1 inside
+        # `conn.request`; refused here, where nothing has been sent.
+        if not key.isascii() or any(ord(c) > 0xFF for c in value):
+            raise UpstreamError("not_sent", "header file holds a header http.client cannot encode")
         if key.lower() in _RESERVED_HEADERS:
             log(f"header file sets {key}, which the bridge owns; ignored")
             continue
@@ -1118,14 +1124,15 @@ class Bridge:
             self._finish(p, error=(ERR_INVALID_PARAMS, f"the server no longer offers the tool {tool}"))
             return
         replayed = False
+        unknown = False  # set once a first attempt with an unknown outcome is replayed
         while True:
             if p.cancelled:
                 return
             try:
                 gen = self.upstream.ensure_ready()
             except UpstreamError as exc:
-                self._finish(p, error=(ERR_NOT_EXECUTED,
-                                       f"memory server unreachable ({exc.detail}); not executed, safe to retry"))
+                self._finish(p, error=self._unsent(tool, unknown, f"memory server unreachable ({exc.detail})",
+                                                   "not executed, safe to retry"))
                 return
             uid = self.upstream.next_id()
             with self._lock:
@@ -1147,22 +1154,36 @@ class Bridge:
                     self.upstream.invalidate_session(gen)
                     continue
                 if exc.kind == "not_sent":
-                    self._finish(p, error=(ERR_NOT_EXECUTED, f"{exc.detail}; not executed, safe to retry"))
+                    self._finish(p, error=self._unsent(tool, unknown, exc.detail, "not executed, safe to retry"))
                     return
                 if exc.kind == "ambiguous" and not replayed and replaces_document(tool, params):
                     left = deadline - time.monotonic()
                     if left > 0 and self.upstream.wait_ready(min(left, self.replay_wait_s)):
                         replayed = True
+                        unknown = True
                         log(f"replaying {tool} with a document_id after an unknown outcome")
                         continue
                 if exc.kind == "ambiguous":
                     self._finish(p, error=(ERR_OUTCOME_UNKNOWN, f"{exc.detail}; {self._unknown_advice(tool)}"))
                     return
-                self._finish(p, error=(ERR_NOT_EXECUTED, f"{exc.detail}; not executed"))
+                self._finish(p, error=self._unsent(tool, unknown, exc.detail, "not executed"))
                 return
             debug(f"call {tool} upstream id {uid}: answered in {time.monotonic() - started:.1f} s")
             self._finish(p, reply=reply)
             return
+
+    def _unsent(self, tool: str | None, unknown: bool, detail: str, tail: str) -> tuple:
+        """The error for an attempt that was not executed.
+
+        After a replay that followed an unknown outcome, "not executed" is true of
+        the replay only: the first attempt may have been executed, so the answer
+        is the unknown-outcome error and says so (HOS-570).
+        """
+        if unknown:
+            return (ERR_OUTCOME_UNKNOWN,
+                    f"{detail}; the replay was not executed, but the first attempt got no answer. "
+                    f"{self._unknown_advice(tool)}")
+        return (ERR_NOT_EXECUTED, f"{detail}; {tail}")
 
     @staticmethod
     def _unknown_advice(tool: str | None) -> str:
@@ -1620,6 +1641,21 @@ def _st_wait(pred, timeout: float = 10.0) -> bool:
     return bool(pred())
 
 
+def _st_assert_no_traceback(err: str, tail: int) -> None:
+    """Fail when the bridge's stderr holds a traceback.
+
+    With tail > 0 the message carries the last `tail` characters of stderr; with
+    tail == 0 only the count of traceback lines, so a live run against the real
+    endpoint prints no stderr text (it may carry the real host or payload).
+    """
+    if "Traceback" not in err:
+        return
+    if tail > 0:
+        raise AssertionError(f"traceback in the log:\n{err[-tail:]}")
+    n = sum("Traceback" in line for line in err.splitlines())
+    raise AssertionError(f"traceback in the log: {n} line(s)")
+
+
 class _StBridge:
     """The bridge as Claude Code runs it: a child process on stdio."""
 
@@ -1733,7 +1769,7 @@ class _StBridge:
         err = "".join(self.stderr)
         assert "st-key-7f3a" not in err, "the key reached the log"
         assert _ST_MARKER not in err, "a payload reached the log"
-        assert "Traceback" not in err, f"traceback in the log:\n{err[-1500:]}"
+        _st_assert_no_traceback(err, 1500)
 
 
 class _StHarness:
@@ -2185,7 +2221,7 @@ def _st_live(url: str, headers_file: str) -> None:
             print(json.dumps({"live_tools": len(names), "recall": "ok"}))
         finally:
             b.close()
-        b.stderr = [line for line in b.stderr if "Traceback" in line]
+        _st_assert_no_traceback("".join(b.stderr), 0)
         for line in b.lines:
             json.loads(line)
 

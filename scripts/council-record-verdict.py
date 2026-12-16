@@ -21,7 +21,7 @@ Choice values: claude | gemini | grok | kimi | chatgpt | mix | reject
 - reject: none of the answers moved the decision; used something else
 
 The list is not maintained here: `--choice` accepts
-`scripts.utils.council_models.VERDICT_CHOICES`, which is the council roster plus
+`scripts.utils.remote_models.VERDICT_CHOICES`, which is the council roster plus
 claude, mix and reject. Run `python scripts/council-record-verdict.py --help` for
 the set this build actually accepts.
 
@@ -48,7 +48,7 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
 from scripts.utils.colors import GREEN, RESET, YELLOW  # noqa: E402
-from scripts.utils.council_models import VERDICT_CHOICES  # noqa: E402
+from scripts.utils.remote_models import VERDICT_CHOICES  # noqa: E402
 from scripts.utils.jsonl_lines import jsonl_lines  # noqa: E402
 from scripts.utils.data_path import data_path  # noqa: E402
 
@@ -93,7 +93,7 @@ def verdicts_path() -> Path:
     """
     return data_path('council-verdicts')
 # One vocabulary, derived from the council roster in
-# `scripts/utils/council_models.py` and shared with argparse, the tally and
+# `scripts/utils/remote_models.py` and shared with argparse, the tally and
 # `scripts/council-aggregate.py`, so a new voice needs no edit here.
 VALID_CHOICES = VERDICT_CHOICES
 

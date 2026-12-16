@@ -4,9 +4,13 @@ canonical data-root auto-memory.
 
 RETIRED 2026-12-03 (HOS-472): registered in no platform settings template any
 more. Sessions load the shared store through autoMemoryDirectory, and this
-hook's two-way copy resurrected deleted or renamed records. The file is kept for
-`scripts/memory.py reconcile` CLI use; the memory index itself is now held to
-its contract by `.claude/hooks/memory-index-contract.py`.
+hook's two-way copy resurrected deleted or renamed records. The command line
+mode (`--native DIR --canonical DIR`) and `scripts/memory.py reconcile`, which
+ran it, were withdrawn under HOS-570 for the same reason: both still copied a
+removed record back, with no gate. The file itself is kept because
+`tests/test_yard_containment.py` holds the stdin mode to its data-root gate;
+the memory index is held to its contract by
+`.claude/hooks/memory-index-contract.py`.
 
 Why this exists
 ---------------
@@ -49,8 +53,8 @@ Usage:
     # transcript_path, canonical from get_data_root()):
     python3 .claude/hooks/memory-reconcile.py
 
-    # CLI (explicit dirs -- used for one-off cutover seeding and tests):
-    python3 .claude/hooks/memory-reconcile.py --native DIR --canonical DIR [--quiet]
+    # The explicit-directory mode (--native DIR --canonical DIR) is withdrawn
+    # (HOS-570): either flag is refused with exit code 2 before anything is read.
 """
 import argparse
 import contextlib
@@ -287,82 +291,78 @@ def _native_from_hook(data: dict) -> Path | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Reconcile native harness memory with canonical data auto-memory.")
-    ap.add_argument("--native", help="native harness memory dir (CLI mode)")
-    ap.add_argument("--canonical", help="canonical data auto-memory dir (CLI mode)")
+    ap.add_argument("--native", help="withdrawn (HOS-570): refused")
+    ap.add_argument("--canonical", help="withdrawn (HOS-570): refused")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
-    if bool(args.native) != bool(args.canonical):
-        # Half a CLI invocation used to fall through to HOOK mode: the directory
-        # the operator named was discarded without a word, stdin was read (empty
-        # during a cutover, so `{}`), and the two LIVE stores were reconciled
-        # instead. `--quiet` then suppressed the summary, so nothing at all was
-        # printed about what had been touched. The docstring advertises CLI mode
-        # for "one-off cutover seeding and tests" - the two situations where
-        # operating on the live stores is most damaging.
-        ap.error("--native and --canonical must be given together")
+    if args.native is not None or args.canonical is not None:
+        # Withdrawn under HOS-570. This mode ran `reconcile` on any two
+        # directories with none of the gates below, so a record removed from one
+        # store was copied back from the other: the very loss this hook was
+        # retired for. Refused before anything is read, and said, never treated
+        # as the stdin mode: a half invocation once fell through to it and
+        # reconciled the two LIVE stores instead of the directory that was named.
+        ap.error("the --native/--canonical mode is withdrawn (HOS-570): its two-way copy brought "
+                 "back a record removed from one store. Nothing was read or written.")
 
-    if args.native and args.canonical:
-        native = Path(args.native).expanduser()
-        canonical = Path(args.canonical).expanduser()
-    else:
-        # Hook mode: read SessionStart JSON on stdin.
-        try:
-            data = json.loads(sys.stdin.read() or "{}")
-        except (json.JSONDecodeError, ValueError):
-            data = {}
-        # A payload that is valid JSON but not an object still reaches `.get`.
-        # `[]`, `"x"`, `3` and `null` all parse, then raise an uncaught
-        # AttributeError. Swept 2026-08-23 across every stdin hook: six crashed
-        # on all four shapes. Same defect checkpoint-inject.py fixed on
-        # 2026-08-20; the sweep is how the rest were found.
-        if not isinstance(data, dict):
-            data = {}
-        # Inside the try, not above it. Resolving the native store reads a
-        # payload field this file does not control, and until 2026-08-31 the
-        # only guarded half of the resolve was the data root.
-        try:
-            native = _native_from_hook(data)
-            from scripts.utils.paths import data_root_is_demo
-            from scripts.utils.workspace import get_data_root
-            if data_root_is_demo():
-                # No data repository: `get_data_root()` falls through to the
-                # sentinel `<workspace_root>/examples` inside the public engine
-                # tree, and private memory must never be written there.
-                print("[memory-reconcile] no data repository; refusing to write "
-                      "private memory into the engine tree.", file=sys.stderr)
-                return 0
-            # data-path-equivalence: do-not-convert. Read by
-            # `scripts/dev/data-path-equivalence.py` (`DO_NOT_CONVERT`).
-            # STILL A LITERAL, on purpose: `data_path("auto-memory")` cannot
-            # answer on a data root with no registry file, which a pull-only
-            # service-host clone is. MEASURED 2026-09-20 (yard hos5-phase3-hooks): converted,
-            # the hook reconciled NOTHING on such a root and exited 0. Move it
-            # only once every overlay carries a registry.
-            canonical = get_data_root() / "auto-memory"
-        except Exception as e:  # never break the session over a memory sync
-            # "store resolve", not "data-root resolve": the try now also covers
-            # the native side, and naming only the data root would send the
-            # reader to the wrong half.
-            print(f"[memory-reconcile] store resolve failed: {e}", file=sys.stderr)
+    # Hook mode: read SessionStart JSON on stdin.
+    try:
+        data = json.loads(sys.stdin.read() or "{}")
+    except (json.JSONDecodeError, ValueError):
+        data = {}
+    # A payload that is valid JSON but not an object still reaches `.get`.
+    # `[]`, `"x"`, `3` and `null` all parse, then raise an uncaught
+    # AttributeError. Swept 2026-08-23 across every stdin hook: six crashed
+    # on all four shapes. Same defect checkpoint-inject.py fixed on
+    # 2026-08-20; the sweep is how the rest were found.
+    if not isinstance(data, dict):
+        data = {}
+    # Inside the try, not above it. Resolving the native store reads a
+    # payload field this file does not control, and until 2026-08-31 the
+    # only guarded half of the resolve was the data root.
+    try:
+        native = _native_from_hook(data)
+        from scripts.utils.paths import data_root_is_demo
+        from scripts.utils.workspace import get_data_root
+        if data_root_is_demo():
+            # No data repository: `get_data_root()` falls through to the
+            # sentinel `<workspace_root>/examples` inside the public engine
+            # tree, and private memory must never be written there.
+            print("[memory-reconcile] no data repository; refusing to write "
+                  "private memory into the engine tree.", file=sys.stderr)
             return 0
-        if native is None:
-            return 0
-        # HOS-371: sync only with a data repository that already holds its
-        # store. A scratch root (HEADING_OS_DATA pointed at an empty directory)
-        # used to be seeded with every native memory, and a newer file in it
-        # travelled back into the native store and from there into the live
-        # one. Returns before the lock, so a refusal creates nothing.
-        root = canonical.parent
-        try:
-            is_store = (root / ".git").exists() and canonical.is_dir()
-        except OSError as e:
-            print(f"[memory-reconcile] data-root check failed: {e}", file=sys.stderr)
-            return 0
-        if not is_store:
-            print(f"[memory-reconcile] {root} is not a data repository with an "
-                  f"auto-memory store; not syncing", file=sys.stderr)
-            return 0
+        # data-path-equivalence: do-not-convert. Read by
+        # `scripts/dev/data-path-equivalence.py` (`DO_NOT_CONVERT`).
+        # STILL A LITERAL, on purpose: `data_path("auto-memory")` cannot
+        # answer on a data root with no registry file, which a pull-only
+        # service-host clone is. MEASURED 2026-09-20 (yard hos5-phase3-hooks): converted,
+        # the hook reconciled NOTHING on such a root and exited 0. Move it
+        # only once every overlay carries a registry.
+        canonical = get_data_root() / "auto-memory"
+    except Exception as e:  # never break the session over a memory sync
+        # "store resolve", not "data-root resolve": the try now also covers
+        # the native side, and naming only the data root would send the
+        # reader to the wrong half.
+        print(f"[memory-reconcile] store resolve failed: {e}", file=sys.stderr)
+        return 0
+    if native is None:
+        return 0
+    # HOS-371: sync only with a data repository that already holds its
+    # store. A scratch root (HEADING_OS_DATA pointed at an empty directory)
+    # used to be seeded with every native memory, and a newer file in it
+    # travelled back into the native store and from there into the live
+    # one. Returns before the lock, so a refusal creates nothing.
+    root = canonical.parent
+    try:
+        is_store = (root / ".git").exists() and canonical.is_dir()
+    except OSError as e:
+        print(f"[memory-reconcile] data-root check failed: {e}", file=sys.stderr)
+        return 0
+    if not is_store:
+        print(f"[memory-reconcile] {root} is not a data repository with an "
+              f"auto-memory store; not syncing", file=sys.stderr)
+        return 0
 
     try:
         with _canonical_lock(canonical):

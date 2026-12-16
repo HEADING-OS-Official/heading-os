@@ -269,11 +269,16 @@ def chat(opts, key: str | None, model: str, prompt: str, max_tokens: int,
     """The model's answer without <think> blocks, or None when empty. Raises on HTTP or JSON failure.
 
     `thinking` is job.json's `model_thinking` (slot 1's `thinking` on the laptop,
-    HOS-485, HOS-488): True or False sets enable_thinking; None sends what it always sent.
+    HOS-485, HOS-488): True or False sets enable_thinking; None sends no switch.
+    Every request that does not switch thinking off also carries `reasoning_effort`
+    "low" (HOS-559). That is the rule of `request_fields` in scripts/utils/local_models.py,
+    repeated here because this file imports nothing from the engine.
     """
     request = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
     if isinstance(thinking, bool):
         request["chat_template_kwargs"] = {"enable_thinking": thinking}
+    if thinking is not False:
+        request["reasoning_effort"] = "low"
     body = json.dumps(request).encode("utf-8")
     data = _post(f"{opts.lemonade_url}/api/v1/chat/completions", key, body, "application/json", CHAT_TIMEOUT_S)
     try:

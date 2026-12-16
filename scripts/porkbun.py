@@ -2,8 +2,8 @@
 """Porkbun API from the terminal: DNS records and the issued certificate.
 
 Porkbun issues and renews a free Let's Encrypt certificate for a domain whose DNS
-it hosts, and `/ssl/retrieve/<domain>` hands out the current chain and key. This
-script is the one place the workspace talks to that API:
+it hosts, and `/ssl/retrieve/<domain>` hands out the current chain and key.
+This script is the one place the workspace talks to that API:
 
     porkbun.py ping
     porkbun.py dns list <domain>
@@ -19,12 +19,13 @@ DNS without `--yes` only prints what it would do.
 
 Certificate inspection shells out to `openssl` with list arguments, so the
 script adds no Python dependency. `self-test` exercises the validation on
-certificates generated in memory and needs no network.
+certificates generated in memory; it needs no network and writes no file.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -43,6 +44,12 @@ from scripts.utils.user_agent import user_agent  # noqa: E402
 
 API = "https://api.porkbun.com/api/json/v3"
 TIMEOUT_S = 30
+# Bounds the whole lego run; lego's own timeouts stay at their defaults.
+LEGO_TIMEOUT_S = 300
+LEGO_KEY_TYPE = "ec256"
+# lego's CA shortcodes, read from lego v5.9.0 `lego/zz_gen_ca.go` on 2026-12-09.
+LEGO_SERVER = "letsencrypt"
+LEGO_SERVER_STAGING = "letsencrypt-staging"
 
 
 class PorkbunError(RuntimeError):
@@ -299,7 +306,8 @@ def cmd_self_test(_args) -> int:
     split_ok = len(certs) == 1 and key.strip() == key_a.strip()
     failures += not split_ok
     print(f"{'ok  ' if split_ok else 'FAIL'} chain and key split from one stream")
-    print(f"{len(cases) + 1 - failures}/{len(cases) + 1} passed")
+    total = len(cases) + 1
+    print(f"{total - failures}/{total} passed")
     return 1 if failures else 0
 
 

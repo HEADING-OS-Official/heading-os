@@ -207,6 +207,8 @@ def load_questions(root: Path) -> list[dict]:
     if not path.exists():
         raise FileNotFoundError(f"question set not found: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"question set {path} is a {type(data).__name__}, not an object")
     return data["questions"]
 
 
@@ -735,6 +737,11 @@ def grade_one(answer_record: dict, truth: OracleAnswer,
 
     cited = [s for s in _seq("sources") if isinstance(s, str)]
     invented = [s for s in cited if s not in existing]
+    # The same unhashable shape the `pairs` branch below grades wrong: a list
+    # or an object inside `paths` raised TypeError and exited 1 on a traceback.
+    nested_paths = [p for p in _seq("paths") if isinstance(p, (list, dict))]
+    if kind == "paths" and nested_paths:
+        return STATUS_WRONG, f"paths holds a nested list or object: {nested_paths[:1]}"
     if kind == "paths":
         invented += [p for p in _seq("paths") if p not in existing]
 
@@ -993,6 +1000,10 @@ def _baseline_comparison(stated: dict) -> tuple[dict | None, bool, list[str]]:
     if not candidates:
         return None, False, ["baseline report absent"]
     baseline = json.loads(candidates[-1].read_text(encoding="utf-8"))
+    if not isinstance(baseline, dict):
+        # A ValueError, so `main` answers the documented exit 2, not a traceback.
+        raise ValueError(f"baseline report {candidates[-1].name} is a "
+                         f"{type(baseline).__name__}, not an object")
     base_state = baseline.get("run_state") or {}
     # Only the ORACLE pins gate this comparison. /census answers are produced by
     # reading files, so a rebuilt index cannot change whether they are right -

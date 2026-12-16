@@ -57,6 +57,7 @@ for _candidate in [_BOOT.parent, *_BOOT.parents]:
         break
 from scripts.utils import checkpoint_paths as CP  # noqa: E402
 from scripts.utils import checkpoint_autonomy as AU  # noqa: E402
+from scripts.utils import provenance  # noqa: E402
 # One writer for the /clear mechanical handoff and `--write` (HOS-387).
 from scripts.utils.handoff_facts import (  # noqa: E402
     MAX_WRITTEN, files_written_block, git_status)  # noqa: F401 - MAX_WRITTEN is the default the hook relies on
@@ -146,9 +147,13 @@ def _bounded_handoff(path: Path, master: str, limit: int) -> str:
     except OSError as exc:
         return f"{master}\n\nThe handoff at {path} could not be read ({exc})."
     if CP.master_line_in(text) is not None:
-        # The handoff's own header line is shown by `master` above.
-        text = "\n".join(ln for ln in text.splitlines()
-                         if not ln.startswith(CP.MASTER_PREFIX))
+        # The handoff's own header line is shown by `master` above. Only that one
+        # line goes: the first that starts with the label, which is the line
+        # `master_line_in` found. A later line with the same label is the
+        # handoff's own text and stays.
+        kept = text.splitlines()
+        del kept[next(i for i, ln in enumerate(kept) if ln.startswith(CP.MASTER_PREFIX))]
+        text = "\n".join(kept)
     text = CP.drop_section(text, CP.PINS_HEADING)
     whole = f"{master}\n\nHandoff file: {path}\n\n{text}"
     if len(whole) <= limit:
@@ -166,6 +171,56 @@ def _with_pins(master: str, pins: list[str]) -> str:
     return f"{master}\n\n{block}" if block else master
 
 
+def _bound_clear_context(head: str, body: str, tail: str, path: Path) -> str:
+    """The clear injection, frame included, in at most MAX_INJECT characters.
+
+    Whole when it fits. Else the carried text (`body`: the master instruction,
+    the pins, then the handoff) is cut from its end, at a line boundary when
+    the kept part has one, and a
+    marker line says so and names the full file; the frame (`head`, `tail`)
+    stays whole. When the frame alone is over the bound, the carried text is
+    replaced by the marker and the result is cut at the bound, with a second
+    marker line as its last line. Never a silent cut.
+    """
+    out = head + body + tail
+    if len(out) <= MAX_INJECT:
+        return out
+    note = ("\n\n[Cut here by checkpoint-inject to stay under the hook output cap. "
+            f"The rest of the carried text is not shown; read the full handoff first: {path}]")
+    room = MAX_INJECT - len(head) - len(tail) - len(note)
+    if room > 0:
+        cut = body[:room]
+        if "\n" in cut:
+            cut = cut[: cut.rfind("\n")]
+        return head + cut + note + tail
+    end = ("\n[Cut here by checkpoint-inject: the frame alone is over the hook output "
+           "cap, so the text after this line is missing]\n")
+    return (head + note + tail)[: MAX_INJECT - len(end)] + end
+
+
+def _operator_only(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`(when, text)` pairs without the machine text the shared digest keeps (HOS-566).
+
+    A brief is dropped. Leading system reminders are stripped and the rest kept,
+    since the harness prefixes operator turns with them; a reminder alone is
+    dropped. Everything else stays, relayed words included: they are his by rule.
+    """
+    kept = []
+    for when, text in pairs:
+        form = provenance.classify(text)
+        if form == "brief":
+            continue
+        if form == "system-reminder":
+            rest = text.lstrip()
+            while rest.startswith("<system-reminder>") and "</system-reminder>" in rest:
+                rest = rest.split("</system-reminder>", 1)[1].lstrip()
+            if rest.startswith("<system-reminder>") or not rest:
+                continue
+            text = rest
+        kept.append((when, text))
+    return kept
+
+
 def _mechanical(prev: dict, project: Path, master: str, stale: Path | None,
                 pins: list[str] | None = None) -> str | None:
     """A short handoff built by this script from the previous session's transcript.
@@ -176,9 +231,10 @@ def _mechanical(prev: dict, project: Path, master: str, stale: Path | None,
     """
     transcript = prev.get("transcript_path")
     digest = CP.transcript_digest(transcript)
-    if digest is None or not digest["operator"]:
+    operator = _operator_only(digest["operator"]) if digest is not None else []
+    if not operator:
         return None
-    last = digest["operator"][-OPERATOR_MESSAGES:]
+    last = operator[-OPERATOR_MESSAGES:]
     quoted = []
     for when, text in last:
         if len(text) > MAX_MESSAGE_CHARS:
@@ -223,7 +279,7 @@ def _mechanical_tasks(prev: dict) -> list[str]:
         if digest is None:
             return []
         found: list[str] = []
-        for _when, text in digest["operator"][-OPERATOR_MESSAGES:]:
+        for _when, text in _operator_only(digest["operator"])[-OPERATOR_MESSAGES:]:
             for ident in dossier.prompt_ids(text[:MAX_MESSAGE_CHARS]):
                 if ident not in found:
                     found.append(ident)
@@ -290,7 +346,11 @@ def _after_clear(payload: dict, project: Path, slug: str,
     no line is in both (HOS-213). Something is carried only when the previous
     session's fresh handoff is of kind `clear` or `second-wind`, i.e. the
     `/clear` was sent by /clear-handover or /second-wind; then `handed_over`
-    is True. A typed `/clear` returns None and carries nothing, even with
+    is True. A handoff of those kinds also counts when that session's state
+    records that the Stop hook submitted `/clear` for it (`clear_sent_at`, not
+    older than the handoff and at most `REWAKE_MAX_AGE` seconds ago), whatever
+    was typed or reported after it was written (HOS-544).
+    A typed `/clear` returns None and carries nothing, even with
     unattended on (operator decision, 2026-12-04): the previous
     session's record is still filed (a mechanical handoff when it wrote none)
     and marked consumed, but the new session gets no context, no state, no
@@ -321,8 +381,22 @@ def _after_clear(payload: dict, project: Path, slug: str,
     newest = handoffs[0] if handoffs else None
     fresh = newest is not None and (
         last_said is None or newest.stat().st_mtime >= last_said - 1.0)
+    # HOS-544: `fresh` infers "sent by /clear-handover or /second-wind" from "no
+    # user record is newer than the handoff". The Stop hook breaks that by
+    # design: a reset refused because the operator typed is sent again at the
+    # next quiet Stop with the same handoff, and a task notification is a user
+    # record too. Then this session got nothing, and an unattended run stopped.
+    # `clear_sent_at` is the sender's own record (`_reset` in the Stop hook,
+    # written after the handoff was verified and `/clear` was submitted). It
+    # counts only for a handoff that is not newer than it, and only when it is
+    # at most `REWAKE_MAX_AGE` seconds old, so a `/clear` the operator types
+    # long after a send that did not take effect still starts a clean session.
+    sent = CP.iso_epoch(prev.get("clear_sent_at"))
+    sent_for_it = (newest is not None and sent is not None
+                   and sent >= newest.stat().st_mtime - 1.0
+                   and CP.utc_now().timestamp() - sent <= REWAKE_MAX_AGE)
     handed_over = False
-    if fresh:
+    if fresh or sent_for_it:
         kind = newest.name.split("_handoff_", 1)[1][: -len(f"_{prev_slug}.md")]
         handed_over = kind in ("clear", "second-wind")
 
@@ -340,8 +414,9 @@ def _after_clear(payload: dict, project: Path, slug: str,
             body = _mechanical(prev, project, master, newest, pins)
             if body is not None:
                 filed = _file_mechanical(body, hdir, prev_slug)
-                said = next((ln for ln in digest["operator"][-1][1].splitlines()
-                             if ln.strip()), "")
+                kept = _operator_only(digest["operator"]) if digest is not None else []
+                said = next((ln for ln in kept[-1][1].splitlines()
+                             if ln.strip()), "") if kept else ""
                 bottom = ("Stopped at: that session wrote no handoff after its last "
                           "message.\n"
                           f"Last message: {CP.cut_line(said, CP.RESUME_LINE_CHARS - 14)}")
@@ -394,20 +469,13 @@ def _after_clear(payload: dict, project: Path, slug: str,
                  f"saved with prompt-archive.py binds the ones its verbatim half names "
                  f"and drops the rest. Full history: "
                  f".venv/bin/python scripts/lific-board.py dossier {tasks[0]}")
-    return f"""# Carried across /clear
-
-The session before this /clear, in this same Claude Code process
-({prev_sid or prev_slug}), left {how}. It is injected once.
-
-{body}
-
----
-
-{CLEAR_FIRST_REPLY_UNATTENDED if unattended and handed_over else CLEAR_FIRST_REPLY_ATTENDED}
-BEGIN
-{bottom}
-END
-""", top, bottom, handed_over
+    head = ("# Carried across /clear\n\n"
+            "The session before this /clear, in this same Claude Code process\n"
+            f"({prev_sid or prev_slug}), left {how}. It is injected once.\n\n")
+    reply = (CLEAR_FIRST_REPLY_UNATTENDED if unattended and handed_over
+             else CLEAR_FIRST_REPLY_ATTENDED)
+    tail = f"\n\n---\n\n{reply}\nBEGIN\n{bottom}\nEND\n"
+    return _bound_clear_context(head, body, tail, newest), top, bottom, handed_over
 
 
 def _after_compact(payload: dict, project: Path, slug: str, state: dict, unattended: bool) -> str:

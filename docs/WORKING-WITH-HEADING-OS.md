@@ -46,9 +46,9 @@ There is no fixed routine. A typical day looks like this:
 | Start of the session | `/prime` | Your context loaded, and a short list of what needs attention. |
 | Morning | `/dashboard` | One page: today's meetings, recent mail, relationships due a call, deals in motion, stale records. |
 | Before a meeting | `/meeting-prep <person and company>` | A brief with history, likely positions and three questions to ask. |
-| When mail arrives | `/email-respond` with the message | A reply drafted in your voice, for you to edit and approve. |
+| When mail arrives | `/email-draft reply` with the message | A reply drafted in your voice, for you to edit and approve. |
 | A new name appears | `/osint <company or person>` | A dossier with a source and a confidence rating on each finding. |
-| After a meeting | `/follow-up <person>` | A follow-up email, drafted, never sent on its own. |
+| After a meeting | `/email-draft follow-up <person>` | A follow-up email, drafted, never sent on its own. |
 | Any time you are unsure | `/next` | The sensible next step, with the command to run. |
 | End of the session | `/calibrate` | Proposed improvements drawn from today's corrections and friction. |
 | End of the week | `/weekly-review` | How the week went, compared with last week, and next week's priorities. |
@@ -130,7 +130,7 @@ One rule governs all three: a recalled snippet is a pointer, not a fact. Before 
 
 HEADING OS drafts. You send.
 
-Every skill that writes to another person (`/email-draft`, `/email-respond`, `/follow-up`, `/ceo-to-ceo`, `/telegram`, `/mattermost`, `/linkedin` and the rest) produces a draft and stops. Nothing goes to another person until you approve it.
+Every skill that writes to another person (`/email-draft` in all four of its modes, `/telegram`, `/mattermost`, `/linkedin` and the rest) produces a draft and stops. Nothing goes to another person until you approve it.
 
 How approval works:
 
@@ -218,7 +218,7 @@ What the result means:
 | Exit `3`, `NOTHING PUSHED: all M repo(s) skipped.` | Nothing reached GitHub. There is no new off-machine copy. Read the reasons. |
 | Exit `1` or `2` | A real failure: a security refusal, a missing `GH_TOKEN`, or a push that did not verify. Read the message before you try again. |
 
-`/sync` pulls both repositories first and then backs up, for when you work on more than one machine.
+`/sync`, the short name of `/backup pull`, pulls both repositories from GitHub, for when you work on more than one machine. It commits and pushes nothing, so type `/backup` afterwards when you want a backup.
 
 A data repository created with `--local-data` has no remote. `INSTALL.md`, "Back up your data", shows how to give it one.
 

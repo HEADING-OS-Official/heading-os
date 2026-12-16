@@ -34,12 +34,34 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable + remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" hindsight-sync.timer hindsight-capture-check.timer -- hindsight-sync.service hindsight-capture-check.service
+    echo "  [ok] hindsight-sync.timer and hindsight-capture-check.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
 # luck rather than a contract, and everything they respawn through
 # sys.executable inherited it.
 source "$(dirname "$0")/lib/resolve-python.sh"
+source "$(dirname "$0")/lib/render-units.sh"
 PYTHON="$(resolve_python "$WORKSPACE")"
 if [[ -z "$PYTHON" ]]; then
     echo "no $WORKSPACE/.venv/bin/python: run uv sync in $WORKSPACE" >&2
@@ -58,26 +80,6 @@ fi
 TZ_VALUE="${HEADING_OS_TZ:-$(cd "$WORKSPACE" && "$PYTHON" -m scripts.utils.paths tz || echo UTC)}"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable + remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now hindsight-sync.timer hindsight-capture-check.timer 2>/dev/null || true
-    systemctl --user stop hindsight-sync.service hindsight-capture-check.service 2>/dev/null || true
-    rm -f "$DEST_DIR/hindsight-sync.service" "$DEST_DIR/hindsight-sync.timer" \
-          "$DEST_DIR/hindsight-capture-check.service" "$DEST_DIR/hindsight-capture-check.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] hindsight-sync.timer and hindsight-capture-check.timer uninstalled."
-    exit 0
-fi
 
 UNITS="hindsight-sync.service hindsight-sync.timer hindsight-capture-check.service hindsight-capture-check.timer"
 for unit in $UNITS; do
@@ -97,17 +99,19 @@ mkdir -p "$STATE"
 LIMIT="${HINDSIGHT_SYNC_LIMIT:-200}"
 MAX_PENDING="${HINDSIGHT_SYNC_MAX_PENDING:-80}"
 
-# Render both units with portable sed. Pipe markers chosen because the paths may
-# contain forward slashes.
+# Render every unit through the shared render_unit, which checks a timer's
+# calendar before it replaces the live unit (HOS-595 review, round 17: this
+# installer wrote its timers with its own sed, unchecked).
 for unit in $UNITS; do
-    sed -e "s|{{WORKSPACE}}|${WORKSPACE}|g" \
-        -e "s|{{PYTHON}}|${PYTHON}|g" \
-        -e "s|{{TZ}}|${TZ_VALUE}|g" \
+    render_unit "$TEMPLATE_DIR/$unit" "$DEST_DIR/$unit" \
+        "$WORKSPACE" "$PYTHON" "$TZ_VALUE" \
         -e "s|{{STATE}}|${STATE}|g" \
         -e "s|{{LIMIT}}|${LIMIT}|g" \
-        -e "s|{{MAX_PENDING}}|${MAX_PENDING}|g" \
-        "$TEMPLATE_DIR/$unit" > "$DEST_DIR/$unit"
+        -e "s|{{MAX_PENDING}}|${MAX_PENDING}|g"
 done
+
+calendar_or_advise "$DEST_DIR/hindsight-sync.timer" "$TZ_VALUE" hindsight-sync.timer hindsight-capture-check.timer
+calendar_or_advise "$DEST_DIR/hindsight-capture-check.timer" "$TZ_VALUE" hindsight-sync.timer hindsight-capture-check.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now hindsight-sync.timer hindsight-capture-check.timer

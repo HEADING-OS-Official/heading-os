@@ -1,19 +1,8 @@
 # Investor Update
 
-Consumed by: `.claude/skills/pitch/SKILL.md`, mode `update` (the alias `/investor-update` runs the same mode).
+Consumed by: `.claude/skills/pitch/SKILL.md`, mode `update`.
 
-Last Updated: 2026-10-30
-
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+Last Updated: 2026-12-07
 
 Draft a progress update for existing investors — quarterly or milestone-triggered.
 
@@ -33,16 +22,7 @@ ask: [Any specific asks or decisions needed from investors — if none, leave bl
 
 ## Phase 0: Company context
 
-This skill frames everything through the user's own company, read at run time and never written into this file. Resolve each name with `read <name>` and read what is there:
-
-- `business-info` - the company, its products and how it writes their names, its sector, partners and customers
-- `strategy` - priorities, positioning, target markets and priority regions
-- `current-data` - live metrics, deployments and proof points
-- `pipeline` - active deals and investor conversations
-- `voice-guide` - voice and tone
-- `skill-data skill=investor-update` - the operator's own frame for this skill, if one exists: company lens, section and callout names, region list, proof points, voice notes. Where it is present, take its frame over; the procedure below stays this skill's.
-
-Take the company name, products, sector, priority regions and position from these records. Use them wherever this file says "the company", "the product" or "Priority Region N". A record can be missing or empty. Then name it in the output and say how to fill it: run `/setup-wizard`, or write the file at the address `.venv/bin/python scripts/data-path.py path <name>` prints. Continue with a neutral frame that claims nothing the records do not hold. Never invent a company, a product, a customer or a figure.
+Run Phase 0 of `SKILL.md` first. It reads the company records and this mode's frame.
 
 Also read:
 - `people` — Investor relationship context
@@ -79,13 +59,13 @@ What we said we'd do → What we did. No spin. Real numbers.
 2-3 specific wins with evidence.
 
 **What's Challenging:**
-1-2 honest challenges. Investors are partners and need the real picture.
+1-2 honest challenges.
 
 **Next 90 Days:**
 3 specific commitments with measurable outcomes.
 
 **Ask (if any):**
-Specific, direct. CEOs make specific asks, not vague updates.
+Specific, direct.
 
 **Closing:**
 Brief, confident, forward-leaning.
@@ -97,7 +77,6 @@ Brief, confident, forward-leaning.
 ## Voice Rules
 
 - The operator's voice from `voice-guide`. Precise numbers. Product names styled exactly as `business-info` writes them.
-- Hyphens only (never em-dashes).
 
 ## NEVER
 - Invent a metric, a milestone or a win

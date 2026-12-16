@@ -1,6 +1,6 @@
 # Memory discipline — the Economy half, written out
 
-Last Updated: 2026-12-03
+Last Updated: 2026-12-07
 
 Companion to the always-on `.claude/rules/memory-discipline.md`, which keeps the
 Fidelity half resident. This file carries the Economy half: the convention that
@@ -131,6 +131,18 @@ read the record before acting on it. Auto-memory recalled inside a
 the current record before asserting it as fact. Applies to auto-memory, business
 threads, CRM, outputs, and any pointer-to-record structure, not only the memory
 system.
+
+## Hindsight: the snapshot, the write half and the remember command
+
+`scripts/hindsight-snapshot.py take` copies what lives ONLY in Hindsight (observations, mental models, directives, the knowledge-base export, documents with no file behind them, conversations and remembered memories among them) daily into `runtime:hindsight-snapshot/cache`, which `hindsight-sync.py` never sends back; the local memory index holds it as the collection `hindsight-snapshot`, outside `content`. When Hindsight does not answer (refused connection, timeout, an HTTP error such as a refused key), the per-prompt hook falls back by itself.
+
+**The WRITE half is automatic.** Hindsight's own Claude Code plugin retains every session on this machine (HELM, the data repository, every yard) as one conversation document on each Stop; the engine captures nothing, and NOTHING is filtered out, by decision (2026-09-11). No machine writes records; files under `auto-memory/` with `written_by: memory-distil` are older machine-written ones.
+
+A memory with no file behind it is written by
+
+    .venv/bin/python scripts/hindsight-remember.py --id <meaningful-slug> "<the memory, as plain factual sentences>" [--tag T]
+
+which writes the document `memory:<slug>`, reads it back and reports how many facts Hindsight extracted; it exits 2 when none were, because recall could never surface that memory, and refuses an existing id unless `--replace` is given. The sync's mirror and cleanup never reach a `memory:` id; the daily snapshot copies it.
 
 ## Deletion protection: how the derived copies behave
 

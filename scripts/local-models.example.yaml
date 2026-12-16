@@ -26,7 +26,9 @@
 #   id: the model name. Required for the slot to be used.
 #   role: a short label that `show` prints. No job reads it.
 #   thinking: optional. It sets thinking on (true) or off (false) for every chat request built for that slot.
-#     When it is absent, each job sends what it always sent.
+#     When it is absent, each job keeps its own default for the switch.
+#     Every request built for the OpenAI-compatible local server that does not switch thinking off also asks for a low reasoning effort.
+#     That level is fixed in the engine and is not a setting of this file.
 #     Only true or false is accepted. The reader refuses anything else with one log line and ignores it.
 #     Words such as off, on, yes and no read differently between YAML versions, so they are not used here.
 #   note: optional. History and trial dates. No job reads it.

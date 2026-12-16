@@ -74,6 +74,12 @@ for unit in inference-guard.service inference-guard.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
+# render_unit returns 0 after it keeps a refused timer as inference-guard.timer.rejected
+# and leaves the live unit as it was, so without this check the old timer
+# was enabled and [ok] printed. A monotonic timer passes it (HOS-595 review,
+# round 25).
+calendar_or_advise "$DEST_DIR/inference-guard.timer" "$TZ_VALUE" inference-guard.timer
+
 systemctl --user daemon-reload
 systemctl --user enable --now inference-guard.timer
 

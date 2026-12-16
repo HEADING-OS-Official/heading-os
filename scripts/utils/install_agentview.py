@@ -11,7 +11,9 @@ A9 and B6; the guide AGENTVIEW.md under registry name `official-docs`, parts 1
 to 3). What they leave, relative to the executive's home:
 
     agent-watch@heading-os-mods        enabled for the user, read from
-                                       <engine>/scripts/claude-mods/agent-watch
+                                       <engine>/scripts/claude-mods/agent-watch,
+                                       its option models_table in ~/.claude/settings.json
+                                       pointing at the data file `agent-watch-models`
     every `true` key of enabledPlugins in <engine>/.claude/settings.json,
                                        installed by `claude plugin install`
     ~/.local/share/heading-os/agentsview/v0.46.1/agentsview
@@ -43,6 +45,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -251,8 +254,152 @@ def agent_watch_state(claude: str | None, home: Path, engine: Path,
     return True, f"enabled, read from {want}"
 
 
+# The option of the agent-watch manifest that names its price table (HOS-609:
+# the table is data, under the registry name `agent-watch-models`).
+MODELS_TABLE_OPTION = "models_table"
+MODELS_TABLE_NAME = "agent-watch-models"
+
+
+def user_settings_path(home: Path) -> Path:
+    return home / ".claude" / "settings.json"
+
+
+def models_table_path(ctx) -> Path:
+    """The data file `agent-watch-models`, resolved by the installed engine's own
+    `scripts/data-path.py` (this module stays standard library only at import)."""
+    try:
+        proc = subprocess.run([str(ctx.python), str(ctx.engine / "scripts" / "data-path.py"), "path",
+                               MODELS_TABLE_NAME], capture_output=True, text=True, errors="replace",
+                              env=_env(ctx), cwd=str(ctx.engine), timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AgentViewError(f"the registry name {MODELS_TABLE_NAME} cannot be resolved: {exc}") from exc
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise AgentViewError(f"the registry name {MODELS_TABLE_NAME} cannot be resolved: {_tail(proc)}")
+    return Path(lines[-1])
+
+
+def _read_user_settings(home: Path) -> dict:
+    path = user_settings_path(home)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise AgentViewError(f"{path} is unreadable: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AgentViewError(f"{path} is not a JSON object")
+    return data
+
+
+def models_table_option(home: Path) -> str:
+    """The value of the option in the user settings, "" when unset."""
+    try:
+        settings = _read_user_settings(home)
+    except AgentViewError as exc:
+        # Read as unset, and said (code review max, finding 9).
+        print(f"  agent-watch: {exc}; the models table option reads as unset", file=sys.stderr)
+        return ""
+    # Any level that is not a JSON object reads as unset, so the check reports
+    # the option missing instead of crashing (review round 1, 1:15).
+    value = settings
+    for key in ("pluginConfigs", AGENT_WATCH, "options", MODELS_TABLE_OPTION):
+        if not isinstance(value, dict):
+            return ""
+        value = value.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _write_models_table_option(home: Path, table: Path) -> None:
+    """Set pluginConfigs[agent-watch].options.models_table in the user settings,
+    every other key kept: read, change, write a unique temp file beside it
+    (mkstemp, so no other file is overwritten) with the original file's mode
+    (0600 for a new one, so private values never widen), then os.replace
+    (review round 1, 1:16, 1:17)."""
+    path = user_settings_path(home)
+    settings = _read_user_settings(home)
+    configs = settings.setdefault("pluginConfigs", {})
+    if not isinstance(configs, dict):
+        raise AgentViewError(f"{path}: pluginConfigs is not a JSON object")
+    entry = configs.setdefault(AGENT_WATCH, {})
+    if not isinstance(entry, dict):
+        raise AgentViewError(f"{path}: pluginConfigs.{AGENT_WATCH} is not a JSON object")
+    options = entry.setdefault("options", {})
+    if not isinstance(options, dict):
+        raise AgentViewError(f"{path}: pluginConfigs.{AGENT_WATCH}.options is not a JSON object")
+    if options.get(MODELS_TABLE_OPTION) == str(table):
+        return
+    options[MODELS_TABLE_OPTION] = str(table)
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            mode = path.stat().st_mode & 0o7777
+        except FileNotFoundError:
+            mode = 0o600
+        fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        tmp = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            os.fchmod(fh.fileno(), mode)
+            fh.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    except OSError as exc:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise AgentViewError(f"{path} could not be written: {exc}") from exc
+
+
 def check_agent_watch(ctx) -> bool:
-    return agent_watch_state(_claude(ctx), _home(ctx), ctx.engine, _env(ctx))[0]
+    if not agent_watch_state(_claude(ctx), _home(ctx), ctx.engine, _env(ctx))[0]:
+        return False
+    # The option must name the resolved table. A table the data repository
+    # does not hold yet is "not configured": a pass with a warning, so the
+    # recheck after the run never fails on a fresh install (code review max,
+    # finding 2).
+    value = models_table_option(_home(ctx))
+    if not value:
+        return False
+    try:
+        table = models_table_path(ctx)
+    except AgentViewError as exc:
+        print(f"  agent-watch: {exc}", file=sys.stderr)
+        return False
+    if Path(value) != table:
+        return False
+    # "Not configured" only when lstat finds nothing AND the parent is a real
+    # directory. A directory, a dangling link, ELOOP, ENOTDIR, EACCES or any
+    # other OSError fails, naming the path and the error (review rounds 4 and
+    # 5, 4:2 and 5:1). A link to a regular file passes, as before.
+    try:
+        mode = os.lstat(table).st_mode
+        if stat.S_ISLNK(mode):
+            mode = os.stat(table).st_mode
+    except FileNotFoundError:
+        if os.path.lexists(table):  # a dangling link: lstat found it, stat did not
+            print(f"  agent-watch: {table} is a link to nothing, so it cannot be read as the "
+                  f"models table", file=sys.stderr)
+            return False
+        try:
+            parent_is_dir = stat.S_ISDIR(os.stat(table.parent).st_mode)
+        except OSError as exc:
+            print(f"  agent-watch: the folder of the models table, {table.parent}, cannot be "
+                  f"resolved ({exc})", file=sys.stderr)
+            return False
+        if not parent_is_dir:
+            print(f"  agent-watch: the folder of the models table, {table.parent}, is not a "
+                  f"directory", file=sys.stderr)
+            return False
+        print(f"  agent-watch: the models table is not configured ({table} does not exist yet); "
+              f"agent-watch shows tokens without cost until it does", file=sys.stderr)
+        return True
+    except OSError as exc:
+        print(f"  agent-watch: the models table {table} cannot be resolved ({exc})", file=sys.stderr)
+        return False
+    if stat.S_ISREG(mode):
+        return True
+    print(f"  agent-watch: {table} exists but is not a file, so it cannot be read as the "
+          f"models table", file=sys.stderr)
+    return False
 
 
 def run_agent_watch(ctx) -> None:
@@ -279,17 +426,23 @@ def run_agent_watch(ctx) -> None:
         if proc.returncode != 0:
             raise AgentViewError(f"could not register the {MARKETPLACE} catalogue at {folder}: {_tail(proc)}")
     ok, why = agent_watch_state(_claude(ctx), _home(ctx), ctx.engine, _env(ctx))
-    if ok:
-        return
-    try:
-        if why.endswith("not enabled"):
-            proc = _claude_run(ctx, "plugin", "enable", AGENT_WATCH)
-        else:
-            proc = _claude_run(ctx, "plugin", "install", "--scope", "user", AGENT_WATCH)
-    except subprocess.TimeoutExpired as exc:
-        raise AgentViewError(f"{AGENT_WATCH} timed out after {TIMEOUT_S} s") from exc
-    if proc.returncode != 0:
-        raise AgentViewError(f"{AGENT_WATCH} could not be installed: {_tail(proc)}")
+    if not ok:
+        try:
+            if why.endswith("not enabled"):
+                proc = _claude_run(ctx, "plugin", "enable", AGENT_WATCH)
+            else:
+                proc = _claude_run(ctx, "plugin", "install", "--scope", "user", AGENT_WATCH)
+        except subprocess.TimeoutExpired as exc:
+            raise AgentViewError(f"{AGENT_WATCH} timed out after {TIMEOUT_S} s") from exc
+        if proc.returncode != 0:
+            raise AgentViewError(f"{AGENT_WATCH} could not be installed: {_tail(proc)}")
+    # The price table is data (HOS-609): point the mod's option at it. A table
+    # that does not exist yet is said, and the option is written anyway, so the
+    # mod reads it once the data repository holds it.
+    table = models_table_path(ctx)
+    if not table.is_file():
+        print(f"  {table} does not exist yet; agent-watch shows tokens without cost until it does")
+    _write_models_table_option(_home(ctx), table)
 
 
 # ============================================================

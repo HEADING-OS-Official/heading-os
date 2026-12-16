@@ -55,7 +55,12 @@ back complete (each page carried the same `total` and the distinct ids add up to
 `hindsight-sync.py list_documents`) and every count was checked is `manifest.json`
 written. A request the server gave no whole answer to (the link dropped, or its answer
 was cut off) is tried up to four times, `RETRY_WAITS_S` apart, before the run ends as
-incomplete (HOS-474). Observations are the one exception: the bank writes them while they are read,
+incomplete (HOS-474). The knowledge-base export is never sent again after a TIMEOUT
+(HOS-629): inferred, not measured on the server, a timed-out export goes on running there,
+so a retry would stack another heavy query. A refused connection or a cut-off answer
+stacks nothing and keeps the four attempts. When the export gives up for either reason,
+or answers with a 5xx, the pages are read one by one instead, without their refresh
+history. Observations differ in another way: the bank writes them while they are read,
 so their listing is accepted when its distinct ids reach 99% of the smallest total seen
 during the pass (`list_moving`), and the manifest's `observations_note` says how far the
 total moved. The manifest is then written, `current/` renamed aside and `next-<pid>/` renamed in. Any failure removes
@@ -114,6 +119,7 @@ PART_CHARS = 8000
 PAGE = 1000
 FETCH_WORKERS = 8
 #: Seconds between the attempts of one request the server gave no whole answer to.
+#: The knowledge-base export is not retried after a timeout (`once_on_timeout`, HOS-629).
 RETRY_WAITS_S = (5, 15, 45)
 KINDS = ("observations", "documents", "mental-models", "directives", "knowledge-base")
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
@@ -155,25 +161,56 @@ def is_mirrored(doc: dict, files: set[str], led: dict[str, dict], root: Path, sk
 # ============================================================
 
 
-def _retrying(what: str, fn):
+def _cause_name(exc: BaseException) -> str:
+    """The type name of what made the server unreachable: the reason inside a `URLError`
+    (a refusal, a connect timeout), else the direct cause (a read timeout, a cut-off
+    answer)."""
+    cause = exc.__cause__
+    if isinstance(cause, urllib.error.URLError) and isinstance(cause.reason, BaseException):
+        cause = cause.reason
+    return type(cause).__name__ if cause is not None else "ServerUnreachable"
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """True when a `ServerUnreachable` came from a timeout: a `TimeoutError` anywhere in its
+    cause chain, or as the reason of a `URLError` in it (how a connect timeout arrives)."""
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, TimeoutError):
+            return True
+        if isinstance(e, urllib.error.URLError) and isinstance(e.reason, TimeoutError):
+            return True
+        e = e.__cause__
+    return False
+
+
+def _retrying(what: str, fn, once_on_timeout: bool = False):
     """`fn()`, tried again after `ServerUnreachable` up to four attempts in all, else
     `Incomplete`. An `HTTPError` is an answer and is never retried. Applied in `_get` and
-    around the document listing of `collect` only, so retries never nest."""
+    around the document listing of `collect` only, so retries never nest. With
+    `once_on_timeout` (the knowledge-base export, HOS-629) a timeout ends the retries at
+    once; any other cause keeps them. The `Incomplete` text names the cause's type."""
     attempts = len(RETRY_WAITS_S) + 1
     for n in range(1, attempts + 1):
         try:
             return fn()
         except sync_module().ServerUnreachable as exc:
+            cause = _cause_name(exc)
+            if once_on_timeout and _timed_out(exc):
+                raise Incomplete(f"{what}: timed out ({cause}) on attempt {n}, "
+                                 f"not sent again after a timeout") from exc
             if n == attempts:
-                raise Incomplete(f"{what}: server unreachable after {attempts} attempts") from exc
-            cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "ServerUnreachable"
+                raise Incomplete(f"{what}: server unreachable after {attempts} attempts ({cause})") from exc
             print(f"hindsight-snapshot: retry {n + 1}/{attempts} after {cause}: {what}", file=sys.stderr)
             time.sleep(RETRY_WAITS_S[n - 1])
     raise AssertionError("unreachable")  # the loop returns or raises on its last attempt
 
 
-def _get(api: str, path: str, key: str) -> dict:
-    return _retrying(path, lambda: sync_module()._api("GET", f"{api}{path}", key))
+def _get(api: str, path: str, key: str, once_on_timeout: bool = False) -> dict:
+    return _retrying(path, lambda: sync_module()._api("GET", f"{api}{path}", key),
+                     once_on_timeout=once_on_timeout)
 
 
 def list_paged(api: str, key: str, path: str, page: int = PAGE, attempts: int = 3) -> list[dict]:
@@ -473,13 +510,15 @@ def collect(api: str, bank: str, key: str, root: Path) -> tuple[dict[str, bytes]
     export_path = f"/v1/default/banks/{bank}/knowledge-base/export"
     cause = None
     try:
-        bundle = _get(api, export_path, key).get("files")
+        # Not sent again after a timeout: inferred, not measured, the timed-out export keeps
+        # running on the server (HOS-629). A refusal or a cut-off answer is retried as usual.
+        bundle = _get(api, export_path, key, once_on_timeout=True).get("files")
     except urllib.error.HTTPError as exc:
         if not 500 <= exc.code <= 599:
             raise
         cause = f"HTTP {exc.code}"
     except Incomplete as exc:
-        # Only the export's own retries running out; any other Incomplete still fails the run.
+        # The export given up (a timeout, or its retries spent); any other Incomplete fails the run.
         if not isinstance(exc.__cause__, sync.ServerUnreachable):
             raise
         cause = str(exc)

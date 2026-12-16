@@ -1,7 +1,7 @@
 # /scrutinize — target and flag catalog
 
 Consumed by: `.claude/skills/scrutinize/SKILL.md` (loaded by Phase 0 step 1,
-which loads every file in this directory).
+as one of the four core reference files).
 
 Last Updated: 2026-10-31
 

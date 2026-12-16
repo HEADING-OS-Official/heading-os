@@ -1,7 +1,7 @@
 # Bias Mitigation - /scrutinize Judge Layer
 
 **Consumed by:** `.claude/skills/scrutinize/SKILL.md` (Phase 2, 2.5)
-**Last Updated:** 2026-10-31
+**Last Updated:** 2026-12-13
 **Last Verified:** 2026-09-11
 
 Mechanical mitigations for documented LLM-as-judge biases. Closes R7 from the 2026-05-27 meta-review of /scrutinize.
@@ -29,8 +29,8 @@ The /scrutinize architecture as of v1.2 had zero mechanical mitigations active. 
 | Slot | Model | Notes |
 |---|---|---|
 | 1 | Claude, the running session's model | primary Anthropic family; dispatched in-session. **Never pinned to a version.** The judge IS the session, so it is always the latest Opus the session runs on, and a new Opus reaches the judge layer the day it ships with no edit here. A version literal anywhere in this skill freezes it on the day someone typed it, and since the 2026-09-21 test-suite split no live test catches one. |
-| 2 | Kimi, reasoning pin | resolved at call time by `get_model("kimi_reasoning")` over the local CLIProxyAPI proxy, so a new flagship is `.venv/bin/python scripts/council-models.py --set kimi_reasoning=<new>` and no code changes. Distinct training pedigree, distinct RLHF, a reasoning model that always thinks. |
-| 3 | ChatGPT, reasoning pin | resolved at call time by `get_model("chatgpt_reasoning")` over the same local CLIProxyAPI proxy, so a new flagship is `.venv/bin/python scripts/council-models.py --set chatgpt_reasoning=<new>` and no code changes. A third training pedigree and a third RLHF, distinct from both other slots. Added to the judge layer 2026-09-11. |
+| 2 | Kimi, reasoning pin | resolved at call time as the role judge-kimi of the remote models file (`remote_models.model("judge-kimi")`) over the local CLIProxyAPI proxy, so a new flagship is `.venv/bin/python scripts/models.py set judge-kimi=<new>` and no code changes. Distinct training pedigree, distinct RLHF, a reasoning model that always thinks. |
+| 3 | ChatGPT, reasoning pin | resolved at call time as the role judge-chatgpt (`remote_models.model("judge-chatgpt")`) over the same local CLIProxyAPI proxy to the newest gpt-*-astra the proxy lists under owner openai alone, the same as `chatgpt` (HELM's design in the HOS-604 round 0 brief, under the operator's instruction of 2026-12-12 to always use the newest Astra; the owner filter is HELM's review round 1 of 2026-12-13), so a new Astra reaches the judge with no pin bump and no code change; `.venv/bin/python scripts/models.py set judge-chatgpt.floor=<new>` sets only the fallback used when the proxy list is unreadable. A third training pedigree and a third RLHF, distinct from both other slots. Added to the judge layer 2026-09-11. |
 
 Three families, and that is the whole roster. The CEO cut the other families from the standing council on 2026-07-25 and kept Kimi k3; on 2026-08-09 the judge layer's escape hatches to them were removed too, on the reasoning that a knob nobody turns is not optionality, it is drift waiting to be mistaken for capability. ChatGPT arrived on 2026-09-11 as a judge family in its own right rather than as a restored escape hatch: it is seated by the same run-derived assignment as the other two and there is no flag to turn it on. `scripts/gemini-consult.py` and `scripts/grok-consult.py` still exist for `/council`; the judge layer does not reach them.
 
@@ -45,18 +45,18 @@ Three families, and that is the whole roster. The CEO cut the other families fro
 | Env var or flag | Effect |
 |---|---|
 | `scripts/scrutinize-dispatch.py --family {claude\|kimi\|chatgpt}` | Pin the family for ONE judge call, overriding the run's assignment. It is a dispatcher argument, not a `/scrutinize` flag; nothing pins a family for a whole pass. The roster is those three families, and there is nothing else to reach. |
-| `.venv/bin/python scripts/council-models.py --set kimi_reasoning=<id>` | Bump the Kimi judge pin. Distinct from the `kimi` fast pin other callers get; the judge layer must not run a coding pin. There is deliberately NO Claude equivalent - see slot 1. |
-| `.venv/bin/python scripts/council-models.py --set chatgpt_reasoning=<id>` | Bump the ChatGPT judge pin, the same way and for the same reason. It is registered as its own key even while it matches the `chatgpt` council pin, so the judge tier can move without dragging the council's with it. |
+| `.venv/bin/python scripts/models.py set judge-kimi=<id>` | Bump the Kimi judge pin. Distinct from the council-kimi fast role other callers get; the judge layer must not run a coding pin. There is deliberately NO Claude equivalent - see slot 1. |
+| `.venv/bin/python scripts/models.py set judge-chatgpt.floor=<id>` | Set the fallback of the ChatGPT judge. Both council-chatgpt and judge-chatgpt resolve to the newest gpt-*-astra on the proxy (HELM's design in the HOS-604 round 0 brief, under the operator's instruction of 2026-12-12 to always use the newest Astra); this pin, which must be a gpt-N or gpt-N.M -astra id, is used only when the proxy list is unreadable or lists no Astra. |
 
-**Invocation pattern.** The k3 judge is dispatched with an explicit model pin:
+**Invocation pattern.** The Kimi judge is dispatched with the reasoning pin, read from the config at call time:
 
 ```bash
-.venv/bin/python scripts/kimi-consult.py --mode independent --model k3 \
+.venv/bin/python scripts/kimi-consult.py --mode independent --role judge-kimi \
   --reasoning-effort high --max-tokens 12000 \
   --question '<the refutation brief>' --context '<finding, location, evidence>'
 ```
 
-The ChatGPT judge takes its pin from the config rather than from a literal, so it carries no `--model` at all:
+The ChatGPT judge script resolves to the newest Astra on the proxy, with the config pin only as its fallback, so the call carries no `--model` at all:
 
 ```bash
 .venv/bin/python scripts/chatgpt-consult.py --mode independent \

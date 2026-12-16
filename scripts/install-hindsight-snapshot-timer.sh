@@ -26,12 +26,34 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable + remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" hindsight-snapshot.timer -- hindsight-snapshot.service
+    echo "  [ok] hindsight-snapshot.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing. MEASURED 2026-09-06:
 # seven installed units ran on /usr/bin/python3, whose numpy and pyyaml are
 # luck rather than a contract, and everything they respawn through
 # sys.executable inherited it.
 source "$(dirname "$0")/lib/resolve-python.sh"
+source "$(dirname "$0")/lib/render-units.sh"
 PYTHON="$(resolve_python "$WORKSPACE")"
 if [[ -z "$PYTHON" ]]; then
     echo "no $WORKSPACE/.venv/bin/python: run uv sync in $WORKSPACE" >&2
@@ -50,25 +72,6 @@ fi
 TZ_VALUE="${HEADING_OS_TZ:-$(cd "$WORKSPACE" && "$PYTHON" -m scripts.utils.paths tz || echo UTC)}"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable + remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    systemctl --user disable --now hindsight-snapshot.timer 2>/dev/null || true
-    systemctl --user stop hindsight-snapshot.service 2>/dev/null || true
-    rm -f "$DEST_DIR/hindsight-snapshot.service" "$DEST_DIR/hindsight-snapshot.timer"
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] hindsight-snapshot.timer uninstalled."
-    exit 0
-fi
 
 for unit in hindsight-snapshot.service hindsight-snapshot.timer; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -79,14 +82,17 @@ done
 
 mkdir -p "$DEST_DIR"
 
-# Render both units with portable sed. Pipe markers chosen because the paths may
-# contain forward slashes.
+# Render both units through render_unit, which checks a timer's calendar
+# before it replaces the live unit.
 for unit in hindsight-snapshot.service hindsight-snapshot.timer; do
-    sed -e "s|{{WORKSPACE}}|${WORKSPACE}|g" \
-        -e "s|{{PYTHON}}|${PYTHON}|g" \
-        -e "s|{{TZ}}|${TZ_VALUE}|g" \
-        "$TEMPLATE_DIR/$unit" > "$DEST_DIR/$unit"
+    render_unit "$TEMPLATE_DIR/$unit" "$DEST_DIR/$unit" \
+        "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
+
+# Check the rendered calendar (it carries the timezone) before the reload
+# and the enable; on a rejection the helper prints the drop-in and the
+# remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/hindsight-snapshot.timer" "$TZ_VALUE" hindsight-snapshot.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now hindsight-snapshot.timer

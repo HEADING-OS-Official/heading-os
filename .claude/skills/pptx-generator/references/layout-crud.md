@@ -58,6 +58,7 @@ When user requests a new layout type:
    #     "python-pptx==1.0.2",
    # ]
    # ///
+
    # /// layout
    # name = "layout-name"
    # purpose = "When to use this layout - be specific"

@@ -1,19 +1,9 @@
 ---
 name: burst
-description: >
-  Force N variants of a target content artifact (default 3, range 2-5).
-  Each variant is presented as an axis-header line followed by the full
-  rewritten artifact. The N variants span deliberately diverse axes
-  (length, opener, tone, structure, lens) with one mandatory
-  "swing-the-other-way" variant taking the opposite approach. Target is
-  either inline (`/burst 3: seed text`) or walked back to the latest
-  assistant-produced content turn. Convergence pattern: pick a variant,
-  /burst again from there - works free under the walk-back rules.
-  Single-shot per invocation.
+description: "Force N variants (default 3, range 2-5) of a content artifact on deliberately different axes, one of them the opposite approach; the target is inline or the latest content turn. Typed command only."
 disable-model-invocation: true
 argument-hint: "[N] [: <inline seed>]"
 allowed-tools: "Glob, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -35,26 +25,11 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # /burst - Force N variants of a content artifact
 
-Manual variation lever. When the user invokes `/burst N` they are
-explicitly summoning N different versions of the latest content
-artifact, each attacking a distinct axis. One of the N is a mandatory
-"swing-the-other-way" variant that inverts a defining property. Supports
-the convergence pattern: pick a variant, /burst again, narrow to
-target faster than one long prompt. Single-shot - after Phase 2 the
-skill exits and normal posture resumes.
+Manual variation lever. `/burst N` produces N versions of the latest content artifact, each on a distinct axis. One of the N is the mandatory swing variant, which inverts a defining property. Single-shot: after Phase 2 the skill exits and normal posture resumes.
 
 Design spec: `superpowers/specs/2026-05-13-burst-skill-design.md` under `spec-docs` in the data repository (resolve with `.venv/bin/python scripts/data-path.py path spec-docs`).
 
@@ -70,19 +45,8 @@ Read `$ARGUMENTS`:
   - Only one token -> `N = int(token1)`, target = walk-back
   - Followed by `:` -> `N = int(token1)`, target = inline (everything
     after the `:`, stripped)
-- Token 1 is not an integer in 2-5 (`"0"`, `"1"`, `"6"`, `"100"`,
-  `"abc"`, `"3.5"`, `"-2"`) -> abort with the single-line error and stop:
-
-  ```
-  /burst expects N between 2 and 5. Got: {token1}. Try `/burst 3` or `/burst 3: <inline seed>`.
-  ```
-
-If the inline form is detected but the seed is empty (e.g., `/burst 3:`
-with nothing after the colon) -> abort with:
-
-```
-/burst 3: requires a seed after the colon, or use bare `/burst 3` to walk back to the latest content in conversation.
-```
+- Token 1 is not an integer in 2-5 -> print a one-line usage error and stop.
+- Inline form with an empty seed after the `:` -> print a one-line usage error and stop.
 
 ### 1.2 Set the output language
 
@@ -98,32 +62,21 @@ Otherwise walk back through conversation context (in-LLM, no tool
 call) to find the latest **assistant-produced content turn** preceding
 the `/burst` invocation. Rules:
 
-- Skip the `/burst` invocation itself.
-- Skip user turns (user requests are not content artifacts; variations
-  need a concrete artifact to vary).
-- Skip bare command/status words (`ok`, `yes`, `approved`, `go`,
-  `proceed`, `thanks`, `done`, single-letter answers).
-- Skip prior /burst outputs (turns with N axis-header variants).
-- Skip prior /devil outputs (1-line framing + N severity-tagged points).
-- Skip prior /calibrate outputs (grouped numbered patch list).
-- Skip pure status or acknowledgment turns.
+- Skip the `/burst` invocation itself, user turns, bare command or status words, and pure acknowledgment turns.
+- Skip prior /burst, /devil and /calibrate outputs.
 - Accept the first prior assistant turn that contains substantive content.
   Substantive content: a draft, an analysis, a recommendation, a rewritten
   passage, a decision summary, a code block, a translated passage. The full
   assistant turn IS the target; the skill varies it as a single artifact.
 
-If nothing actionable in the last 10 assistant turns, abort with:
-
-```
-/burst could not find substantive assistant content to vary. Use `/burst N: <inline seed>` to provide content directly, or produce something first and then invoke /burst.
-```
+If the last 10 assistant turns hold nothing substantive, print a one-line message that names the inline form, and stop.
 
 ### 1.4 Cost + time pre-flight gate
 
 Before generating, classify the target:
 
 **Cost-incurring trigger.** If the target involves a paid-API call per variant
-(image generation via /flux-image, video generation, audio generation,
+(image generation via /image, video generation, audio generation,
 paid-API research calls, Perplexity deep-research), STOP and emit:
 
 ```
@@ -180,14 +133,6 @@ the same thing, not different things to say. Only diversify the message
 itself when the user explicitly asks for "different directions",
 "different angles", or "different takes" on the topic.
 
-**Self-check before sending.** Before emitting Block B, scan it:
-- Could V1 and V2 swap axis labels with no other change? If yes, the
-  variants are too close - regenerate one further apart.
-- Do all N variants sound like the same writer with cosmetic differences?
-  If yes, the wrapper isn't varying enough - push voice or structure harder.
-- Articulate "V1 is X, V2 is Y, V3 is Z" in three distinct words each. If
-  you cannot, the variants are not distinct enough.
-
 For each variant:
 
 ```
@@ -199,7 +144,41 @@ rewritten artifact must be drop-in replaceable - the user should be
 able to paste it where the original sat.}
 ```
 
-Axis pool, swing-variant rules, and sort order: `references/variation-axes.md`. Read it before generating Block B.
+#### Axis pool for spread variants
+
+Pick distinct axes - never produce two variants on the same axis. If only K-1 spread axes are defensible, pick the next-best axis rather than repeating an axis with different framing.
+
+- **Opener style** - swap the first 1-3 sentences for a different hook
+  (hook -> statement, question -> declaration, anecdote -> data point).
+- **Tone** - shift the register (analytical -> conversational, founder
+  voice -> operator voice, technical -> narrative).
+- **Structure** - reorder the spine (problem-solution -> solution-
+  problem, three-act -> one-cut, bullet list -> running prose).
+- **Lens** - reframe through a different angle (technical -> commercial,
+  market -> personal, abstract -> specific case study).
+- **Length** - tighten or expand (50% shorter or 2x). Only one length
+  variant per pass.
+- **Voice** - shift posture (committed -> exploratory, declarative ->
+  question-led, internal -> external voice).
+- **Metaphor system** - swap the controlling metaphor (maritime ->
+  mechanical, financial -> biological, military -> craft).
+
+#### Swing-variant rules
+
+- The swing variant is mandatory and explicit. Label it:
+  `## Variant {N} - swing: <opposite approach description>`
+- The swing inverts a defining property of the original. If long-form
+  explanatory, the swing is a one-line provocation. If data-led, the
+  swing is anecdote-led. If enthusiastic, the swing is sceptical.
+- Even when the swing fails the user's purpose, its presence forces
+  explicit perspective-checking. That is its job.
+
+#### Sort order
+
+- Variants 1..N-1: spread variants ordered by axis adjacency to the
+  original. Closest-to-original first, most-distant-axis last among
+  the spreads.
+- Variant N: always the swing variant.
 
 ### Block C - My pick + closer
 
@@ -211,89 +190,37 @@ target context}.
 Reply "use variant N" to converge (next /burst will walk back to your choice), or any other message to continue normally.
 ```
 
-The recommendation is one specific variant, not a hedge. "Variant 2 - the
-operator-voice lens lands the deal pipeline angle harder" beats "Variants
-2 or 4 both work." If two variants are genuinely tied, pick the one
-closer to the original on the axis that matters most for the target use
-case. The swing variant rarely wins this tiebreak.
+Recommend one specific variant, never a hedge. On a tie, pick the variant closer to the original on the axis that matters most.
 
 That is the full Phase 2 output. Nothing else - no preamble, no
 explanation of what /burst is, no commentary.
 
 ## Iteration patterns to expect
 
-When the user is in a writing-iteration session (drafting a LinkedIn
-post, line-rewriting an opener, picking descriptors), expect repeated
-`/burst` calls in the same conversation. Common rapid-fire patterns:
-
-- Opener variations -> descriptor swaps inside the opener -> mid-sentence
-  word swaps -> closer rewrites
-- Hook directions -> benefit phrasings -> CTA wording
-- Title options -> subtitle options -> tagline options
-
 Match the rhythm. The user who ran `/burst 5` four times in a row is
 likely to keep wanting N=5. Do not silently drop to the N=3 default. Treat each `/burst` as a fresh invocation, with distinct
 variants, labelled, and a pick. But read the cadence and pace with it.
 
-## Post-output behaviour (non-Phase, by design)
+## Post-output behaviour
 
-After Phase 2 the skill EXITS. No Phase 3 gate.
-
-The convergence pattern works free under Q1's walk-back rules:
-
-- User replies `use variant N` (or `take variant N`, `go with N`, `use 2`).
-  The assistant uses variant N as the new draft in a normal turn. Example:
-  "Using variant 2 as the new draft: <variant 2 text>". The next
-  `/burst` invocation walks back to that turn and varies variant 2.
-- Unrelated new request -> respond normally; variants sit in conversation
-  history but do not constrain future behaviour.
-- Modify-a-specific-variant ("variant 2, but with a shorter opener") ->
-  respond normally; produce the requested modification as a regular
-  assistant turn. Next /burst walks back to that modified turn.
-
-No special parsing in SKILL.md for any of these - they are all normal
-posture.
+After Phase 2 the skill exits. A reply such as `use variant N` is a normal turn, and the next `/burst` walks back to it.
 
 ## NEVER
 
-1. Never proceed to Phase 2 with invalid N. N must be an integer in 2-5.
-   Anything else aborts in Phase 1.1.
-2. Never produce variants that are near-duplicates of the original.
+1. Never produce variants that are near-duplicates of the original.
    Surface variations (one word, one comma) are contract failures.
-3. Never skip the swing variant. Even when all N variants could plausibly
-   be spread, one must invert the original's defining property. Variant
-   N is always the swing.
-4. Never produce two variants on the same axis. If only K-1 spread axes
-   are defensible, pick the next-best axis rather than repeating an axis
-   with different framing.
-5. Never describe variants as deltas. Each variant is a full rewritten
-   artifact, drop-in replaceable.
-6. Never persist variants to disk. Pure conversational.
-7. Never enter persistent / always-on mode. Single-shot per invocation.
-8. Never invent a statistic, price, date, or source to make a variant land.
+2. Never invent a statistic, price, date, or source to make a variant land.
    A data-led axis with no figure to hand emits a named placeholder plus a
    `[NEEDS FIGURE: ...]` line. It says so in the pick. `voice.md` forbids
    fabricated facts, statistics, names, and sources. A variant is prose the
    operator may ship (an invented statistic in `examples.md`, fixed
    2026-08-23).
-9. Never auto-route from natural language. Slash-only.
-10. Never write to memory, settings, skills, or rules. /burst is read-only.
-11. Never block on user response after Phase 2. The closer line is
-    informational, not a gate.
+3. Never persist variants to disk or write to memory, settings, skills or rules.
+4. Never enter an always-on mode or auto-route from natural language.
 
 ## Voice rules
 
-- Single hyphens `-` in prose, never `--`.
-- No em-dashes in any prose this skill generates.
-- Bilingual: if the user's preceding message is in Russian, respond in
-  Russian and produce Russian-language variants. If English, respond
-  in English. Axis-header lines stay English in both modes (they are
-  structural labels).
 - Workspace terminology per `.claude/rules/terminology.md`.
-- Each variant must be a real variation, not a near-duplicate. Surface
-  variations are failures of the contract.
-- The swing variant must genuinely invert a defining property of the
-  original. A "swing" that lands one step away is not a swing.
 
 ## Examples
 

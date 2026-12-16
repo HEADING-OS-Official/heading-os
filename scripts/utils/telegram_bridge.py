@@ -38,8 +38,10 @@ logger = logging.getLogger(__name__)
 
 #: A finished HELM turn alerts after this many minutes unanswered (the operator's v3 decision 4).
 DEFAULT_IDLE_MINUTES = 3
-#: One reminder this many minutes after the alert, when the episode is unchanged.
-DEFAULT_REMIND_MINUTES = 15
+#: Minutes after an alert before the one repeat reminder; 0 means no repeat
+#: reminder, the operator's decision of 2026-12-04 (HOS-477), the default since
+#: HOS-573 so that it no longer hangs on a settings line.
+DEFAULT_REMIND_MINUTES = 0
 #: How often the Lific board is read for yard comments waiting on HELM.
 DEFAULT_LIFIC_SECONDS = 120
 #: Lines of a dialog's question or of an action section an alert quotes.
@@ -155,15 +157,34 @@ def action_section(answer: str) -> list[str] | None:
 
 _PUSH_COMMIT = re.compile(r"\b(push|pushed|pushing|commit|commits|committed)\b", re.IGNORECASE)
 _OTHER_ASK = re.compile(r"\?|\b(merge|merged|answer|decide|decision|choose|choice|reply|review|send|sent|delete|remove|rotate|install|restart|cancel|key|password)\b", re.IGNORECASE)
+#: Where one clause of an action line ends: sentence punctuation, a comma, or a joining word.
+_CLAUSE_END = re.compile(r"[.;:!,]|\s(?:and|then|also|plus|but)\s", re.IGNORECASE)
+#: A clause that only says who waits or what stays stopped.
+_WAITS = re.compile(r"\b(wait|waits|waiting|stays|stopped|until)\b", re.IGNORECASE)
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+
+def _push_or_commit_line(line: str) -> bool:
+    """True when the line has no `_OTHER_ASK` word and every clause names a push or commit or only says who waits."""
+    if _OTHER_ASK.search(line):
+        return False
+    clauses = [c for c in _CLAUSE_END.split(line) if _HAS_LETTER.search(c)]
+    return (any(_PUSH_COMMIT.search(c) for c in clauses)
+            and all(_PUSH_COMMIT.search(c) or _WAITS.search(c) for c in clauses))
 
 
 def only_push_or_commit(body: list[str]) -> bool:
-    """True when every line of an action section names a push or commit and asks nothing else.
+    """True when every line of an action section is a push or commit request and nothing else.
 
     Such a section sends no A2 (bot audit 2026-12-04, rec 2): a push or commit
-    waits on the operator's word anyway and is not urgent.
+    waits on the operator's word anyway and is not urgent. Since HOS-573 a line
+    counts only when every clause of it names a push or a commit or says who
+    waits (`_push_or_commit_line`); before, the word list `_OTHER_ASK` alone
+    decided, and a second request in a word outside it sent no alert. Known
+    limit: a second request inside one clause with no joining word, or in
+    another language, is not seen.
     """
-    return bool(body) and all(_PUSH_COMMIT.search(ln) and not _OTHER_ASK.search(ln) for ln in body)
+    return bool(body) and all(_push_or_commit_line(ln) for ln in body)
 
 
 # ============================================================

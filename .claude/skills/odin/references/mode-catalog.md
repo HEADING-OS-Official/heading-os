@@ -2,16 +2,7 @@
 
 Consumed by: `.claude/skills/odin/SKILL.md` Phase 0 mode dispatch. Holds the detailed per-mode pipeline, templates, response formats, and writeback rules for `learn`, `consult`, `reflect`, `recall`, `teach`, `log`, `collect`, and `skill-proposal`. The `compile` mode pipeline lives separately in `compile-pipeline.md`. File format templates live in `templates.md`.
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Last Updated: 2026-10-31
 

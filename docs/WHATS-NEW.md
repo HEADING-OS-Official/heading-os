@@ -6,6 +6,61 @@ The current version is HEADING OS 3.5. From 3.1 on, one number names a release: 
 
 To move an existing installation to a newer release, follow "Update" in `INSTALL.md`.
 
+## Next release (not yet tagged)
+
+On `main`, not yet in a tagged release; it has no version number yet. This release removes commands. Fourteen typed commands and two forms of `/sync` stop working, and each of them except `/event-debrief` has a new form to type instead. That withdraws what the 3.1.1 notes below promised, that the eight old names of `/pitch`, `/image` and `/linkedin` stay as typed shortcuts. A request in plain words still reaches the right skill, so only what you type by hand changes.
+
+What you do:
+
+- Type the new form where you typed an old name. The table below lists every one.
+- If you used `/sync` to back up, type `/backup` for that now. `/sync` only pulls.
+- If a script of your own calls the image generator, change its path to `.claude/skills/image/scripts/generate_image.py`.
+
+### Removed: fourteen typed commands and two forms of `/sync`
+
+| You typed | Type now |
+|---|---|
+| `/email-respond` | `/email-draft reply` |
+| `/follow-up` | `/email-draft follow-up` |
+| `/ceo-to-ceo` | `/email-draft peer` |
+| `/competitor-intel` | `/osint versus [company]` |
+| `/market-brief` | `/osint snapshot [topic]` |
+| `/investor-pitch` | `/pitch investor` |
+| `/investor-update` | `/pitch update` |
+| `/keynote-deck` | `/pitch keynote` |
+| `/image-prompt` | `/image prompt` |
+| `/flux-image` | `/image generate` |
+| `/linkedin-post` | `/linkedin post` |
+| `/linkedin-series` | `/linkedin series` |
+| `/linkedin-archive` | `/linkedin archive` |
+| `/event-debrief` | No replacement command; see below. |
+| `/sync backup` | `/backup` |
+| `/sync pull` | `/sync`, or `/backup pull` |
+
+The old names are not kept as typed shortcuts.
+
+- `/email-draft` now has four modes: `new`, `reply`, `follow-up` and `peer`. The last three are what `/email-respond`, `/follow-up` and `/ceo-to-ceo` did.
+- `/osint` now has three outputs: `dossier` (the default), `versus` and `snapshot`. The comparison is still saved under `competitor-dossiers`. The market snapshot is now saved too, under `osint-dossiers`; before, it was not saved.
+- `/event-debrief` is gone, and no skill writes its ten-section debrief any more. After an event, log each contact with `/crm log`, which now carries three steps of the old skill: new commitments, one log per contact met, and the offer to capture the takeaways. Write to one person with `/email-draft follow-up`. No skill takes a request to write to everyone you met at an event.
+- The backup half of `/sync` is gone. `/sync` is now the short name of the new `/backup pull`, which fast-forwards the engine and the data repository from GitHub and commits and pushes nothing.
+
+### Changed: `/canopus` needs no plugin
+
+Steps 2, 3 and 5 of `/canopus` no longer name skills of the `superpowers` plugin. Step 2 is the request expansion of the prompt-refinement rule, step 3 is `/create-plan`, and in step 5 a yard runs `/implement` on the plan. The `superpowers`, `skill-creator`, `claude-md-management` and `frontend-design` plugins are now switched off in `.claude/settings.json`; `SKILLS.md`, "Adding your own skill", shows how to switch `skill-creator` on when you write a skill.
+
+### Changed: one rule file fewer
+
+The rule file `.claude/rules/measurable-execution.md` is removed. Its content, the `Measure:` block that ends every expanded task, now lives in `.claude/rules/prompt-refinement.md`, section "The Measure block". Five always-on rules are shorter (Voss, voice, security, human-gated sending and memory discipline): each keeps its rule, and the step-by-step procedure moved to a reference file that Claude reads when the moment comes. Of the Voss habits, only precise numbers stay in force in every session; the others apply when a drafting skill or the reference is loaded.
+
+### Changed: six skills behave differently
+
+- `/sentinel` with no argument shows the status and starts nothing. Before, it started the daemon when none was running. To start the daemon, ask for it in the message.
+- `/osint-advanced` shows the target, the mode, the streams it selected and each outside service that will receive the target's name, email address or username, and waits for your go before the first query.
+- `/scrutinize` loads four core reference files at the start and each other reference file when its phase or flag starts. Its Kimi judge and its Kimi code voice take the model from the `kimi_reasoning` pin in `config/council-models.json`.
+- `/telegram` reads a save to Saved Messages back and then tells you in one line, through the notification bot, what was saved.
+- `/council` leaves `ceo-only` material out of what it sends to Grok, and to a Gemini model you have not named as trusted.
+- `/notebooklm` adds a file of the data repository to a notebook only when you name the file.
+
 ## 3.5.0 (2026-12-06)
 
 Tagged `v3.5.0`; `install.sh` installs it. One file now names every local model, a queue loads and unloads local models for you, and six new jobs run on your own local model: a register of commitments, meeting briefs, meeting records, a Friday weekly review draft, a Sunday market pulse, and meeting analysis on a second machine. The morning dashboard has a new design, HTML files can be password-protected, the bot sends fewer and better-timed messages, and the Telegram bridge now only alerts. Every new job is off until you install it. Every command from 3.4.0 still works, except the Telegram bridge's own commands and buttons, which are gone.

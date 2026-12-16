@@ -14,7 +14,7 @@ data-scope:
 >
 > Applies to every visual artifact the company ships where its identity is implied. Decks (investor, product, keynote, sales), dashboards (briefings, status pages), product customer-facing surfaces, briefing HTML/PDF, investor materials, the public web. Does NOT apply to internal admin and utility surfaces nobody outside the team sees, code, structured machine output, or third-party content displayed verbatim.
 >
-> Last Updated: 2026-10-16 (data surface rebound to registry names, F-7.C1)
+> Last Updated: 2026-12-07 (one brand authority, three stale sentences corrected, two repeats removed)
 > Last Verified: 2026-08-31
 > Background and citations: `2026-05-25_design_visual-design-discipline-research.md` in the data repository, registry name `research-surveys` (Pass 5 synthesis, 5 research passes, 30 captured screenshots, and an Odin brain audit that found 20 non-contradicting entries: principles plus 6 positions, of which the synthesis names 13).
 > Empirical anchors: the `manifest.json` under the logical name `design-exemplars`, which `python scripts/data-path.py path design-exemplars` resolves (Pass 4 visual capture; a re-runnable scrape, so the name is placed in the runtime store and the directory is absent until `scripts/capture-design-exemplars.py` has run; the original 2026-05-25 capture, its `manifest.json` and 59 screenshots (counted 2026-10-16), is kept under the logical name `research-surveys` in `_drafts/exemplars/`), the embedded screenshot evidence in the companion catalog below, Anthropic's own Frontend Design cookbook at platform.claude.com.
@@ -26,7 +26,7 @@ Claude is not asked to be a designer. Claude is asked to produce visual artifact
 
 The principle behind this rule is that good design and human-reading design are the same thing measured from two ends. AI-default design is the statistical median of the training distribution made visible. It is locally inoffensive at every axis and globally unmistakable when stacked. The cure is parametric: measurable deviation at every axis where defaults exist, with concrete values named and audit gates that count deviations. This is the visual counterpart of `.claude/rules/humanization.md` for prose. The same shape, a different medium.
 
-Rule architecture: parametric leads, identity supplies the specifics. The mechanical fundamentals are constant. The concrete values (brand palette, typeface, spacing tokens) come from the company's brand authority. The brand authority is the newest deck under the registry name `brand-presentations` (its filename carries the revision date and is private, so it is not spelled here), in the private data overlay. The dashboard that served as its implementation left with the bridge daemon (HOS-7, 2026-09-21), and its markup is not recoverable from this repository's history. **This rule has no in-repo implementation to read.**
+Rule architecture: parametric leads, identity supplies the specifics. The mechanical fundamentals are constant. The concrete values (brand palette, typeface, spacing tokens) come from the company's brand authority. The brand authority is the brand design system under the registry name `brand-kit`, in the private data overlay; the registry name `brand-presentations` keeps the decks as history. The dashboard that served as its implementation left with the bridge daemon (HOS-7, 2026-09-21), and its markup is not recoverable from this repository's history. **This rule has no in-repo implementation to read.**
 
 ## Step 0 - Test before redesigning (calibration gate, mandatory)
 
@@ -173,8 +173,8 @@ This rule is register-conditional. Internal admin and utility surfaces are exemp
 - Investor materials, board materials, fundraising decks, data room artifacts.
 - Customer-facing product UI (an analyst dashboard, AI assistant surfaces, a customer console).
 - Marketing site, product pages, status pages.
-- Briefing HTML and PDF (intel-briefing-newsletter, market-brief, ceo-intel, dashboard, weekly-review outputs).
-- Decks: keynote-deck, pptx-generator outputs, investor-pitch outputs, proposal renders.
+- Briefing HTML and PDF (intel-briefing-newsletter, osint, ceo-intel, dashboard, weekly-review outputs).
+- Decks: pitch outputs, pptx-generator outputs, proposal renders.
 - Corporate documents per the five locked doctypes (corporate-letter, proposal, partnership-doc, official-doc, xpager).
 
 **Out of scope (rule does not apply):**
@@ -192,7 +192,6 @@ In this repo and its data repository:
 
 - The corporate style guide (data repository, registry name `corporate-style-guide`) - locked colors, typography, letterhead, signature, footer, file naming, authoring checklist for the five locked corporate doctypes.
 - `visual-design-discipline.md` (data repository, `reference-docs`) - the companion catalog: exemplar shelf, anti-pattern catalog, audit checklists.
-- The former dashboard implementation is gone (HOS-7, 2026-09-21) and not recoverable from this repository's history; there is nothing in the tree to look at.
 - `.claude/rules/corporate-docs.md` - guardrail and trigger protocol for the five locked doctypes.
 - `.claude/rules/humanization.md` - prose-level humanisation rule. The visual rule is its sibling.
 - `.claude/rules/voice.md` and `.claude/rules/terminology.md` - cross-cutting voice and terminology.
@@ -231,9 +230,9 @@ The mechanical tells are audited by `scripts/visual-discipline-check.py`, which 
 | **DOCX** | **no** | **no** |
 | PNG and every other raster | no | no |
 
-**PDF and DOCX are read by nothing.** This rule used to say they "stay regex-only", which implied a scan that has never existed for either. That matters most where the rule is strictest: `## The carve-out` below puts all five locked corporate doctypes in scope, and every one of them renders to PDF and four of them to DOCX. Those renders are audited by no engine at all, and the only check on them is a person looking at the page.
+**PDF and DOCX are read by nothing.** This rule used to say they "stay regex-only", which implied a scan that has never existed for either. That matters most where the rule is strictest: `## The carve-out` above puts all five locked corporate doctypes in scope, and every one of them renders to PDF and four of them to DOCX. Those renders are audited by no engine at all, and the only check on them is a person looking at the page.
 
-PNG is in this rule's `paths:` globs and in no engine either. The globs decide when the rule loads for whoever is working; they are not a claim that anything scans the file.
+PNG is in this rule's `data-scope:` list and in no engine either. That list decides when the rule is named to whoever is working; it is not a claim that anything scans the file.
 
 ```bash
 python scripts/visual-discipline-check.py <file-or-dir>              # regex only
@@ -291,7 +290,6 @@ The CEO can request the audit at any time during a session.
 
 - **Over-scrubbing without replacing (the vacuum trap).** Banned-pattern removal that leaves nothing in its place produces empty, lifeless artifacts. Removal must be paired with replacement: kill the gradient, name the brand voltage that replaces it.
 - **Mechanical 1-spread-1-tight parametric rhythm.** Mechanical compliance with the deviation count (every artifact has exactly 4 deviations on a "human offset" layer) is itself a pattern an audit will eventually recognize. The rule mandates *deliberate variance*, not a metronome of variance.
-- **Forced specifics that are fabricated.** "Acme Platform saved Customer X 17 days of incident response time" is humanising only if it is also true. Inventing specifics is worse than generalising. When the specifics are unknown, ask the operator or leave a bracketed placeholder.
 - **Identity-level mimicry without substrate.** "Use the company brand voice" applied without consulting the Product Deck produces caricature, not voice.
 - **Ignoring the rule on "internal" output that is in fact external.** An "internal" dashboard that becomes a screenshot in a press piece was not internal. When in doubt about scope, apply the rule.
 

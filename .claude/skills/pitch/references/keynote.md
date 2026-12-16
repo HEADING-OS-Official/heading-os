@@ -1,19 +1,8 @@
 # Keynote Deck
 
-Consumed by: `.claude/skills/pitch/SKILL.md`, mode `keynote` (the alias `/keynote-deck` runs the same mode).
+Consumed by: `.claude/skills/pitch/SKILL.md`, mode `keynote`.
 
-Last Updated: 2026-10-30
-
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+Last Updated: 2026-12-07
 
 Produce a presentation deck for an event, VIP meeting, or government engagement.
 
@@ -33,16 +22,7 @@ context: [Any specific context, asks, or goals for this presentation]
 
 ## Phase 0: Company context
 
-This skill frames everything through the user's own company, read at run time and never written into this file. Resolve each name with `read <name>` and read what is there:
-
-- `business-info` - the company, its products and how it writes their names, its sector, partners and customers
-- `strategy` - priorities, positioning, target markets and priority regions
-- `current-data` - live metrics, deployments and proof points
-- `pipeline` - active deals and investor conversations
-- `voice-guide` - voice and tone
-- `skill-data skill=keynote-deck` - the operator's own frame for this skill, if one exists: company lens, section and callout names, region list, proof points, voice notes. Where it is present, take its frame over; the procedure below stays this skill's.
-
-Take the company name, products, sector, priority regions and position from these records. Use them wherever this file says "the company", "the product" or "Priority Region N". A record can be missing or empty. Then name it in the output and say how to fill it: run `/setup-wizard`, or write the file at the address `.venv/bin/python scripts/data-path.py path <name>` prints. Continue with a neutral frame that claims nothing the records do not hold. Never invent a company, a product, a customer or a figure.
+Run Phase 0 of `SKILL.md` first. It reads the company records and this mode's frame.
 
 Also read:
 - `market-intelligence` — Market data for relevant sections, if present
@@ -55,9 +35,7 @@ Also read:
 
 ## Phase 1: Opening Hook (2-3 slides)
 
-- Slide 1: A single powerful statement, striking statistic, or story opening
-- Slide 2: The tension / the problem (why this audience should care)
-- Slide 3: The promise of what they'll leave knowing
+Three beats: a single powerful statement, statistic or story opening; the tension, why this audience should care; the promise of what they will leave knowing.
 
 **Voice note:** open with a story or a counterintuitive observation, as `voice-guide` describes the operator's style — never "Today I'm going to talk to you about..."
 
@@ -74,10 +52,7 @@ Frame the problem in terms this specific audience experiences, using the buyer p
 
 ## Phase 3: The Solution (3-4 slides)
 
-- The company's platform narrative from `business-info` (not a product tour — a capability story)
-- The company's one-line promise, as it writes it
-- What changes for the audience when they have it: what they can see, what they can do
-- The architectural principle that sets the company apart
+Tell the company's platform narrative from `business-info` as a capability story, not a product tour: its one-line promise, what changes for the audience, and the architectural principle that sets it apart.
 
 ---
 
@@ -96,17 +71,13 @@ With no `current-data`, leave each proof slide as a bracketed placeholder and sa
 
 ## Phase 5: The Future (1-2 slides)
 
-- The expansion sequence `strategy` sets (home market → adjacent → expansion)
-- The category the company is building
-- What the world looks like when the company's promise is the standard
+The expansion sequence `strategy` sets, the category the company is building, and the world when its promise is the standard.
 
 ---
 
 ## Phase 6: Close + Call to Action (1-2 slides)
 
-- The one thing you want the audience to do or think after leaving
-- Clear, specific ask or invitation (meeting, follow-up, partnership conversation)
-- The presenter's contact / next step
+The one thing the audience should do or think after leaving, a clear and specific ask or invitation, and the presenter's contact or next step.
 
 ---
 
@@ -123,7 +94,6 @@ For each slide provide:
 ## Voice Rules
 
 - The operator's voice from `voice-guide`. Product names styled exactly as `business-info` writes them.
-- Hyphens only (never em-dashes).
 
 ## NEVER
 - Invent a deployment, a partner, a customer or a figure

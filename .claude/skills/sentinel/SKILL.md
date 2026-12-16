@@ -4,7 +4,6 @@ disable-model-invocation: true
 description: "Manage the Sentinel background daemon that monitors corporate email (Exchange) and Telegram for urgent messages. Start, stop, check status, view logs, and configure monitoring. EXPLICIT INVOCATION ONLY - daemons live on the always-on service host and are off-limits without CEO sign-off."
 argument-hint: "[start|stop|status|logs|config]"
 allowed-tools: "Bash(.venv/bin/python:*), Read"
-model: haiku
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -16,8 +15,8 @@ x-heading-capability:
     against the CEO Calendar Policy, and alerts via Telegram.
   how: >
     Explicit only: type /sentinel [start|stop|status|logs|config]; not
-    auto-triggered. Drives scripts/sentinel.py; default starts the daemon if
-    it is not already running and shows status.
+    auto-triggered. Drives scripts/sentinel.py; the default shows the status
+    and starts nothing.
   when: >
     Use to start, stop, or check the comms-monitoring daemon. For a one-off
     inbox triage use /email-intel; for ad-hoc Telegram use /telegram.
@@ -38,11 +37,9 @@ Manage the Sentinel background daemon that monitors corporate email (Exchange) a
 Parse the user's intent and run the appropriate command:
 
 ### Default (no arguments / just "/sentinel")
-HELM only: starting, stopping or restarting the daemon never happens from a YARD. Check status first. If Sentinel is already running, show the status. If it is NOT running, start it in daemon mode automatically, then show the status.
+HELM only: starting, stopping or restarting the daemon never happens from a YARD. The default shows the status and starts nothing. Start the daemon only when the operator's message says start, and only on the host that runs the `sentinel` unit.
 ```bash
 .venv/bin/python scripts/sentinel.py --status
-# If output says "NOT running" -> start daemon, then show status again:
-.venv/bin/python scripts/sentinel.py --daemon && .venv/bin/python scripts/sentinel.py --status
 ```
 
 ### Start Sentinel (foreground)
@@ -100,7 +97,7 @@ Key settings:
 
 ## Prerequisites
 
-- `ANTHROPIC_API_KEY` must be set in `.env` (get from console.anthropic.com)
+- `ANTHROPIC_API_KEY` or `CLIPROXY_API_KEY` must be set in `.env`. The script uses `ANTHROPIC_API_KEY` when both are set.
 - Telegram session must be authenticated (run `/telegram setup` if needed) -- this covers Sentinel's Telegram *reading* only
 - `TELEGRAM_NOTIFY_BOT_TOKEN` in `.env` -- alerts and digests go out over the notifications bot, and without this token nothing is delivered (setup: `TELEGRAM-AND-ALERTS.md` section 7). That guide is in the data repository under registry name `spec-docs`.
 - `SENTINEL_TELEGRAM_TARGET` in `.env` (falling back to `ODIN_CADENCE_TELEGRAM_TARGET`) -- the chat id alerts land in; unset means no alert is delivered

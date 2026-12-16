@@ -15,7 +15,7 @@ env var therefore degrades to "no telemetry", never to "telemetry on".
 Two features absorbed from the vault:
 1. Observability air-gap: `scripts/utils/observability.py` calls `is_sensitive()`
    and suppresses tracing when it is True.
-2. External-API prompt sanitization — design skills (`/design`, `/flux-image`,
+2. External-API prompt sanitization — design skills (`/design`, `/image`,
    `/pptx-generator`) apply `sanitize_prompt_guidance()` when `is_sensitive()` is
    True; /pptx-generator sends nothing out and carries the same section for
    any prompt it hands on.

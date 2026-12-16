@@ -1136,14 +1136,16 @@ def write_day(day: str, copies: list[Copy], lexicon_sha: str | None, sources: se
         kept = [ln for ln in path.read_text(encoding="utf-8").splitlines()
                 if ln.strip() and json.loads(ln).get("source") not in sources]
     lines = kept + [json.dumps(c.record(lexicon_sha), ensure_ascii=False) for c in copies]
-    _write_atomic(path, "".join(ln + "\n" for ln in lines))
     st = state_dir(create=True)
     mpath = st / f"anon-map-{day}.json"
     old = json.loads(mpath.read_text(encoding="utf-8")) if mpath.is_file() else {}
     mapping = {k: v for k, v in old.items() if v.get("source") not in sources}
     for c in copies:
         mapping[c.copy_id] = c.map_entry() | {"source": c.source}
+    # The mapping first (HOS-574): a crash between the two writes then leaves
+    # a mapping with no copies, never copies with no mapping.
     _write_atomic(mpath, json.dumps(mapping, ensure_ascii=False, indent=1) + "\n", 0o600)
+    _write_atomic(path, "".join(ln + "\n" for ln in lines))
     return path, mpath
 
 

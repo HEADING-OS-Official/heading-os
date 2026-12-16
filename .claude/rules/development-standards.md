@@ -134,7 +134,10 @@ the inventory is derived from `git ls-files` on every run rather than stored.
 the bytes on disk right now.
 
 It never audits anything and never calls a model. Selecting and recording are
-its whole job. Since the 2026-09-21 test-suite split no test asserts that separation, so what
+its whole job, with one addition: once a week `audit-rotation.timer`, installed
+by `scripts/install-audit-rotation-timer.sh`, runs
+`scripts/audit-rotation.py --file-issue`, which files the next slice as one HOS
+backlog issue and never a second while one is open. Since the 2026-09-21 test-suite split no test asserts that separation, so what
 keeps a ledger from quietly becoming a standing campaign is a reader.
 
 **A finding is fixed, not filed.** Operator instruction, 2026-09-02. An artifact
@@ -165,54 +168,30 @@ of them. Its prompt must ask for what Phase 5 below requires: a reproduction run
 `Fix-Note:` line, and a test only for failure A or B. It leaves the tree dirty. The operator reads the diff and the evidence, and their
 word closes the finding.
 
-Nothing here is armed by default. There is no installed timer, and arming one is
-an explicit operator action, not a consequence of this rule existing.
+Nothing here is armed by default. The weekly timer runs only after the operator
+runs its installer: arming it is an explicit operator action, not a consequence
+of this rule existing.
 
 ## Before Building Anything
 
 1. **Research first.** Use Context7 (`python scripts/context7.py`) to validate against the latest documentation for any library, framework, or platform being used. Never rely solely on training data.
-2. **Read, then state the approach.** Before editing, read the code the change touches and its callers, then say in a few lines what you will change and why, naming any assumption you have not checked. How deeply to reason is set by the effort level, not by this line. Use `/deep-think` only for a genuine choice between several options (architecture, a trade-off with no obvious winner), where the written decision analysis it produces is the deliverable.
+2. **Depth of reasoning.** How deeply to reason is set by the effort level, not by this line. Use `/deep-think` only for a genuine choice between several options (architecture, a trade-off with no obvious winner), where the written decision analysis it produces is the deliverable.
 3. **Check what exists.** Search the workspace for existing patterns, utilities, and conventions before creating new ones. Reuse `scripts/utils/` modules. Follow established skill/script patterns.
-4. **Read full files.** Read tool defaults to `limit: 10000` for source files, notes, long markdown, and generated outputs. Silent truncation at the 2000-line default hides later functions, success criteria, and end-of-file declarations. Use smaller limits only for known-small files or specific ranges.
 
 ## Restraint
 
-Scope discipline for every workspace edit. Two principles from Karpathy's LLM-coding guidelines; the other two he lists are already covered ("think before coding" by `.claude/rules/prompt-refinement.md`, "goal-driven execution" by `/create-plan` and `/implement`).
+Scope discipline for every workspace edit: add the minimum that solves the problem, and touch only what the task requires. One point is specific to this workspace:
 
-Tradeoff: these principles bias toward caution over speed. For trivial tasks, use judgment.
-
-Simplicity governs the code you add. Surgical changes governs the code already there. They do not overlap, and neither overrides the other.
-
-### Simplicity first
-
-Minimum artifact that solves the problem. Nothing speculative. Applies to what you are writing now.
-
-- No features, flags, or options beyond what was asked.
-- No abstractions for single-use code.
-- No error handling for scenarios that cannot occur.
-- If the code you are adding runs long and half of it would do, rewrite it before declaring done.
-
-The test: would a senior engineer call what you wrote overcomplicated? If yes, simplify.
-
-### Surgical changes
-
-Touch only what the task requires. Clean up only your own mess. Applies to code that already exists.
-
-- Do not "improve" adjacent code, comments, or formatting.
-- Do not refactor what is not broken, even when you would write it differently.
-- Match existing style in the file you are editing.
 - Remove imports, variables, and helpers that your change orphaned. Leave pre-existing dead code in place. Surface it instead: name it in your summary to the CEO, or log it to the relevant thread. Do not delete it.
-
-The test: every changed line traces directly to the request.
 
 ### Carve-out: mandatory fixes override restraint
 
 Restraint limits scope. It never excuses skipping a fix the workspace already requires. Two obligations override it:
 
 - **Security findings.** Open items in the registry name `security-findings` (`python scripts/data-path.py path security-findings`) for files you are about to touch are fixed FIRST, before the requested change, per the global security rule in `~/.claude/CLAUDE.md`.
-- **Review findings.** Code-review and `/scrutinize` findings are all fixed before declaring done, never triaged into fix-now versus fix-later.
+- **Review findings.** Every Important finding of a code review or `/scrutinize` (a bug or vulnerability the change introduced or made reachable) is fixed before declaring done. A nit or a pre-existing finding is recorded on the issue as a named residue, never sent back for a fix round (operator decision 2026-12-13, HOS-611).
 
-A mandatory fix that reaches into adjacent code is not a "surgical changes" violation. When it widens the diff, say so explicitly in your summary so the wider change stays visible. If restraint and a security control genuinely conflict, the security control wins and the conflict is surfaced to the CEO.
+A mandatory fix that reaches into adjacent code is not a restraint violation. When it widens the diff, say so explicitly in your summary so the wider change stays visible. If restraint and a security control genuinely conflict, the security control wins and the conflict is surfaced to the CEO.
 
 ## Debugging Discipline
 
@@ -277,93 +256,7 @@ Before declaring done: the original repro no longer reproduces; the `Fix-Note:` 
 
 ## Skill Standards
 
-Every skill in `.claude/skills/{name}/SKILL.md` must have:
-
-**Frontmatter (YAML between `---` markers):**
-
-Top-level fields (per Anthropic's SKILL.md spec):
-- `name` -- kebab-case identifier (required)
-- `description` -- detailed trigger description including when to use AND when not to use (required)
-- `argument-hint` -- expected input format, e.g., `"[target]"` (recommended)
-- `allowed-tools` -- explicit tool list, e.g., `"WebSearch, WebFetch, Read, Bash(.venv/bin/python:*)"` (recommended). Grant the interpreter the body actually runs, and run scripts as `.venv/bin/python scripts/<name>.py`, never a bare `python` or `python3` (operator decision 2026-10-16, engine audit F-1.27)
-- `context: fork` -- if the skill needs isolated context (recommended for complex skills)
-- `metadata.author` -- `Misha Hanin` (required)
-- `metadata.email` -- `misha.hanin@headingos.com` (required)
-- `metadata.version` -- semantic version, e.g., `"1.0"` (required)
-
-Invocation control flags (optional, harness-enforced — verified against current Claude Code SKILL.md spec, 2026-05-17):
-
-- `disable-model-invocation: true` -- the model cannot trigger the skill from natural language or as a tool. Only an explicit user-typed slash command fires it. Use for any skill whose description already says "EXPLICIT INVOCATION ONLY" or "NEVER auto-trigger", and for high-blast-radius actions where accidental routing is unacceptable. Adopters include `/prime`, `/osint-advanced`, `/workspace-deep-audit`, `/devil`, `/burst`, `/modem-tune`, `/clear-handover`, and others; for the live set, run `grep -rl "disable-model-invocation: true" .claude/skills/`.
-- `user-invocable: false` -- inverse of the above. Hides the skill from the `/` menu so the CEO never invokes it directly, while leaving the model free to trigger it contextually. Use for background-context or internal-only skills that other skills depend on but should not appear as user-facing commands. No current adopters in this workspace.
-
-Both flags are top-level frontmatter fields (siblings of `name`, `description`, `allowed-tools`). They are harness-enforced and supersede any prose policy ("NEVER auto-trigger") written into `description`.
-
-The `x-heading-orchestration:` block (`parallel_safe`, `shared_state`, `triggers`) is retired, operator decision 2026-10-16 (engine audit F-1.29, question 43): its only consumer, the parallel orchestrator rule, was removed on 2026-09-28, so no skill carries it and `scripts/skill-metadata-check.py` no longer requires it.
-
-The `x-` prefix signals "workspace extension, not part of Anthropic's standard SKILL.md spec." Anthropic's tooling ignores unknown frontmatter fields today; the namespaced block keeps that contract intact even if a future release tightens validation. New skills use the `x-heading-*` namespace; as of v0.5.0 the parser (`scripts/skill-metadata-check.py`) accepts only `x-heading-*`; the legacy company-prefixed key was removed.
-
-Example shape:
-
-```yaml
----
-name: example-skill
-description: One-paragraph trigger description
-allowed-tools: "Read, Bash(.venv/bin/python:*)"
-metadata:
-  author: Misha Hanin
-  email: misha.hanin@headingos.com
-  version: "1.0"
-x-heading-routing:
-  category: Operations
-  triggers: ["example phrase", "another trigger"]
-  exclusions: ["<signal> -> /<other-skill>"]   # or ["N/A"]
-  router: auto                                  # or manual (NEVER auto-trigger skills)
-  # label: "/name [args]"                       # only when the Skill cell is not the plain /name
-x-heading-capability:
-  what: >
-    Plain one-to-two-sentence statement of what the skill produces or does.
-  how: >
-    How to invoke it (slash command + argument-hint) and the typical flow or
-    where output lands.
-  when: >
-    When to use it, and when NOT to (name the alternative skill).
----
-```
-
-Capability self-explanation (under `x-heading-capability:` namespaced block, recommended):
-- `what` / `how` / `when` -- plain-language folded scalars describing the skill in the operator's own terms. **Nothing renders these fields today** (their dashboard page left with HOS-7, 2026-09-21). Keep writing them anyway, 1-2 sentences each, ASCII-only, grounded in the skill's real behaviour and router exclusions: they are the only place a skill states what it does in prose a person reads rather than in trigger vocabulary a router matches. Whether a terminal surface should render them again is open and unresolved.
-
-Router registry (under `x-heading-routing:` namespaced block, required for every routable skill; F-5.1):
-- `category` -- one of `Intel | Communication | Content | CRM | Design | Strategy | Operations`; which registry table the skill's row lands in.
-- `triggers` -- list of the router-cell trigger phrases (the Triggers column). 
-- `exclusions` -- list of the router-cell disambiguation rules (the Exclusions column), e.g. `["\"competitor\" -> /competitor-intel"]`, or `["N/A"]`.
-- `router` -- `auto` (routable from natural language) or `manual` (NEVER auto-trigger / `disable-model-invocation` skills).
-- `label` -- OPTIONAL; only when the Skill-column cell is not the plain `/name` (e.g. an arg-hint like `/scrutinize [target] ...`).
-
-**The skill router is GENERATED from these blocks** by `scripts/generate-skill-router.py`, in a two-layer split (F-5.2): a compact always-on policy with a generated collision map for the overlap clusters in `.claude/rules/skill-router.md`, and the full per-category table (Skill | Triggers | Exclusions) in each `reference/skill-router/<category>.md`. Never hand-edit either layer: edit the skill's `x-heading-routing` frontmatter, then run `python scripts/generate-skill-router.py`. CI and pre-commit run `--check` (regen -> diff across BOTH layers), which fails on any content drift, a missing/orphan category file, or a skill missing its block (the last fails with the file path and a paste-ready fix-it snippet). `--flat` prints the legacy flat monolith to stdout for debugging. The one-shot migration that first populated these blocks was removed on 2026-09-28 (commit `f5d8a9b4`, HOS-166) and archived in the data repository in `2026-09-28-decision-map-removals.zip`, under the registry name `system-code`, in `archive/`.
-
-**Body:**
-- Size budget (F-5.3): each `SKILL.md` is capped at **500 lines AND 18432 bytes (18 KB)** hard, with a **16384-byte (16 KB) warn** threshold; use the `references/` subdirectory for overflow. `scripts/skill-metadata-check.py` enforces the budget in CI (flagless) and pre-commit (`skill-size-budget` hook) - a HARD violation exits 1 unconditionally; a WARN prints but does not block.
-- Phased execution (Phase 0: context loading, Phase 1: execution, Phase 2: synthesis, Phase 3: output)
-- Reference files must include: H1 title, "Consumed by" pointer, "Last Updated" date
-- Voice rules section matching workspace standards (hyphens, product names, required terms)
-- NEVER section listing explicit prohibitions
-
-**Skill artifacts:**
-- `triggers.json` (**mandatory for routing-sensitive skills**, recommended for all) -- a JSON array of `{ "query": "...", "should_trigger": true|false }` cases, 6-10 positives and 6-10 negatives, with negatives drawn from the skill's documented router exclusions. Regression-tested by `scripts/skill-trigger-test.py` (LLM-judge, advisory). When a skill's triggers or exclusions change, update its `triggers.json` and re-run the harness. Classified the same as the skill. A skill is *routing-sensitive* when it shares trigger vocabulary with another skill or carries a non-trivial exclusions list in `.claude/rules/skill-router.md` -- the surface where a new skill can silently hijack an existing skill's queries. **Growth policy:** any new or re-scoped routing-sensitive skill ships with `triggers.json` in the same change; run `skill-trigger-test.py --changed --strict --threshold 0.85` by hand before shipping (tests only changed skills; surfaces regressions). Nothing runs it as a gate. Tracked, not yet enforced: quarterly consolidation of thin single-use skills into subcommand families (the `/crm`, `/marp` model), and a deterministic keyword pre-classifier feeding the model router if routing precision degrades.
-  - **Coverage is now mechanically gated (F-6.1).** `scripts/skill-metadata-check.py` classifies every skill's corpus and exits 1 (UNCONDITIONALLY, so the flagless CI "Skill metadata contract" step and the `skill-size-budget` pre-commit hook both enforce it) when an **auto-routable** skill lacks a valid `triggers.json`. "Auto-routable" means `x-heading-routing.router: auto` AND NOT `disable-model-invocation: true`; a `router: manual` or `disable-model-invocation: true` skill is EXEMPT (it never auto-routes, so a routing corpus is meaningless). A valid corpus is a JSON array of `>= 6` `{query, should_trigger}` cases with `>= 4` positives and `>= 2` hard negatives. Pre-F-6.1 uncovered skills are grandfathered by the committed, only-shrinks `config/triggers-coverage-baseline.json` (regenerated shrink-only via `--write-baseline`: it removes now-covered skills, never adds a newly-shipped one), so a NEW auto-routable skill must ship a corpus. The official `skill-creator` plugin, the one skill-authoring tool here since the engine-local copy was removed on 2026-10-16, scaffolds only `name` and `description`; add every field above and the `triggers.json` corpus yourself, then run `.venv/bin/python scripts/skill-metadata-check.py` before the first commit.
-
-### Post-synthesis brain audit
-
-Any skill that produces a synthesized answer over a source set MUST invoke `/brain-audit` at the end of its synthesis phase and append the returned footer to its output. The audit reports newest-source dates, modality coverage, and source disagreements.
-
-Invocation pattern:
-
-> Invoke `/brain-audit --sources <comma-separated paths> --entity <name>`
-
-If the skill is not entity-scoped (e.g., a multi-section dashboard), omit the entity flag. The audit gracefully degrades to a no-entity footer.
-
-For the live set of composers, ask the tree, never this paragraph: `grep -rl "brain-audit" .claude/skills/ --include=SKILL.md`. A hand-written list here drifted from the tree once already. New synthesis skills MUST adopt the same pattern. A future `scripts/artifact-evaluator.py` check will flag missing composition; until it exists, the grep is the only current answer.
+Moved on 2026-12-07 (HOS-521) to `.claude/rules/skill-standards.md`, path-scoped to `.claude/skills/**`, so it loads only in a session that touches a skill: frontmatter, the router registry, the size budget, `triggers.json`, and the post-synthesis brain audit. Read that file before you create or change a skill from a session that has not touched one.
 
 ## Script Standards
 
@@ -382,7 +275,6 @@ Every Python script in `scripts/` must follow:
 - Use `from scripts.utils.colors import GREEN, YELLOW, RED, CYAN, GRAY, BOLD, RESET`
 - Use `from scripts.utils.api import load_api_key` for single API keys; `load_env()` for multi-variable `.env` reads (Exchange credentials, OAuth configs)
 - Use `pathlib.Path` objects, not string paths
-- Catch `HTTPError` before `URLError` (HTTPError is a subclass -- Context7 validated)
 - `argparse` for CLI interface
 - `if __name__ == "__main__":` guard
 - No hardcoded paths -- use workspace utility functions
@@ -438,13 +330,13 @@ Skill reference files in `.claude/skills/{name}/references/` additionally need:
 
 ## Validation Gates (Before Declaring Done)
 
-1. **Hidden character scan:** `python scripts/sanitize-text.py {file} --scan` on every new/modified file
-2. **Python syntax check:** `python3 -m py_compile {script}` for all Python files
+1. **Hidden character scan:** `.venv/bin/python scripts/sanitize-text.py {file} --scan` on every new/modified file
+2. **Python syntax check:** `.venv/bin/python -m py_compile {script}` for all Python files
 3. **Frontmatter validation:** Verify YAML parses correctly, all required fields present
-4. **Size budget:** `python scripts/skill-metadata-check.py` enforces <= 500 lines AND <= 18432 bytes per `SKILL.md` (warn >= 16384 bytes), in CI + the `skill-size-budget` pre-commit hook
+4. **Size budget:** `.venv/bin/python scripts/skill-metadata-check.py` enforces <= 500 lines AND <= 18432 bytes per `SKILL.md` (warn >= 16384 bytes), in CI + the `skill-size-budget` pre-commit hook
 5. **Documentation propagation:** Update `GETTING-STARTED.md` under `templates` (per documentation propagation rule). On the CEO workspace, also update `workspace-overview`.
 6. **Context7 validation:** For any code using external libraries or APIs, fetch current docs via Context7 and validate patterns
-7. **Artifact evaluation:** Run `python scripts/artifact-evaluator.py --path {artifact}` on new skills, scripts, reference files, and rules. Use `/implement --evaluate` to integrate the feedback loop into implementation
+7. **Artifact evaluation:** Run `.venv/bin/python scripts/artifact-evaluator.py --path {artifact}` on new skills, scripts, reference files, and rules. Use `/implement --evaluate` to integrate the feedback loop into implementation
 
 ## Live Tool/API Validation
 

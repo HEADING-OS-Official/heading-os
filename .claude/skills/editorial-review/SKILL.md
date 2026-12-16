@@ -48,17 +48,17 @@ The full method (document arcs, operation vocabulary, defect checklist, the hard
 
 ## Phase 0: Load context
 
-1. Read `reference/editorial-review.md` (the document-model arcs, the operation vocabulary, the defect checklist, the boundary table).
+1. Read `reference/editorial-review.md`.
 2. Read `.claude/rules/humanization.md` and confirm the boundary. This skill stops at the paragraph. Everything below it belongs to that rule: rhythm, specificity, banned vocabulary, and the calibration gate.
 3. Read the target document **in full** (the `file:<path>` argument, or the pasted text). Never review a draft you have only skimmed.
 
 ## Phase 1: Structural pass
 
-1. **Select one document model** from `reference/editorial-review.md` (proposal arc, intel-brief arc, investor-narrative arc, argument/decision-note arc, or a generic model). State the choice and its primary rule in one sentence. The form is "This deliverable should follow the {model}; its primary rule is {rule}."
-2. **Map the structure** — list each major section with an approximate word count. This forces measurement before recommendation.
-3. **Walk the defect checklist.** It covers the orphan section, claim-without-evidence, evidence-without-claim, the buried lede, and flat hierarchy. It also covers redundant paragraphs, missing scaffolding, no document-level stance, and scope violation.
-4. **Emit findings.** Tag each with exactly one operation, a one-sentence rationale, and a word-impact estimate. The operations are CUT, MERGE, MOVE, CONDENSE, SPLIT, ADD, PROMOTE, DEMOTE, PRESERVE, and QUESTION. PRESERVE protects comprehension aids from over-cutting, because summaries and examples are reinforcement, not redundancy.
-5. **Close with the summary block.** It carries total recommendations, estimated reduction with its percentage of the original, the meets-length-target verdict, and comprehension trade-offs.
+1. **Select one document model** from `reference/editorial-review.md`. State it in one sentence: "This deliverable should follow the {model}; its primary rule is {rule}."
+2. **Map the structure.** List each major section with an approximate word count.
+3. **Walk the defect checklist** of the reference file.
+4. **Emit findings.** Tag each with exactly one operation of the reference vocabulary, a one-sentence rationale, and a word-impact estimate.
+5. **Close with the summary block** of the reference file.
 6. **Optional — pull a critique method.** For a hard restructure, run `.venv/bin/python scripts/elicit.py show "Critique and Refine"` or `"Red Team vs Blue Team"` from the shared elicitation catalog. Apply it to the argument arc. Skip it when the checklist already bites.
 7. **APPROVAL GATE.** Present the findings. Apply NO structural edit until the CEO approves (per `.claude/rules/voice.md`: no structural changes without approval). "No substantive changes recommended — the structure is sound" is a valid, explicit completion. On approval, apply only the approved operations, editing structure (move/cut/merge/condense), never wording.
 
@@ -75,15 +75,11 @@ The full method (document arcs, operation vocabulary, defect checklist, the hard
 
 ## Voice rules
 
-- Hyphens, not em-dashes in the operation labels and prose; terminology per `.claude/rules/terminology.md`.
-- The skill proposes; the CEO decides. Frame every finding as a recommendation, never an executed change.
-- Sentence case in any headings the skill itself emits.
+- Terminology per `.claude/rules/terminology.md`.
 
 ## NEVER
 
 - NEVER do sentence-level prose work — rhythm, specificity density, banned-vocabulary swaps, or the calibration gate. That is `humanization.md`'s job; duplicating it is a defect.
 - NEVER challenge or rewrite the ideas. Content is sacrosanct; reorganize only.
-- NEVER apply a structural edit before the CEO approves the findings.
 - NEVER trigger a prose rewrite on already-human (sub-15%-AI) text — the structural pass operates on the argument layer only and leaves human prose byte-for-byte intact.
 - NEVER run on an atomic `/zk` note or a short chat reply — the structural pass is a near no-op there.
-- NEVER declare done without the Phase 2 sanitize + humanization-check gates and the validation line.

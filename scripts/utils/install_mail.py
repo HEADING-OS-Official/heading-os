@@ -214,7 +214,7 @@ def _good_lines() -> list[str]:
     `service_status` reports an optional family healthy in any state.
     """
     if platform.system() == "Darwin":  # UNTESTED: no Mac was available
-        return [f"{fam}: {LAUNCHD_PREFIX}{fam} plist=yes loaded=yes" for fam in FAMILIES]
+        return [f"{fam}: {LAUNCHD_PREFIX}{fam} plist=yes loaded=yes running=yes" for fam in FAMILIES]
     return [f"{fam}: {fam}.service file=yes enabled=enabled active=active" for fam in FAMILIES]
 
 

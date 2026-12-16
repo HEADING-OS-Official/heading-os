@@ -5,6 +5,7 @@ index, or a local command that reads a package manager's own cache. Reads only.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import subprocess
@@ -45,6 +46,11 @@ def _fetch(url: str, as_json: bool = True) -> Any:
     req = urllib.request.Request(url, headers={"User-Agent": user_agent()})  # noqa: S310 - https enforced above
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310 - https enforced above
+            # urllib follows a redirect to http://, so the address the body
+            # came from is checked too, before it is read.
+            final = resp.geturl()
+            if not final.startswith("https://"):
+                raise SourceError(f"refusing {url!r}: it redirected to a non-https URL {final!r}")
             text = resp.read().decode("utf-8")
         return json.loads(text) if as_json else text
     except HTTPError as exc:
@@ -59,8 +65,12 @@ def _fetch(url: str, as_json: bool = True) -> Any:
         raise SourceError(f"undecodable body from {url}: {exc}") from exc
     except (TimeoutError, OSError) as exc:
         # A read timeout is a TimeoutError (an OSError), not a URLError
-        # (measured 2026-08-26). Last, so the clauses above keep their messages.
+        # (measured 2026-08-26). After the clauses above, so they keep their messages.
         raise SourceError(f"network error for {url}: {exc}") from exc
+    except http.client.HTTPException as exc:
+        # HOS-549: a body cut short raises IncompleteRead out of `resp.read()`,
+        # an HTTPException, which is none of the classes above.
+        raise SourceError(f"broken response from {url}: {type(exc).__name__}: {exc}") from exc
 
 
 def fetch_text(url: str) -> str:
@@ -76,6 +86,21 @@ def fetch_text(url: str) -> str:
 
 def _strip_v(tag: str) -> str:
     return tag[1:] if tag.startswith("v") else tag
+
+
+def _spec_str(spec: dict[str, Any], key: str) -> str:
+    """`spec[key]`, which this kind of source cannot do without, or SourceError (HOS-549)."""
+    value = spec.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise SourceError(f"the source (via={spec.get('via')!r}) carries no `{key}` string")
+    return value.strip()
+
+
+def _answer_str(value: Any, what: str) -> str:
+    """A version string an upstream answered, or SourceError when it is not a string (HOS-549)."""
+    if not isinstance(value, str):
+        raise SourceError(f"{what} is {type(value).__name__}, not a string")
+    return value
 
 
 def run_probe(cmd: str, regex: str | None = None, timeout: int = 60) -> str:
@@ -174,14 +199,17 @@ def latest_version(spec: dict[str, Any], current: str = "") -> str:
     """
     via = spec.get("via")
     if via == "github_release":
-        data = _get_json(f"https://api.github.com/repos/{spec['repo']}/releases/latest")
-        return _strip_v(data.get("tag_name", ""))
+        data = _get_json(f"https://api.github.com/repos/{_spec_str(spec, 'repo')}/releases/latest")
+        return _strip_v(_answer_str(data.get("tag_name", ""), "the release's tag_name"))
     if via == "pypi":
-        data = _get_json(f"https://pypi.org/pypi/{spec['package']}/json")
-        return data.get("info", {}).get("version", "")
+        data = _get_json(f"https://pypi.org/pypi/{_spec_str(spec, 'package')}/json")
+        info = data.get("info", {})
+        if not isinstance(info, dict):
+            raise SourceError(f"the package's info is {type(info).__name__}, not an object")
+        return _answer_str(info.get("version", ""), "the package's version")
     if via == "npm":
-        data = _get_json(f"https://registry.npmjs.org/{spec['package']}/latest")
-        return data.get("version", "")
+        data = _get_json(f"https://registry.npmjs.org/{_spec_str(spec, 'package')}/latest")
+        return _answer_str(data.get("version", ""), "the package's version")
     if via == "https":
         return _https_version(spec)
     if via == "node_lts":
@@ -209,7 +237,7 @@ ZERO_OUTDATED = "0 outdated"
 
 def github_asset_url(spec: dict[str, Any], arch: str = "amd64") -> str | None:
     """URL of the latest-release linux/<arch> plugin tarball, or None."""
-    data = _get_json(f"https://api.github.com/repos/{spec['repo']}/releases/latest")
+    data = _get_json(f"https://api.github.com/repos/{_spec_str(spec, 'repo')}/releases/latest")
     for asset in data.get("assets") or []:
         # `.get`, not `asset["name"]`: an asset entry missing `name` (or not a
         # mapping at all) raised KeyError/TypeError out of a function whose only

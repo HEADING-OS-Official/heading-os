@@ -52,7 +52,7 @@ You:        apply 1
 
 Commits everything in the engine and in the data repository and pushes both to their private GitHub remotes, in one step. It runs `scripts/push-all.py`, which scans for secrets before pushing, refuses to push secret-like files such as `.env`, pushes the data repository first, and then checks that each repository is level with its remote. It reports what each repository pushed.
 
-**How to call it.** `/backup`, with no arguments. Only the typed command starts it; plain words do not. Typing it is your permission for that one commit and push.
+**How to call it.** `/backup`, with no arguments, backs up. Only the typed command starts it; plain words do not. Typing it is your permission for that one commit and push. `/backup pull` does the opposite direction only: it pulls both repositories from GitHub, and commits and pushes nothing (see `/sync` below). `pull` is the only argument.
 
 **Example.**
 
@@ -65,25 +65,25 @@ Assistant:  Data repository: committed 6 files, pushed, verified [0 0].
 
 **What it needs.** `GH_TOKEN` in `.env`, and a private GitHub remote for each repository. It runs only from HELM, your main copy of the engine; in a yard the script refuses (see `YARDS.md`). If it ends with `Partial: N of M repo(s) not pushed`, the others were pushed and the skipped one is still committed locally. If it ends with `NOTHING PUSHED`, there is no new copy off the machine. Either way the skill names the repository and the reason. If the script cannot run at all, the skill stops and reports the error; it never falls back to a plain `git push`.
 
-**When not to use it.** To pull updates first and then back up, use `/sync`.
+**When not to use it.** To fetch updates from GitHub, use `/backup pull` or its short name `/sync`. No single command pulls and then backs up any more: type `/sync`, then `/backup`.
 
 ## /sync
 
-Brings your copy up to date and backs it up. The pull step runs `git pull --ff-only` on the engine and on the data repository, so a local history that has drifted apart shows up as a plain error instead of a silent merge. The backup step runs the same `scripts/push-all.py` as `/backup`. It never deletes files and never forces a push.
+Brings your copy up to date. It is the short name of `/backup pull`: it runs `git pull --ff-only` on the engine and on the data repository, so a local history that has drifted apart shows up as a plain error instead of a silent merge. It commits nothing and pushes nothing. It no longer backs up after the pull, and the form `/sync backup` is removed. It never deletes files, and never forces, merges, rebases or resets to make a pull succeed.
 
-**How to call it.** `/sync` pulls and then backs up. `/sync pull` only pulls. `/sync backup` only backs up. Only the typed command starts it; plain words do not.
+**How to call it.** `/sync`, with no arguments; typing an argument makes it say that it takes none, and stop. Only the typed command starts it; plain words do not.
 
 **Example.**
 
 ```text
-You:        /sync pull
+You:        /sync
 Assistant:  Engine: Already up to date.
             Data repository: Fast-forward, 3 files changed.
 ```
 
-**What it needs.** `GH_TOKEN` in `.env` for the backup half. The data repository is found next to the engine, or at `HEADING_OS_DATA` when that is set in `.env`. If a pull is refused because the histories have diverged, the skill tells you to look at `git status` and sort it out yourself; it will not merge for you.
+**What it needs.** The data repository is found next to the engine, or at `HEADING_OS_DATA` when that is set. If a pull fails on git authentication, the skill tells you to check `GH_TOKEN` in `.env`. If a pull is refused because the histories have diverged, the skill tells you to look at `git status` and sort it out yourself; it will not merge for you.
 
-**When not to use it.** To back up without pulling, use `/backup`.
+**When not to use it.** To back up, use `/backup`.
 
 ## /devil
 
@@ -195,7 +195,7 @@ Assistant:  ESCALATE 1: section 4 promises delivery "in Q3"; only you can say
 
 ## /canopus
 
-The engineering method HEADING OS uses for any change worth a plan: seven steps, two of which are yours alone. The steps are: define the value, brainstorm a scope document, write the plan, run `/scrutinize` on the plan and apply every finding (then you commit the plan, which is the approval), build it with a separate implementer, run `/scrutinize --relentless` on the result, and ship. The bare command runs nothing; it shows the seven steps and names the step your work is at. The subcommands keep the record and check it.
+The engineering method HEADING OS uses for any change worth a plan: seven steps, two of which are yours alone. The steps are: define the value, expand the request into a scope document (the approval stop described in `RULES-AND-PROTECTIONS.md`), write the plan with `/create-plan`, run `/scrutinize` on the plan and apply every finding (then you commit the plan, which is the approval), have a yard build it with `/implement` so that the implementer is not the planner, run `/scrutinize --relentless` on the result, and ship. The bare command runs nothing; it shows the seven steps and names the step your work is at. The subcommands keep the record and check it.
 
 **How to call it.** `/canopus` shows the steps. `/canopus note` writes the record for a finished slice under the registry name `slice-notes` (`scripts/canopus.py note <slug>` with `--value`, `--approval-sha`, `--contract`, `--plan-digest`, `--scrutinize-plan`, `--scrutinize-built` and `--undo`, all required). `/canopus check` checks every record: the contract did not change after approval, and the code descends from the approval commit. `/canopus probe` runs a test contract against fake code to see whether it can fail at all; `probe --after-build` asks the same of tests over code that already shipped. Only the typed command starts it; plain words do not.
 
@@ -204,16 +204,16 @@ The engineering method HEADING OS uses for any change worth a plan: seven steps,
 ```text
 You:        /canopus
 Assistant:  1. Define the Value
-            2. superpowers:brainstorming  -> scope document
-            3. superpowers:writing-plans  -> plan
+            2. prompt-refinement Phase 1 expansion       -> scope document
+            3. /create-plan                              -> plan
             4. /scrutinize the plan, apply every finding -> your commit
-            5. superpowers:subagent-driven-development -> implementation
+            5. a yard runs /implement on the plan        -> implementation
             6. /scrutinize --relentless, apply every finding
             7. Production
             You are at step 3: the plan for the Acme export is drafted, not yet reviewed.
 ```
 
-**What it needs.** The `superpowers` Claude Code plugin for steps 2, 3 and 5 (install it as described in `INSTALL.md`), and git. Steps 4 and 7 are always yours; the skill never takes them for you.
+**What it needs.** Git, and for step 5 a yard (`YARDS.md`); the finished branch is reviewed in HELM with `scripts/review-branch.py`. No plugin is needed: steps 2, 3 and 5 no longer use the `superpowers` plugin. Steps 4 and 7 are always yours; the skill never takes them for you.
 
 **When not to use it.** For a typo or a config-only edit, skip it. To review finished work, use `/scrutinize`. To plan a smaller change, use `/create-plan`, then `/implement`.
 
@@ -221,7 +221,7 @@ Assistant:  1. Define the Value
 
 Starts, stops and checks Sentinel, a background program that watches your Exchange mail and your Telegram for urgent messages. It scores each message from 1 to 10, uses Claude to suggest an action (reply, forward, schedule, decide, FYI or escalate), and sends you an alert on Telegram when a score reaches the threshold, plus morning and evening digests. It also checks meeting invites against your calendar policy. Its log is kept under `runtime:sentinel/logs`.
 
-**How to call it.** `/sentinel` checks whether it runs and starts it in the background if it does not, then shows the status. `/sentinel start`, `/sentinel stop`, `/sentinel status`, `/sentinel logs` and `/sentinel config` do what they say. Only the typed command starts it; plain words do not. For a safe trial, `scripts/sentinel.py --test` runs one cycle in which nothing is sent, no invite is answered and nothing is saved.
+**How to call it.** `/sentinel` with no argument shows the status and starts nothing. `/sentinel start`, `/sentinel stop`, `/sentinel status`, `/sentinel logs` and `/sentinel config` do what they say. Only the typed command starts it; plain words do not. For a safe trial, `scripts/sentinel.py --test` runs one cycle in which nothing is sent, no invite is answered and nothing is saved.
 
 **Example.**
 

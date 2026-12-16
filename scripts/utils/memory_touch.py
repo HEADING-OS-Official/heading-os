@@ -59,7 +59,11 @@ def _bump_frontmatter(text: str, today: str) -> tuple[str, int]:
     lines = fm_body.split("\n")
     meta_idx = None
     for i, line in enumerate(lines):
-        if line.rstrip() == "metadata:":
+        if line.startswith("metadata:"):
+            # A trailing comment still opens the block; an inline value
+            # (`metadata: {}`) would get a second `metadata:` key appended.
+            if line.split(" #", 1)[0].rstrip() != "metadata:":
+                raise TouchError("the metadata line holds an inline value; not bumped")
             meta_idx = i
             break
 
@@ -145,7 +149,8 @@ def touch_file(raw_path: str, auto_memory_dir: Path, today: str) -> tuple[int, s
     """Touch one file. Returns (access_count, resolved_path_str) on success.
 
     Raises TouchError if the resolved path is outside auto_memory_dir, does
-    not exist, or has no frontmatter.
+    not exist, has no frontmatter, or changed between this function's read
+    and its write (the bump is then skipped and the newer content kept).
 
     The file's atime/mtime are RESTORED after the write. `access_count` and
     `last_accessed` are access metadata, not a content edit, and mtime is a
@@ -168,6 +173,17 @@ def touch_file(raw_path: str, auto_memory_dir: Path, today: str) -> tuple[int, s
     before = resolved.stat()
     text = resolved.read_text(encoding="utf-8")
     new_text, access_count = _bump_frontmatter(text, today)
+    # Look again just before the replace (HOS-570). The write below puts back a
+    # copy read earlier and then restores the old timestamps, so an edit another
+    # session made in between would be overwritten and its newer mtime hidden.
+    # The content is compared as well as the timestamp, because a second bump
+    # restores the timestamp too. The harness's own writes take no lock this
+    # module can share, so this narrows the gap to the lines between this check
+    # and the replace; it does not close it.
+    now = resolved.stat()
+    if (now.st_mtime_ns, now.st_size) != (before.st_mtime_ns, before.st_size) \
+            or resolved.read_text(encoding="utf-8") != text:
+        raise TouchError(f"{raw_path}: changed while being bumped; not bumped, the newer content is kept")
     atomic_write_text(resolved, new_text)
     os.utime(resolved, (before.st_atime, before.st_mtime))
     return access_count, str(resolved)

@@ -5,20 +5,11 @@ step sequence for each of the seven actions, the canonical-owner lookup, the
 interaction-log entry template, and the brain-gated `relevant_principles` rules.
 Read the section for the action you are about to run, before you run it.
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 Resolve every path below through the Resource Names table in SKILL.md.
 
-Last Updated: 2026-10-16
+Last Updated: 2026-12-07
 
 ---
 
@@ -103,6 +94,12 @@ Log an interaction for an existing contact.
 8. Check Active Commitments — if this interaction addresses any, mark them done
 9. Confirm the log entry
 
+**After an event.** When the interaction is a conference, a summit or another event where the operator met several people, do three more things:
+
+- Add each new commitment from the notes, the operator's or the contact's, to that contact's Active Commitments section. Step 8 only marks an existing commitment done.
+- Run this action once for each contact the operator met. This narrows step 4. For a contact with no card, offer `/crm add` only when the operator rates the contact Hot or Warm.
+- When every contact is logged, offer to capture the takeaways. `/odin log` records them as an episode in Odin's brain (CEO-only). `/zk distill` adds the durable ones to the knowledge base.
+
 ### `find`
 
 Search across all CRM contact files.
@@ -131,7 +128,7 @@ Update a contact's profile information.
 
 Reconcile the cards with Exchange mail over a date range. Rules decided by the CEO on 2026-10-16.
 
-1. **Export, read only, in HELM.** `.venv/bin/python scripts/sync-exchange.py --export-metadata <file> --since YYYY-MM-DD [--until YYYY-MM-DD]` writes one JSON line per message from Inbox with its subfolders, Sent Items and Archive: date in the configured timezone, direction, sender, To, CC, subject, conversation id. No bodies. Put the file in the checkout scratch (`python scripts/data-path.py scratch`).
+1. **Export, read only, in HELM.** `.venv/bin/python scripts/sync-exchange.py --export-metadata <file> --since YYYY-MM-DD [--until YYYY-MM-DD]` writes one JSON line per message from Inbox with its subfolders, Sent Items and Archive: date in the configured timezone, direction, sender, To, CC, subject, conversation id. No bodies. Put the file in the checkout scratch (`.venv/bin/python scripts/data-path.py scratch`).
 2. **Report.** `.venv/bin/python scripts/crm-backfill.py --mail <file>`. Nothing is written. It shows:
    - `last_touch` bumps, forward only;
    - AWAITING REPLY: the newest inbound mail is newer than the newest outbound one and not older than the card's `last_touch` (a later touch on another channel answers it);

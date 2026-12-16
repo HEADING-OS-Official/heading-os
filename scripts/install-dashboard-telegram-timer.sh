@@ -72,14 +72,9 @@ for unit in dashboard-telegram.service dashboard-telegram.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the calendar expression before enabling (catches a too-old systemd
-# that rejects the trailing timezone, rather than failing opaquely at enable).
-if ! systemd-analyze calendar "*-*-* 08:00:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects a timezone-suffixed OnCalendar." >&2
-    echo "       Edit $DEST_DIR/dashboard-telegram.timer to 'OnCalendar=*-*-* 08:00' and" >&2
-    echo "       set the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/dashboard-telegram.timer" "$TZ_VALUE" dashboard-telegram.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now dashboard-telegram.timer

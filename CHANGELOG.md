@@ -4,6 +4,27 @@ All notable changes to HEADING OS Official are recorded in this file, newest fir
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 3.1.0 on, releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the tag, the version in `pyproject.toml` and the one the README shows under "Status" are the same number. The first three releases were tagged by date, `v2026.10.1` to `v2026.10.3`, and those tags stay as they are. The same history, written for users with what to do about each change, is [docs/WHATS-NEW.md](docs/WHATS-NEW.md).
 
+## [Unreleased]
+
+On `main`, not yet in a tagged release.
+
+### Removed
+
+- `/email-respond`, `/follow-up` and `/ceo-to-ceo` are removed. `/email-draft` now has four modes, `new`, `reply`, `follow-up` and `peer`: type `/email-draft reply`, `/email-draft follow-up` or `/email-draft peer` where you typed an old name. A request in plain words still reaches the right mode. The old names are not kept as typed shortcuts.
+- `/competitor-intel` and `/market-brief` are removed. `/osint` now has three outputs, `dossier`, `versus` and `snapshot`: type `/osint versus [company]` where you typed `/competitor-intel`, and `/osint snapshot [topic]` where you typed `/market-brief`. A request in plain words still reaches the right output. The comparison is still saved under `competitor-dossiers`; the market snapshot is now saved too, under `osint-dossiers`. The old names are not kept as typed shortcuts.
+- `/investor-pitch`, `/investor-update`, `/keynote-deck`, `/image-prompt`, `/flux-image`, `/linkedin-post`, `/linkedin-series` and `/linkedin-archive` are removed. They were typed shortcuts of `/pitch`, `/image` and `/linkedin`, kept since 3.1.1: type `/pitch investor`, `/pitch update`, `/pitch keynote`, `/image prompt`, `/image generate`, `/linkedin post`, `/linkedin series` or `/linkedin archive` instead. A request in plain words reaches the same modes as before. The image generation script moved with its skill: it is now `.claude/skills/image/scripts/generate_image.py`.
+- `/event-debrief` is removed. After an event, log each contact with `/crm log`, which now carries three steps of the old skill (new commitments, one log per contact met, the offer to capture the takeaways), and write to one person with `/email-draft follow-up`. No skill writes the ten-section debrief any more, and none takes a request to write to everyone you met at an event.
+- The backup half of `/sync` and the form `/sync backup` are removed. `/sync` is now the short name of the new `/backup pull`, which fast-forwards the engine and the data repository from GitHub and commits and pushes nothing. Type `/backup` to back up.
+
+### Changed
+
+- `/sentinel` with no argument shows the status and starts nothing. Before, it started the daemon when none was running. To start the daemon, ask for it in the message.
+- `/osint-advanced` shows the target, the mode, the streams it selected and each outside service that will receive the target's name, email address or username, and waits for your go before the first query.
+- `/scrutinize` loads four core reference files at the start and each other reference file when its phase or flag starts. Its Kimi judge and its Kimi code voice take the model from the `kimi_reasoning` pin in `config/council-models.json`.
+- `/telegram` reads a save to Saved Messages back and then tells you in one line, through the notification bot, what was saved.
+- `/council` leaves `ceo-only` material out of what it sends to Grok, and to a Gemini model you have not named as trusted.
+- `/notebooklm` adds a file of the data repository to a notebook only when you name the file.
+
 ## [3.5.0] - 2026-12-06
 
 One file for every local model, a queue that loads and unloads local models, a register of commitments built on the local model, meeting briefs and records, a Friday weekly review draft, a Sunday market pulse, a redesigned morning dashboard, password-protected HTML, and fewer, better-timed bot messages. The Telegram bridge now only alerts. The full explanation, with what to do about each change, is in [docs/WHATS-NEW.md](docs/WHATS-NEW.md).

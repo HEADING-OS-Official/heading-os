@@ -34,9 +34,14 @@ files, so the read was never the thing worth saving).
 suspects the store rather than the tree, and it is what proves, by producing the
 cold number again, that a fast run was fast because of the cache.
 
-Exit: 0 clean, 1 leak(s) found OR a file that could not be scanned, 2 internal error.
-An EMPTY denylist also exits 0, printing "denylist unavailable; skipped." That is
-the public-clone / CI state described above.
+Exit: 0 clean, 1 leak(s) found OR a file that could not be scanned OR an
+unusable denylist over a PRESENT overlay, 2 internal error. With NO overlay (the
+path is absent or could not be resolved) an unusable denylist exits 0, printing
+"denylist unavailable (...); skipped." That is the public-clone / CI state
+described above. Since HOS-526 (2026-12-08) an overlay that is present and yields
+a degraded or empty denylist exits 1 with a line on stderr, as the push wall in
+`scripts/push-all.py` already did; until then it was skipped at exit 0, silently
+under `--quiet`.
 
 An unreadable engine-routed file used to be warned about on stderr and then
 exit 0. The exit code is the contract CI consumes, so "clean" shipped over a
@@ -158,6 +163,22 @@ def main() -> int:
         root_state = "present"
     usable, why = denylist_verdict(dl.degraded, len(dl.tokens), root_state)
     if not usable:
+        if root_state == "present":
+            # Refused, not skipped (HOS-526, 2026-12-08). The overlay directory
+            # is there and its denylist is degraded or empty, so the harvest
+            # broke or found nothing to compare with. Until then this state
+            # returned 0 with every other unusable one, and under `--quiet`,
+            # which is how the commit hook runs, it printed nothing: a commit
+            # gate that had scanned no file and looked healthy. The push wall,
+            # `engine_content_scan` in `scripts/push-all.py`, refuses the same
+            # state. On stderr and never under `--quiet`: a refusal is not a
+            # clean result.
+            print(f"{RED}content-guard: REFUSED{RESET} {GRAY}(the DATA overlay "
+                  f"is present and its denylist is unusable: {why}; no file "
+                  f"was scanned, so nothing is reported clean){RESET}",
+                  file=sys.stderr)
+            return 1
+        # No overlay at all: a public clone or CI. Skipping is correct there.
         if not args.quiet:
             print(f"{GRAY}content-guard: denylist unavailable ({why}); skipped.{RESET}")
         return 0
@@ -264,9 +285,11 @@ def main() -> int:
         return 1
 
     if not dl.tokens:
-        # A clean verdict over 0 tokens compared nothing, so it is refused
-        # (2026-08-29, see denylist_verdict); the legitimate empty cases return
-        # "skipped" above, so this cannot fire on a public clone or in CI.
+        # A backstop, not a path a run takes. `denylist_verdict` above answers
+        # usable only for a non-empty list, and an unusable one has already
+        # returned: refused with the overlay present, skipped without one
+        # (HOS-526). This fires only if the token list is emptied after that
+        # verdict.
         print(f"{RED}content-guard: REFUSED{RESET} {GRAY}(the denylist held 0 "
               f"tokens at scan time, so nothing was really compared; a clean "
               f"verdict here would be a verdict over nothing){RESET}",

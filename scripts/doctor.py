@@ -8,8 +8,10 @@ the installer can end only when doctor is all green (deployment design
 THE LESSON IT IS BUILT ON (HOS-294). A running process says nothing about
 whether its jobs succeed: the Exchange sync daemon ran for days while every job
 failed, and every surface called it healthy. So each module is checked twice,
-its process AND the outcome of its last job, and a service unit is green only
-when it is active and its last run exited 0.
+its process AND the outcome of its last job, and a service unit is green when
+it is active and its last run exited 0 or with a status the unit declares a
+success; a unit this machine does not need, because Hindsight runs on another
+machine or another embedding server answers, is green and says why.
 
 IT REUSES THE READERS THAT EXIST, never a sibling of one:
   hooks          scripts/setup-platform.sh --check, scripts/install-hooks.py --check,
@@ -111,8 +113,8 @@ def unit_rows(platform: str) -> list[tuple[str, str, str, str]]:
     on this machine, plus the two Exchange mail families, which are optional
     but checked under the mail rule of `check_units`. One row per unit the
     family enables; `kind` timer: green when the timer is active and the
-    service's last run exited 0; daemon: green when the service is active and
-    running.
+    service's last run exited 0 or with a status its SuccessExitStatus lists;
+    daemon: green when the service is active and running.
     """
     from scripts.utils.schedule import select_families
 
@@ -133,7 +135,7 @@ def unit_rows(platform: str) -> list[tuple[str, str, str, str]]:
 MODULE_PLUGINS = ("agent-watch@heading-os-mods",)
 
 UNIT_PROPS = ("LoadState", "ActiveState", "SubState", "Result",
-              "ExecMainStatus", "ExecMainExitTimestampMonotonic",
+              "ExecMainStatus", "SuccessExitStatus", "ExecMainExitTimestampMonotonic",
               "LastTriggerUSec", "NextElapseUSecRealtime")
 
 
@@ -400,6 +402,16 @@ def _unit_row(p: Probes, module: str, unit: str, kind: str, installer: str) -> R
         return Row(module, unit, RED, "systemd user session not reachable",
                    f"enable systemd user sessions (WSL: {WSL_SYSTEMD_FIX}, then wsl --shutdown)")
     if state.get("LoadState") != "loaded":
+        if unit == "embedding-server":
+            # The row stands for "an embedding server answers"; one this install
+            # did not put in place serves that as well as the unit would.
+            try:
+                served = not p.ollama().get("due")
+            except (OSError, ValueError, RuntimeError):
+                return Row(module, unit, RED, f"{name} not installed", fix)
+            if served:
+                return Row(module, unit, OK,
+                           "not installed by this install; another embedding server answers")
         return Row(module, unit, RED, f"{name} not installed", fix)
     if state.get("ActiveState") != "active":
         return Row(module, unit, RED, f"{name} is {state.get('ActiveState')}", fix)
@@ -428,10 +440,14 @@ def _unit_row(p: Probes, module: str, unit: str, kind: str, installer: str) -> R
         if state.get("LastTriggerUSec", "") in ("", "n/a", "0") and nxt not in ("", "n/a"):
             return Row(module, unit, OK, f"waiting for its first run at {nxt}")
         return Row(module, unit, WARN, "timer active, not run yet")
-    good = svc.get("Result") == "success" and svc.get("ExecMainStatus") == "0"
+    status = svc.get("ExecMainStatus")
+    # SuccessExitStatus is a space-separated list of what the unit itself counts as success.
+    declared = status != "0" and status in svc.get("SuccessExitStatus", "").split()
+    good = svc.get("Result") == "success" and (status == "0" or declared)
     return Row(module, unit, OK if good else RED,
-               "timer active, last run exited 0" if good else
-               f"last run failed: result={svc.get('Result')} status={svc.get('ExecMainStatus')}",
+               f"timer active, last run exited {status}, which the unit declares a success" if declared and good
+               else "timer active, last run exited 0" if good else
+               f"last run failed: result={svc.get('Result')} status={status}",
                "" if good else f"journalctl --user -u {unit}.service -n 50")
 
 
@@ -460,11 +476,37 @@ def _mail_is_google(engine_root: Path) -> bool:
 GOOGLE_UNIT_NOTE = "not used with Google mail; Google has no background sync yet (HOS-324)"
 
 
+#: The two units of a Hindsight on this machine; the service layer never
+#: installs them beside hindsight-tunnel.service (their `conflicts_with`).
+HINDSIGHT_LOCAL_UNITS = ("hindsight-server", "hindsight-control-plane")
+HINDSIGHT_ELSEWHERE = "runs on another machine, reached through hindsight-tunnel.service"
+SENTINEL_ELSEWHERE = "runs on another machine by a hand-set HEADING_OS_SENTINEL=elsewhere; not asked from here"
+
+
+def _hindsight_elsewhere(p: Probes) -> bool:
+    """Hindsight runs on another machine: its tunnel unit is loaded and active here."""
+    state = p.unit("hindsight-tunnel.service")
+    return (isinstance(state, dict) and state.get("LoadState") == "loaded"
+            and state.get("ActiveState") == "active")
+
+
+def _hindsight_remote_rows() -> list[Row]:
+    """The extraction and web console rows when Hindsight runs on another machine."""
+    return [Row("hindsight", "extraction", OK,
+                "set on the machine that runs the server; not read from here"),
+            Row("hindsight", "web console", OK,
+                "runs beside the server on another machine; not asked from here")]
+
+
 def check_units(p: Probes, env: dict[str, str] | None) -> list[Row]:
     off = _mail_by_choice_off(p.engine_root)
     google = _mail_is_google(p.engine_root)
+    elsewhere = _hindsight_elsewhere(p)
+    sentinel_elsewhere = install_answers.sentinel(p.engine_root) == "elsewhere"
     return [Row(u[0], u[1], OK, BY_CHOICE) if off and u[1] in MAIL_UNITS
             else Row(u[0], u[1], WARN, GOOGLE_UNIT_NOTE) if google and u[1] in MAIL_UNITS
+            else Row(u[0], u[1], OK, SENTINEL_ELSEWHERE) if sentinel_elsewhere and u[1] == "sentinel"
+            else Row(u[0], u[1], OK, HINDSIGHT_ELSEWHERE) if elsewhere and u[1] in HINDSIGHT_LOCAL_UNITS
             else _unit_row(p, *u) for u in unit_rows(p.platform)]
 
 
@@ -619,9 +661,42 @@ def herdr_row(p: Probes) -> Row:
                "" if good else _remedy(root, f"herdr plugin link {plugin}"))
 
 
+ADOPTED_UNIT_REMEDY = "this unit is not this install's; repair it by hand"
+
+
+def _agentview_binary_row(home: Path, root: Path) -> Row:
+    # AgentsView's binary: at the versioned path the installer puts it, or, for a unit
+    # this install adopted, at the path that unit's ExecStart names.
+    from scripts.utils.install_agentview import binary_path, unit_adopted, unit_path
+
+    if not unit_adopted(home):
+        binary = binary_path(home)
+        found = binary.is_file() and os.access(binary, os.X_OK)
+        return Row("agentview", "binary", OK if found else RED,
+                   str(binary) if found else f"{binary} is missing",
+                   "" if found else _remedy(root, ".venv/bin/python scripts/heading-install.py"))
+    try:
+        lines = unit_path(home).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        return Row("agentview", "binary", RED,
+                   f"the adopted agentsview.service was not read: {exc}"[:160], ADOPTED_UNIT_REMEDY)
+    start = next((ln.strip() for ln in lines if ln.strip().startswith("ExecStart=")), None)
+    words = start.partition("=")[2].strip().lstrip("-@:+!").split() if start else []
+    if not words:
+        return Row("agentview", "binary", RED,
+                   "the adopted agentsview.service names no ExecStart", ADOPTED_UNIT_REMEDY)
+    word = words[0]
+    binary = Path(str(home) + word[2:] if word.startswith("%h") else word)
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return Row("agentview", "binary", OK, f"{binary} (from the adopted unit)")
+    return Row("agentview", "binary", RED,
+               f"{binary} (from the adopted unit) is missing or not executable", ADOPTED_UNIT_REMEDY)
+
+
 def check_modules(p: Probes, env: dict[str, str] | None) -> list[Row]:
     root = p.engine_root
     rows = []
+    hindsight_elsewhere = _hindsight_elsewhere(p)
 
     # Hindsight: the server answers a request carrying its key, and the key file exists
     # (hindsight-sync.py's defaults).
@@ -648,25 +723,29 @@ def check_modules(p: Probes, env: dict[str, str] | None) -> list[Row]:
                     "main listed" if listed else ("main is not listed" if rc == 0 else
                                                   (out.splitlines() or [f"exit {rc}"])[-1][:160]),
                     "" if listed else _remedy(root, "hindsight bank create main --name \"HEADING OS\"")))
-    server_env = read_server_env(Path.home())
-    model, base = server_env.get(ENV_LLM_MODEL, ""), server_env.get(ENV_LLM_BASE_URL, "")
-    extraction = model.startswith("claude-") and base == PROXY_BASE_URL
     proxy_later = _proxy_by_choice_later(root)
-    if proxy_later and not extraction:
-        rows.append(Row("hindsight", "extraction", OK, BY_CHOICE))
+    if hindsight_elsewhere:
+        # The server's settings and its console live on the machine that runs it.
+        rows.extend(_hindsight_remote_rows())
     else:
-        rows.append(Row("hindsight", "extraction", OK if extraction else RED,
-                        f"{model} through {base}" if extraction else
-                        f"model {model or 'none'} at {base or 'no base URL'}, in {server_env_path(Path.home())}"[:160],
-                        "" if extraction else _remedy(root, "write the Hindsight server settings")))
-    # The web console, at its address in the one list of web interfaces (HOS-312).
-    from scripts.utils.web_interfaces import answers, web_interfaces
+        server_env = read_server_env(Path.home())
+        model, base = server_env.get(ENV_LLM_MODEL, ""), server_env.get(ENV_LLM_BASE_URL, "")
+        extraction = model.startswith("claude-") and base == PROXY_BASE_URL
+        if proxy_later and not extraction:
+            rows.append(Row("hindsight", "extraction", OK, BY_CHOICE))
+        else:
+            rows.append(Row("hindsight", "extraction", OK if extraction else RED,
+                            f"{model} through {base}" if extraction else
+                            f"model {model or 'none'} at {base or 'no base URL'}, in {server_env_path(Path.home())}"[:160],
+                            "" if extraction else _remedy(root, "write the Hindsight server settings")))
+        # The web console, at its address in the one list of web interfaces (HOS-312).
+        from scripts.utils.web_interfaces import answers, web_interfaces
 
-    console = {wi.name: wi.url for wi in web_interfaces()}["Hindsight"]
-    up = answers(console)
-    rows.append(Row("hindsight", "web console", OK if up else RED,
-                    f"{console} answers" if up else f"{console} does not answer",
-                    "" if up else _remedy(root, ".venv/bin/python scripts/heading-install.py")))
+        console = {wi.name: wi.url for wi in web_interfaces()}["Hindsight"]
+        up = answers(console)
+        rows.append(Row("hindsight", "web console", OK if up else RED,
+                        f"{console} answers" if up else f"{console} does not answer",
+                        "" if up else _remedy(root, ".venv/bin/python scripts/heading-install.py")))
 
     # Local index: an embedding server answers, and the index is fresh.
     try:
@@ -718,6 +797,11 @@ def check_modules(p: Probes, env: dict[str, str] | None) -> list[Row]:
         models, why = None, str(exc)
     else:
         why = "no answer, or CLIPROXY_API_KEY is not set"
+        # The cause of a failed read, taken right after this probe (HOS-604
+        # review round 3, A7); remote_models keeps it, never prints it.
+        from scripts.utils import remote_models
+        if models is None and remote_models._last_probe_cause:
+            why += f" ({remote_models._last_probe_cause})"
     # With the Claude sign-in left for later (HOS-312), an empty catalog is the
     # executive's choice: the proxy serves no model until Claude is connected.
     if proxy_later and not models:
@@ -737,14 +821,8 @@ def check_modules(p: Probes, env: dict[str, str] | None) -> list[Row]:
 
     rows.append(herdr_row(p))
 
-    # AgentsView's binary, at the versioned path the installer puts it and the unit
-    # runs; never on PATH, so `which` cannot find it. Its server has its own row.
-    from scripts.utils.install_agentview import URL, agent_watch_state, binary_path, server_answers
-    binary = binary_path(Path.home())
-    found = binary.is_file() and os.access(binary, os.X_OK)
-    rows.append(Row("agentview", "binary", OK if found else RED,
-                    str(binary) if found else f"{binary} is missing",
-                    "" if found else _remedy(root, ".venv/bin/python scripts/heading-install.py")))
+    from scripts.utils.install_agentview import URL, agent_watch_state, server_answers
+    rows.append(_agentview_binary_row(Path.home(), root))
     # AgentsView's server answers, and agent-watch is enabled from this engine (HOS-308).
     up = server_answers()
     rows.append(Row("agentview", "server", OK if up else RED,

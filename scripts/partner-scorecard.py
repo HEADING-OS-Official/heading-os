@@ -100,7 +100,7 @@ def _health(stage: str) -> str:
     "Inactive" included. This module's own docstring says a wrong GREEN on a
     partner nobody has spoken to is worse than an empty cell, and a dead partner
     rendering GREEN into partners.md is read as fact by /proposal and
-    /investor-pitch.
+    /pitch.
     """
     s = stage.lower()
     for key, colour in STAGE_HEALTH.items():

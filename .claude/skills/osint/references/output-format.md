@@ -77,9 +77,9 @@ If `resolution_status: low`, helper returned an `error` field, or timeout fired:
 ## Skill Chain Recommendations
 
 [Based on findings, recommend which skills to run next:]
-- `/competitor-intel [company]` - if target is a competitor
+- `/osint versus [company]` - if target is a competitor
 - `/meeting-prep [person]` - if a meeting is upcoming
-- `/market-brief [region]` - if regional context needs more depth
+- `/osint snapshot [region]` - if regional context needs more depth
 - `/crm add [person]` - if key contacts were discovered
 
 ---

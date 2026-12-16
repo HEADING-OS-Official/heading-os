@@ -53,8 +53,9 @@ for unit in reminders.service reminders.timer; do
   render_unit "$TEMPLATE_DIR/$unit" "$DEST_DIR/$unit" \
       "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
-if ! systemd-analyze calendar "*-*-* 07:45:00 ${TZ_VALUE}" >/dev/null 2>&1; then
-  echo "[warn] this systemd rejects a timezone-suffixed OnCalendar; edit the timer to 'OnCalendar=*-*-* 07:45' and set host TZ to ${TZ_VALUE}." >&2; exit 6; fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/reminders.timer" "$TZ_VALUE" reminders.timer
 systemctl --user daemon-reload
 systemctl --user enable --now reminders.timer
 if ! loginctl show-user "$USER" 2>/dev/null | grep -q '^Linger=yes'; then

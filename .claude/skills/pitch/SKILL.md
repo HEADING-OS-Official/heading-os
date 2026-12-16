@@ -1,6 +1,6 @@
 ---
 name: pitch
-description: "Deck and update content built from the user's own company records, in three modes. investor: a pitch deck for a fundraise with new investors (\"investor pitch\", \"pitch deck\", \"fundraising deck\", \"investor presentation\"). update: a progress update to existing investors (\"investor update\", \"board update\", \"shareholder update\", \"quarterly update\"). keynote: a speaking deck for a conference, expo, summit, VIP or government meeting (\"keynote\", \"event presentation\", \"conference slides\", \"speaking deck\"). Do NOT use to render slides as PPTX (use /pptx-generator), for a markdown runbook deck (use /marp), or to prepare for a meeting with a named person (use /meeting-prep)."
+description: "Deck and update content from the user's own company records, in three modes. investor: a fundraising deck for new investors (\"investor pitch\", \"pitch deck\", \"fundraising deck\"). update: a progress update to existing investors (\"investor update\", \"board update\", \"shareholder update\"). keynote: a speaking deck for a conference or event (\"keynote\", \"conference slides\", \"speaking deck\"). Do NOT use to render PPTX (use /pptx-generator), for a markdown deck (use /marp) or for meeting prep (use /meeting-prep)."
 argument-hint: "[investor|update|keynote] [investor type, period or event and topic]"
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
 metadata:
@@ -41,9 +41,11 @@ x-heading-routing:
   router: auto
 ---
 
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
+
 # Pitch
 
-One skill, three modes. Each mode's whole procedure is in its reference file.
+One skill, three modes. Phase 0 below is common to all three. The rest of each mode's procedure is in its reference file.
 
 ## Mode selector
 
@@ -57,4 +59,19 @@ One skill, three modes. Each mode's whole procedure is in its reference file.
 - `update`: read `references/update.md` and follow it.
 - `keynote`: read `references/keynote.md` and follow it.
 
-The aliases `/investor-pitch`, `/investor-update` and `/keynote-deck` run the same three modes.
+## Phase 0: Company context
+
+Run this phase before the mode's own procedure.
+
+This skill frames everything through the user's own company, read at run time and never written into this file. Resolve each name with `read <name>` and read what is there:
+
+- `business-info` - the company, its products and how it writes their names, its sector, partners and customers
+- `strategy` - priorities, positioning, target markets and priority regions
+- `current-data` - live metrics, deployments and proof points
+- `pipeline` - active deals and investor conversations
+- `voice-guide` - voice and tone
+- the operator's own frame for the mode, if one exists: `skill-data skill=investor-pitch` for `investor`, `skill-data skill=investor-update` for `update`, `skill-data skill=keynote-deck` for `keynote`. It holds the company lens, section and callout names, region list, proof points and voice notes. Where it is present, take its frame over; the procedure of the mode file stays this skill's.
+
+Take the company name, products, sector, priority regions and position from these records. Use them wherever the mode file says "the company", "the product" or "Priority Region N". A record can be missing or empty. Then name it in the output and say how to fill it: run `/setup-wizard`, or write the file at the address `.venv/bin/python scripts/data-path.py path <name>` prints. Continue with a neutral frame that claims nothing the records do not hold. Never invent a company, a product, a customer or a figure.
+
+Then read the "Also read" list of the mode file.

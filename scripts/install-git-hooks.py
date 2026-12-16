@@ -20,6 +20,7 @@ installs are untouched and still fire; what went away is the check on this
 installer, so `--check` is now trusted rather than verified.
 """
 import argparse
+import os
 import shlex
 import shutil
 import subprocess
@@ -84,6 +85,8 @@ def pre_push_verdict(repo: Path, src: Path | None = None) -> tuple[bool, str]:
     dest = _hooks_dir(repo) / "pre-push"
     if not dest.is_file():
         return False, "no pre-push hook installed"
+    if not os.access(dest, os.X_OK):
+        return False, "the installed pre-push hook is not executable, so git will not run it"
     try:
         installed = dest.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -150,6 +153,9 @@ def check_pre_push_data(repo: Path, src: Path | None = None) -> bool:
     """
     dest = _hooks_dir(repo) / "pre-push"
     if not dest.is_file():
+        return False
+    if not os.access(dest, os.X_OK):
+        # git does not run a hook without the executable bit (HOS-580).
         return False
     body = dest.read_text(encoding="utf-8")
     if DATA_GATE_MARKER not in body:

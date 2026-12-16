@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.utils.content_denylist import build_denylist
 
@@ -250,12 +251,19 @@ def test_the_gate_is_registered_in_the_config_that_arms_it(denylist):
 
     Registration only. Whether the registration's `files:` pattern selects
     anything is `scripts/check-gate-integrity.py`'s, and it runs on every commit.
+    The config is PARSED, as in the leak-guard file (HOS-566): the text search
+    it replaced passed with the `entry:` line commented out.
     """
-    config = CONFIG.read_text(encoding="utf-8")
-    assert "content-guard.py" in config, (
-        f"content-guard.py is not registered in {CONFIG.name}, so nothing runs "
-        f"it at commit time and the cases above prove only that the gate exists "
-        f"on disk")
+    parsed = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    entries = [" ".join(str(hook.get("entry", "")).split()) + " "
+               for repo in parsed.get("repos") or []
+               for hook in repo.get("hooks") or []]
+    found = [entry for entry in entries if "scripts/content-guard.py " in entry]
+    assert len(found) == 1, (
+        f"{len(found)} hook(s) in {CONFIG.name} have an entry that runs "
+        f"scripts/content-guard.py; exactly one is expected. With none, nothing "
+        f"runs it at commit time and the cases above prove only that the gate "
+        f"exists on disk")
 
 
 def test_a_tree_that_migrated_and_lost_its_manifest_degrades_the_denylist(
@@ -336,3 +344,83 @@ def test_a_private_record_name_from_the_odin_brain_is_refused(overlay, denylist)
     assert refused.returncode == 1, (
         f"an engine-routed file naming an Odin principle was not refused:\n"
         f"{refused.stdout}\n{refused.stderr}")
+
+
+def test_a_present_overlay_with_an_unusable_denylist_is_refused_and_no_overlay_still_passes(
+        overlay, denylist, tmp_path):
+    """HOS-526: the commit gate refuses where it could not look, and only there.
+
+    Until HOS-526 every unusable denylist exited 0, the present overlay
+    included, and `--quiet` printed nothing: a healthy-looking commit hook that
+    had scanned no file. The empty-overlay case below was seen exiting 0 before
+    the fix. The probe names no entity, so an exit 1 here can only be the
+    refusal and never a finding.
+
+    The honest half: a path with no overlay at all (a public clone) still
+    exits 0, and so does the armed overlay over the same clean bytes.
+    """
+    import shutil
+    empty = tmp_path / "empty-overlay"
+    empty.mkdir()
+    damaged = tmp_path / "damaged"
+    shutil.copytree(overlay, damaged)
+    shutil.rmtree(damaged / "people")  # `config/` stays, so the tree holds data
+    with _planted("Ordinary engine prose, zzqx and nothing else.\n") as target:
+        over_empty = _run(empty, target)
+        over_damaged = _run(damaged, target)
+        no_overlay = _run(tmp_path / "no-overlay-here", target)
+        armed = _run(overlay, target)
+    assert over_empty.returncode == 1, (
+        "a present overlay whose denylist is empty must be refused, not "
+        f"skipped:\n{over_empty.stdout}\n{over_empty.stderr}")
+    assert over_damaged.returncode == 1, (
+        "a present overlay whose harvest is degraded must be refused, not "
+        f"skipped:\n{over_damaged.stdout}\n{over_damaged.stderr}")
+    assert no_overlay.returncode == 0, (
+        "a path with no overlay is the public-clone state and must still "
+        f"pass:\n{no_overlay.stdout}\n{no_overlay.stderr}")
+    assert armed.returncode == 0, (
+        "the armed overlay refused a file naming no entity:\n"
+        f"{armed.stdout}\n{armed.stderr}")
+
+
+def test_a_registry_that_cannot_place_the_data_config_degrades_the_denylist(
+        overlay, denylist, tmp_path, monkeypatch):
+    """HOS-526: an unanswered `data-config` is a failed harvest, not an empty one.
+
+    Until HOS-526 `_data_config_files` caught the registry's refusal, printed
+    one stderr line and went on; with no legacy `config/` directory the curated
+    list and the config e-mails left the token set and `degraded` stayed False.
+    The refusing case below was seen reporting a healthy denylist before the
+    fix. The registry's refusal is invented here by replacing `data_path` for
+    that one name; every other name is answered by the real function.
+
+    The honest half comes first: the same tree, with the registry answering,
+    has no data-config directory and no curated file, and that is a healthy
+    harvest of what the tree does hold.
+    """
+    import shutil
+
+    from scripts.utils import data_path as registry
+
+    bare = tmp_path / "no-legacy-config"
+    shutil.copytree(overlay, bare)
+    shutil.rmtree(bare / "config")
+    honest = build_denylist(bare)
+    assert honest.degraded is False and honest.tokens, (
+        "a tree with no data-config directory and no curated file must still "
+        "harvest healthy from its contact cards and record names")
+
+    real = registry.data_path
+
+    def unanswered(name, **kwargs):
+        if name == "data-config":
+            raise registry.UnknownDataPath(
+                "'data-config' is not a data address this invented registry names")
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(registry, "data_path", unanswered)
+    assert build_denylist(bare).degraded is True, (
+        "a registry that cannot place `data-config` must report the denylist "
+        "DEGRADED, so the gates refuse instead of scanning without the curated "
+        "list")

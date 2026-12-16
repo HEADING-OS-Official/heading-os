@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts.utils import runtime_dir as _runtime_dir, venv_guard as _venv
+from scripts.utils.paths import iter_env_pairs
 
 # `pytester` drives a CHILD pytest over a scratch tree, which is the only way to
 # assert what this file does to a test that leaks: the leaking test has to exist
@@ -49,6 +50,33 @@ pytest_plugins = [
 # a different zone sets it per case with monkeypatch, which applies inside the
 # test body and still wins.
 os.environ["HEADING_OS_TZ"] = "Etc/GMT-4"
+
+# The tree under test is THIS checkout, whatever the environment names.
+# `get_workspace_root()` obeys a `WORKSPACE_ROOT` variable before it walks up
+# from its own file, and until HOS-545 (2026-12-08) nothing here pinned it. So
+# a run whose environment named another checkout (an exported shell variable,
+# or a copied `.env` that an earlier test loaded) had every tree-inspecting
+# test examine that other checkout and report this one clean without looking.
+# MEASURED 2026-12-08 before this line: with the variable naming a scratch copy
+# of the tracked files that held one planted file, the engine-tree test of this
+# checkout failed and named the file planted in the other tree.
+#
+# Blanked, not deleted, for the reason given at the deadman containment below:
+# `load_env()` uses `setdefault`, so an empty value stays put while a deleted
+# name comes back with the first `.env` a test loads. An empty value reads as
+# "not set" in both places that read the variable, `get_workspace_root` in
+# scripts/utils/paths.py and `project_root` in scripts/utils/checkpoint_paths.py.
+# A test whose subject is the override sets it with monkeypatch or in a child's
+# explicit environment, and both still win.
+os.environ["WORKSPACE_ROOT"] = ""
+
+# The release journal pin, blanked for the same reason (HOS-566).
+# `_release_log_path` in .claude/hooks/_dispatch.py honours an absolute
+# HEADING_OS_RELEASE_LOG before its pytest check, so a value exported by the
+# shell that started the run would receive the invented releases of the
+# in-process release gate cases. Empty reads as unset there. A test whose
+# subject is the journal sets it with monkeypatch, which still wins.
+os.environ["HEADING_OS_RELEASE_LOG"] = ""
 
 # The suite's re-exec guard, set ONCE, here, because this file is collected
 # before any test module.
@@ -189,12 +217,16 @@ os.environ["HEADING_OS_STATE_DIR"] = str(_TEST_STATE_DIR)
 # Matched on the VALUE rather than the name, because the invariant is "this
 # string is a live deadman", not "this key happens to be spelled _HC_". A ping URL
 # added tomorrow under any name is contained on the day it is added.
+# Read through `iter_env_pairs`, the grammar `load_env()` itself uses, so an
+# `export NAME=...` line blanks NAME rather than a name spelled `export NAME`;
+# and swept over the inherited environment as well, so a ping URL that never
+# passed through `.env` is contained too (HOS-566).
 _ENV_FILE = _ENGINE_ROOT / ".env"
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
-        _key, _, _value = _line.partition("=")
-        if _ and "hc-ping.com" in _value:
-            os.environ[_key.strip()] = ""
+_ENV_PAIRS = (list(iter_env_pairs(_ENV_FILE.read_text(encoding="utf-8")))
+              if _ENV_FILE.exists() else [])
+for _key, _value in [*_ENV_PAIRS, *os.environ.items()]:
+    if "hc-ping.com" in _value:
+        os.environ[_key] = ""
 
 # The same containment, applied to the second instrument the suite could drive
 # from the outside: the notifications bot. A deadman ping is believed; a Telegram
@@ -223,12 +255,7 @@ if _ENV_FILE.exists():
 # day is not a discovery.
 _MUTED_TELEGRAM = {"TELEGRAM_NOTIFY_BOT_TOKEN"}
 _MUTED_TELEGRAM.update(k for k in os.environ if k.endswith("_TELEGRAM_TARGET"))
-if _ENV_FILE.exists():
-    for _line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
-        _key, _, _value = _line.partition("=")
-        _key = _key.strip()
-        if _ and _key.endswith("_TELEGRAM_TARGET"):
-            _MUTED_TELEGRAM.add(_key)
+_MUTED_TELEGRAM.update(k for k, _v in _ENV_PAIRS if k.endswith("_TELEGRAM_TARGET"))
 _MUTED_TELEGRAM = tuple(sorted(_MUTED_TELEGRAM))
 
 
@@ -321,6 +348,15 @@ def _isolate_runtime_logs():
     # Re-arming per test is what keeps the containment from lasting only until
     # the first test that touches it.
     _unbind_migration_env()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_git_repository(monkeypatch):
+    """Remove every GIT_* variable before each test. git exports GIT_DIR and GIT_WORK_TREE to a hook (git's githooks documentation, read 2026-12-10), and the engine's pre-push hook runs this suite, so without this every git call a test or the code under test makes would act on the engine repository (HOS-566, S07.N1, S09.N1). Item 1's per-call scrub stays for git calls made outside a test function, which this fixture does not reach."""
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
     yield
 
 
@@ -868,9 +904,11 @@ def pytest_make_collect_report(collector):
 _MODEL_PIN_MARKERS = _NETWORK_MARKERS
 
 
-# The DATA-root pin below is UNIVERSAL since 2026-09-21; before, only two test
-# packages pinned themselves and a child of any other test inherited the
-# operator's real `HEADING_OS_DATA`.
+# The DATA-root pin below covers every test FUNCTION since 2026-09-21; before,
+# only two test packages pinned themselves and a child of any other test
+# inherited the operator's real `HEADING_OS_DATA`. It does not cover a fixture
+# of module or session scope, or anything run at collection: those execute
+# before it, with the ambient value.
 
 #: The escape hatch, and it is a marker rather than a list of paths, so the
 #: exemption sits in the test that needs it with its reason beside it. A path
@@ -894,6 +932,11 @@ def _pin_the_data_root_even_on_package_re_entry(request, tmp_path, monkeypatch):
     inherits the variable, so this also keeps every spawned child off the live
     root. A test whose SUBJECT is the real tree opts out with the
     `live_data_root` marker.
+
+    NOT COVERED: this fixture has function scope, so a module-scoped or
+    session-scoped fixture, and anything that runs at collection, executes
+    BEFORE it with the ambient `HEADING_OS_DATA`. Such a fixture that reads the
+    data root pins it itself.
     """
     node_path = Path(str(request.node.fspath)).resolve()
     try:
@@ -923,7 +966,7 @@ def _scratch_data_root_parent(tmp_path_factory):
 def scratch_data_root(_scratch_data_root_parent, request, monkeypatch):
     """Point `HEADING_OS_DATA` at an empty scratch tree of its own for this test.
 
-    The universal pin above uses the test's `tmp_path`. This is for a file
+    The function-scoped pin above uses the test's `tmp_path`. This is for a file
     that builds a tree in `tmp_path` and asserts over it, where a data root in
     the same directory would have the code under test create `.sync/` and its
     kin inside the tree being walked. A file opts in with one line:
@@ -1114,14 +1157,21 @@ def declared_basetemp(config) -> Path:
 
     So the OPTION is read instead, which is inert. A relative value is resolved
     against the current directory, which is what pytest does with it a moment
-    later (`Path(config.option.basetemp)` with no anchor). With no `--basetemp`
+    later (`os.path.abspath` of the raw string, in `TempPathFactory`). A leading
+    `~` is NOT expanded, because pytest does not expand it and the shell does
+    not either after the `=` of a flag: `--basetemp=~` makes pytest create a
+    directory named `~` under the current directory. Until HOS-545 this
+    function expanded the tilde to the home directory, so the guard below
+    passed a run whose scratch was about to land in the work tree. MEASURED
+    2026-12-08 with pytest 9.2.0 in a scratch folder: `--basetemp=~` gave
+    `tmp_path` as `<current directory>/~/<test>0`. With no `--basetemp`
     the factory would build one under the system temp directory, so that is
     what is returned; it is only ever inside a checkout if `TMPDIR` is, and
     that case is caught by the same comparison rather than by a special case.
     """
     given = getattr(getattr(config, "option", None), "basetemp", None)
     if given:
-        return Path(given).expanduser().resolve()
+        return Path(os.path.abspath(str(given))).resolve()
     return Path(tempfile.gettempdir()).resolve()
 
 

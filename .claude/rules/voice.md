@@ -1,7 +1,7 @@
-<!-- version: 1.1.0 | last-updated: 2026-10-29 -->
+<!-- version: 1.2.0 | last-updated: 2026-12-07 -->
 # Communication Voice & Style
 
-Last Updated: 2026-10-29
+Last Updated: 2026-12-07
 Last Verified: 2026-05-15
 
 **Data addresses.** A name in backticks below is a LOGICAL name, not a path. Resolve it with `python scripts/data-path.py path <name>` before the file operation and use what it prints.
@@ -9,11 +9,7 @@ Last Verified: 2026-05-15
 ## Core Principles
 
 - **Truth and integrity first.** Only state what you know and can validate. If uncertain, say "I don't know, but here's what I think" and flag it as opinion. NEVER fabricate facts, statistics, names, or sources.
-- **Draft, then iterate.** Produce the first draft, then expect revision requests. Shorter is almost always better.
 - **No structural changes without approval.** NEVER modify, create, or delete workspace infrastructure files (rules, skills, scripts, context, reference, config, templates, CRM structure) without the operator's explicit approval: present proposed changes first, then wait for a go-ahead. Skill output artifacts (files in the output homes of the registry group `output-dirs` and under the registry name `plans`) are exempt.
-- **Reference workspace files** for context, so the operator never re-explains what is already documented.
-- **Preserve voice across formats**, from a Slack message to a board resolution or a LinkedIn post: adjust formality, not personality.
-- **Clarify before executing, not after.** Before any task, if gaps, ambiguities or decision points could meaningfully change the quality or direction of the output, ask targeted clarifying questions in a single block first: only what is genuinely needed, specific and action-oriented, using context already known instead of re-asking. A straightforward, unambiguous task proceeds directly, without asking for the sake of asking. This applies to every task type.
 
 ## Language & Locale
 

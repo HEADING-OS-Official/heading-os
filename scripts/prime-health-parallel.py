@@ -206,13 +206,105 @@ def memory_dir_for(workspace_root: Path) -> Path | None:
     return None if directory is None else directory / "memory"
 
 
+def loaded_memory_dir(workspace_root: Path) -> Path | None:
+    """The memory store the sessions load, which is what the panel measures.
+
+    The registry name `auto-memory` where a data repository answers it and the
+    answer is a directory; the harness's native store otherwise, which is the
+    only store a clone with no data repository has. Until 2026-12-07 the panel
+    always read the native store, which nothing keeps in step with the loaded
+    one, so it reported an index and a file count no session was loading.
+    """
+    from scripts.utils.data_path import DataPathError, data_path  # noqa: PLC0415
+
+    try:
+        loaded = data_path("auto-memory")
+    except DataPathError:
+        return memory_dir_for(workspace_root)
+    return loaded if loaded.is_dir() else memory_dir_for(workspace_root)
+
+
+#: The full health check (`scripts/memory-hygiene.py`) is weekly, and one day
+#: is slack.
+HYGIENE_MAX_AGE_DAYS = 8
+_HYGIENE_UNREADABLE = "the last full health check record is unreadable"
+_NO_HYGIENE_STORE = object()
+
+
+def hygiene_line(record, today) -> tuple[str, str | None]:
+    """What the memory panel says about the last full health check. No I/O.
+
+    `record` is the parsed last-run record or None, `today` a `datetime.date`.
+    Returns `(suffix, issue)`: text for the end of the counts sentence, and one
+    entry for the panel's issues or None. A run that did not finish, or found
+    defects, is reported whatever its age: the verdict matters more.
+    """
+    from datetime import datetime as _dt  # noqa: PLC0415
+
+    if record is None:
+        return " No full health check on record.", None
+    if not isinstance(record, dict):
+        return "", _HYGIENE_UNREADABLE
+    generated = record.get("generated")
+    status = record.get("status")
+    gate_count = record.get("gate_count")
+    try:
+        ran = _dt.fromisoformat(generated).date() if isinstance(generated, str) else None
+    except ValueError:
+        ran = None
+    if (ran is None or status not in ("ok", "defects", "refused", "error")
+            or (status == "defects"
+                and (not isinstance(gate_count, int) or isinstance(gate_count, bool)))):
+        return "", _HYGIENE_UNREADABLE
+    date = ran.isoformat()
+    if status in ("refused", "error"):
+        return "", f"the last full health check ({date}) did not finish: {status}"
+    if status == "defects":
+        return "", (f"the last full health check ({date}) found {gate_count} "
+                    f"defect(s); run scripts/memory-hygiene.py")
+    age = (today - ran).days
+    if age > HYGIENE_MAX_AGE_DAYS:
+        return "", (f"the last full health check ran {age} days ago ({date}); "
+                    f"it is weekly")
+    evaluated = record.get("categories_evaluated")
+    total = record.get("categories_total")
+    # A clean verdict over a partial run says so.
+    if isinstance(evaluated, int) and isinstance(total, int) and evaluated < total:
+        return (f" Last full check {date}: 0 defects, {evaluated} of {total} "
+                f"categories evaluated."), None
+    return f" Last full check {date}: 0 defects.", None
+
+
+def _read_hygiene_record():
+    """The last-run record of the full health check, for `hygiene_line`.
+
+    None when no record exists yet, the string "unreadable" when the file
+    cannot be read or does not hold a JSON object, and `_NO_HYGIENE_STORE` when
+    this clone has no such store at all (no registry row, or no data overlay).
+    """
+    from scripts.utils.data_path import DataPathError, data_path  # noqa: PLC0415
+
+    try:
+        # The file name is `LAST_RUN_FILE` in `scripts/memory-hygiene.py`, its
+        # owner; a hyphenated file cannot be imported from.
+        path = data_path("runtime:memory-hygiene/state") / "last-run.json"
+    except DataPathError:
+        return _NO_HYGIENE_STORE
+    if not path.is_file():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "unreadable"
+    return parsed if isinstance(parsed, dict) else "unreadable"
+
+
 def run_memory_health(workspace_root: Path) -> dict[str, Any]:
     """Scan the persistent memory directory and report file/line counts.
 
-    Inlined (no subprocess) - reads from the Claude Code memory dir under the
-    user's ~/.claude project tree.
+    Inlined (no subprocess) - reads the store `loaded_memory_dir` names.
     """
-    memory_dir = memory_dir_for(workspace_root)
+    memory_dir = loaded_memory_dir(workspace_root)
     if memory_dir is None:
         # "error", not "missing". `missing` is in NON_FAILURE_STATUSES, so it
         # renders as an ordinary workspace with no memory system - which is the
@@ -271,8 +363,9 @@ def run_memory_health(workspace_root: Path) -> dict[str, Any]:
         issues.append(
             f"MEMORY.md is at {units}/{MEMORY_INDEX_UTF16_BUDGET} UTF-16 units; "
             f"past that the end is silently truncated - {MEMORY_INDEX_REMEDY}")
-    if stale:
-        issues.append(f"{len(stale)} memory files >45 days old (review recommended)")
+    # The age of a record is not an issue here: records are never pruned, so the
+    # count only grows and nothing on this panel can act on it. `stale` stays in
+    # the result, and the weekly full check lists it as an advisory.
     # The index state comes first, because it explains the orphan count rather
     # than adding to it: an absent MEMORY.md makes every fact file unreferenced.
     if not data.get("index_readable", True):
@@ -309,6 +402,18 @@ def run_memory_health(workspace_root: Path) -> dict[str, Any]:
     # permanent state there and is worded to be read once rather than acted on.
     if not data.get("orphans_evaluated", True):
         counts += " Orphans NOT checked (Hindsight bank silent or under its floor)."
+    # What the weekly full check found. A clone with no such store adds nothing.
+    from datetime import datetime as _dt  # noqa: PLC0415
+
+    hygiene_last_run = None
+    record = _read_hygiene_record()
+    if record is not _NO_HYGIENE_STORE:
+        suffix, issue = hygiene_line(record, _dt.now(get_default_tz()).date())
+        if issue is not None:
+            issues.append(issue)
+        counts += suffix
+        hygiene_last_run = (record["status"] if isinstance(record, dict)
+                            and issue != _HYGIENE_UNREADABLE else None)
     body = counts + (" Issues: " + "; ".join(issues) if issues else " All healthy.")
 
     return {
@@ -323,6 +428,7 @@ def run_memory_health(workspace_root: Path) -> dict[str, Any]:
         "stale": stale,
         "orphans": orphans,
         "orphans_evaluated": bool(data.get("orphans_evaluated")),
+        "hygiene_last_run": hygiene_last_run,
     }
 
 

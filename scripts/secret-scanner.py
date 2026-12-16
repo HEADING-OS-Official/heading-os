@@ -14,8 +14,9 @@ newline-split list let such a file pass both push gates unscanned (MEASURED
 Exit codes:
   0 = clean (no secrets found)
   1 = secrets detected
-  2 = scanner error, which includes a file that exists and could not be read
-      (UNKNOWN coverage, never a pass)
+  2 = scanner error, which includes a file that exists and could not be read,
+      and under --scan-dir a directory that could not be listed, the named
+      directory itself included (UNKNOWN coverage, never a pass)
 
   When both occur in one run, the exit is 1. A detected secret is a certainty
   and must never be reported as a tool malfunction; the unreadable list is
@@ -134,7 +135,8 @@ WALK_SKIP_DIRS = frozenset({
 WALK_MAX_BYTES = 5 * 1024 * 1024
 
 
-def _walk_scannable(root: Path, oversized: list | None = None):
+def _walk_scannable(root: Path, oversized: list | None = None,
+                    unlistable: list | None = None):
     """Yield files under `root`; record what is skipped rather than hiding it.
 
     A file skipped for SIZE is coverage this scanner did not have, not a
@@ -148,8 +150,21 @@ def _walk_scannable(root: Path, oversized: list | None = None):
     MEASURED on ordinary ext4 a real key inside one was missed with exit 0.
     Yield it and let `scan_files` decide: absent resolves to not-a-file and
     is skipped, refused is reported UNKNOWN.
+
+    A directory that cannot be LISTED was dropped the same way: `os.walk`
+    ignores a failed listing unless it is given `onerror`, so a sweep over a
+    tree with such a directory, or over a root that is missing or is a file,
+    printed "No secrets detected." and exited 0 (HOS-533, read in the code
+    2026-12-08). Each one goes into `unlistable` so `main` can say so and
+    exit 2. A caller that passes no list gets the error raised, never
+    silence.
     """
-    for dirpath, dirnames, filenames in os.walk(root):
+    def _not_listed(error: OSError) -> None:
+        if unlistable is None:
+            raise error
+        unlistable.append(f"{error.filename}: {error}")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_not_listed):
         dirnames[:] = [d for d in dirnames if d not in WALK_SKIP_DIRS]
         for name in filenames:
             path = Path(dirpath) / name
@@ -267,6 +282,9 @@ def main():
     # Only --scan-dir can populate this: the other two modes scan exactly the
     # paths they were handed (the gates are listed in the module docstring).
     oversized: list = []
+    # Only --scan-dir can populate this one too: a directory the walk could
+    # not list, the named directory itself included.
+    unlistable: list = []
 
     if args.stdin0:
         # `sys.stdin.buffer`, not `sys.stdin`: the caller wrote raw path bytes
@@ -282,13 +300,19 @@ def main():
         # every byte of .git (packfiles read as text), .venv and node_modules
         # through the pattern set, which is where the recursive sweep spent its
         # time and where its false positives came from.
-        for path in _walk_scannable(scan_dir, oversized):
+        for path in _walk_scannable(scan_dir, oversized, unlistable):
             file_list.append(str(path))
         if oversized:
             print(f"{YELLOW}{len(oversized)} file(s) over {WALK_MAX_BYTES} "
                   f"bytes were NOT scanned:{RESET}", file=sys.stderr)
             for path in oversized:
                 print(f"  {path}", file=sys.stderr)
+        if unlistable:
+            print(f"{RED}{BOLD}SCANNER ERROR: {len(unlistable)} directory(ies) "
+                  f"could not be listed and were NOT scanned:{RESET}",
+                  file=sys.stderr)
+            for item in unlistable:
+                print(f"  {item}", file=sys.stderr)
     elif args.files:
         # An EXPLICITLY named target that is not a file is an invocation
         # error, not a clean file. `scan_files` skips anything failing
@@ -310,7 +334,7 @@ def main():
     try:
         unreadable: list = []
         results = scan_files(file_list, unreadable)
-        print_results(results, covered=not (unreadable or oversized))
+        print_results(results, covered=not (unreadable or oversized or unlistable))
         if unreadable:
             print(f"{RED}{BOLD}SCANNER ERROR: {len(unreadable)} file(s) could not "
                   f"be read and were NOT scanned:{RESET}", file=sys.stderr)
@@ -344,7 +368,7 @@ def main():
         # then exited 0, so every machine consumer read the run as clean.
         # MEASURED 2026-08-30: a 6 MB file holding a live AWS key exited 0 under
         # `--scan-dir`, while naming the same file explicitly exited 1.
-        sys.exit(2 if (unreadable or oversized) else 0)
+        sys.exit(2 if (unreadable or oversized or unlistable) else 0)
     except Exception as e:
         print(f"{RED}Scanner error: {e}{RESET}", file=sys.stderr)
         sys.exit(2)

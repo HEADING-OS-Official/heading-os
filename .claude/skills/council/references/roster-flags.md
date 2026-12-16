@@ -11,11 +11,11 @@ fourth voice pushed that file against its 18432-byte budget.
 ## The roster
 
 The council voices are Gemini, Grok, Kimi and ChatGPT. The canonical list is
-`COUNCIL_PROVIDERS` in `scripts/utils/council_models.py`, and the order there is
+`COUNCIL_PROVIDERS` in `scripts/utils/remote_models.py`, and the order there is
 the order every transcript section follows.
 
-**Default roster = Kimi (k3.1-pro) only.** The council is therefore Opus 5 (Claude's own
-view, formed in-session) plus one deep external reasoner. The CEO set this on
+**Default roster = Kimi (k3.1-pro) only.** The council is therefore Claude's own
+view, formed in-session, plus one deep external reasoner. The CEO set this on
 2026-07-25. The other three stay implemented and are one flag away, so a wider
 roster is a one-word change, not a rebuild.
 
@@ -60,11 +60,11 @@ Print a one-line error, then stop. Do not proceed to Phase 3.
 
 These take **proxy** ids. Check `cliproxy models` for valid values.
 
-- `--gemini-model gemini-2.5-flash` - passed to the Gemini call as `--model gemini-2.5-flash`
-- `--grok-model grok-3-mini` - passed to the Grok call as `--model grok-3-mini`
-- `--kimi-model <id>` - override the Kimi voice's model. The default is `k3.1-pro` (was `k3` until 2026-10-24).
+- `--gemini-model <id>` - passed to the Gemini call as `--model <id>`
+- `--grok-model <id>` - passed to the Grok call as `--model <id>`
+- `--kimi-model <id>` - override the Kimi voice's model. The default is the model of the role council-kimi-reasoning (`.venv/bin/python scripts/models.py get council-kimi-reasoning`).
 - `--chatgpt-model <id>` - override the ChatGPT voice's model. The default comes
-  from `.venv/bin/python scripts/council-models.py --get chatgpt`.
+  from `.venv/bin/python scripts/models.py get council-chatgpt`.
 
 Other passthrough flags apply to every call: `--temperature`, `--max-tokens`,
 `--length-hint`, `--timeout`. All four wrappers accept `--timeout`.

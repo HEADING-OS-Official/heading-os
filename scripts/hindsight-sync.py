@@ -2,8 +2,8 @@
 """Send the data repository's text into a Hindsight memory bank, and keep it current.
 
     hindsight-sync.py plan [--wave core|rest|all] [--max-bytes N]    # what would be sent, and what is skipped
-    hindsight-sync.py push --wave core --limit 200 [--sample] [--batch 10] [--dry-run] [--detect] [--allow-deletes]
-    hindsight-sync.py push --path DIR_OR_FILE [--path ...] [--paths FILE] [--dry-run]  # named paths, ahead of the queue
+    hindsight-sync.py push --wave core --limit 200 [--sample] [--batch 10] [--dry-run] [--detect] [--allow-deletes] >> ledger.jsonl
+    hindsight-sync.py push --path DIR_OR_FILE [--path ...] [--paths FILE] [--dry-run] >> ledger.jsonl  # named paths, ahead of the queue
     hindsight-sync.py status [--requeue-failed] >> ledger.jsonl      # the ledger against the server's operations
     hindsight-sync.py cleanup plan [--prefix P] [--save FILE]       # bank documents with no source file; deletes nothing
     hindsight-sync.py cleanup apply --plan FILE --numbers 1-20 [--limit 50] [--dry-run] >> ledger.jsonl
@@ -20,9 +20,15 @@ it deletes, in portions, the documents of files that left the repository, never 
 flight and never an id this script did not send. `cleanup` reaches the rest only on an
 explicit command. `--dry-run` sends, deletes and writes nothing.
 
+A run that sends, deletes or records (`push`, `cleanup apply` and `blocked delete` without
+`--dry-run`) is HELM's: it is refused from a YARD worktree, on a host whose data clone is
+read-only, and when its stdout is appended to a file other than the ledger it reads
+(HOS-547). `status --requeue-failed` is refused for the last of the three alone.
+
 A server that gives no HTTP answer (refused, reset, timed out) ends any command with one
 line, "Hindsight server unreachable (...)", and no traceback: `push` exits 0, because
-`hindsight-health.py` owns that alert, and every other command exits 1 (HOS-429).
+`hindsight-health.py` owns that alert, and every other command exits 1 (HOS-429). A reset or
+timeout while a write's answer is read is not "unreachable": `push` then exits 1 (HOS-566 S12.L5).
 
 Conversations are the Hindsight plugin's (`conversation:<session_id>`, retained on Stop);
 older `conversation/<session>/<time>` documents from a removed command are still in the bank.
@@ -91,6 +97,58 @@ def _setting(name: str, default: str) -> str:
 
 def _ledger(name: str = "ledger.jsonl") -> Path:
     return data_path("runtime:hindsight-sync/state") / name
+
+
+def _stdout_misses_ledger() -> str | None:
+    """Why the ledger lines this run prints would not reach the ledger it reads, or None.
+
+    The script reads its ledger at an address resolved on every run (`_ledger`) and only
+    PRINTS its new lines; whoever starts it appends stdout to a file, and the timer unit
+    does so at an address its installer wrote once. After the runtime store moves in the
+    registry with no reinstall the two are different files: each pass reads one, appends
+    to the other, sends the same files again and exits 0 (HOS-547). Asked only when
+    stdout is a regular file; a terminal, a pipe and an in-process capture are the
+    caller's to append, and this check says nothing about them."""
+    import stat
+
+    try:
+        out = os.fstat(sys.stdout.fileno())
+    except (AttributeError, OSError, ValueError):  # no descriptor behind stdout: captured in-process
+        return None
+    if not stat.S_ISREG(out.st_mode):
+        return None
+    led = _ledger()
+    try:
+        want = led.stat()
+    except FileNotFoundError:
+        return f"stdout is appended to a file, and the ledger this script reads does not exist ({led})"
+    if (out.st_dev, out.st_ino) != (want.st_dev, want.st_ino):
+        return f"stdout is appended to a file that is not the ledger this script reads ({led})"
+    return None
+
+
+def _refuse_live() -> int | None:
+    """The exit code that refuses a run which sends, deletes or records, or None to go on.
+
+    One guard for `push`, `cleanup apply` and `blocked delete` without `--dry-run`; until
+    HOS-547 only the last asked it, so an agent in a YARD could send files, append registry
+    events and delete documents of the live bank. Everything live is HELM's
+    (`require_main_clone` exits 2 from a worktree); a host whose data clone is read-only
+    writes nothing there; and a run whose ledger lines would land in another file than the
+    ledger it reads is stopped before it sends anything."""
+    from scripts.utils.clone_guard import require_main_clone
+    from scripts.utils.crm_autolog import data_is_readonly
+
+    require_main_clone(__file__)
+    if data_is_readonly():
+        print("REFUSED: this host's data clone is read-only", file=sys.stderr)
+        return 2
+    why = _stdout_misses_ledger()
+    if why:
+        print(f"REFUSED: {why}. Nothing was sent or deleted. Append stdout to that ledger; for the timer, "
+              "reinstall it so its unit carries the address the registry gives now.", file=sys.stderr)
+        return 2
+    return None
 
 
 def registry_rels(root: Path) -> set[str]:
@@ -200,10 +258,13 @@ def excluded_why(p: str, exclude: set[str], root: Path | None = None, prefix: st
         return f"under {store} (the runtime store: caches and indexes)"
     if in_work_dir(p):
         return WORK_REASON
-    # Under the memory records' directory only the directories between it and the file
-    # are tested, never the file's own name: a memory ABOUT archives is not an archive
-    # (HOS-473, MEASURED 2026-12-03: three such memories never reached the bank).
-    tested = p[len(prefix):].rpartition("/")[0] if isinstance(prefix, str) and p.startswith(prefix) else p
+    # Only directories are tested, never the file's own name: a note ABOUT archives is
+    # not an archive. Under the memory records' directory, the directories between it and
+    # the file (HOS-473, MEASURED 2026-12-03: three such memories never reached the bank);
+    # everywhere else, every directory above the file (HOS-547: there the file name was
+    # still tested, and a timer pass left such a file out without a line).
+    inner = p[len(prefix):] if isinstance(prefix, str) and p.startswith(prefix) else p
+    tested = inner.rpartition("/")[0]
     if "archive" in tested.lower() and not (admit_prefixes() and p.startswith(admit_prefixes())):
         return "its path reads as an archive (archives are not sent)"
     if p in exclude:
@@ -463,23 +524,62 @@ def pending(api: str, bank: str, key: str) -> int:
     return int(_api("GET", f"{api}/v1/default/banks/{bank}/operations?status=pending&limit=1", key).get("total", 0))
 
 
+#: The key of the record `ledger_lines()` puts in place of a ledger line it cannot read.
+UNREADABLE_LINE = "unreadable_ledger_line"
+
+
 def ledger_lines() -> list[dict]:
+    """Every line of the ledger that is a JSON object, in file order; a blank line is
+    passed over. A line that cannot be decoded or parsed, or is not an object (a write
+    cut off by a full disk or a power loss, a hand edit), is said on stderr and replaced
+    by `{UNREADABLE_LINE: <its number>}`, which carries no path, so no reader takes it
+    for a send or a delete. Until HOS-547 one such line ended every later pass with a
+    traceback. The pass now goes on sending, and `SendCheck` defers every deletion while
+    such a record is there: what the lost line recorded is unknown. Reading only; the
+    file is never rewritten, and the line stays for whoever repairs it."""
     led = _ledger()
     if not led.exists():
         return []
-    return [json.loads(line) for line in led.read_text(encoding="utf-8").splitlines() if line.strip()]
+    out: list[dict] = []
+    bad: list[int] = []
+    for n, raw in enumerate(led.read_bytes().splitlines(), 1):
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw.decode("utf-8"))
+        except ValueError:  # an undecodable byte and a line that is not JSON are both ValueError
+            rec = None
+        if isinstance(rec, dict):
+            out.append(rec)
+        else:
+            bad.append(n)
+            out.append({UNREADABLE_LINE: n})
+    if bad:
+        print(f"ledger: {len(bad)} line(s) cannot be read as a JSON object (line "
+              + ", ".join(map(str, bad[:10])) + (", ..." if len(bad) > 10 else "")
+              + "); passed over, the file is left as it is, and no document is deleted until they are repaired",
+              file=sys.stderr)
+    return out
 
 
 def last_sent() -> dict[str, dict]:
+    """The last ledger line of every path, read through `ledger_lines()`, so both readers
+    pass over the same lines. A line with no path is counted and said, as
+    `memory_plan.index_ledger` already passes over it."""
     seen: dict[str, dict] = {}
-    led = _ledger()
-    if led.exists():
-        for line in led.read_text(encoding="utf-8").splitlines():
-            rec = json.loads(line)
-            # the last line per path wins, including a delete_intent/deleted line; changed() then
-            # finds no sha256 or bytes on it and sends the file again, which is what a deleted
-            # document needs if it is ever uploadable once more
-            seen[rec["path"]] = rec
+    pathless = 0
+    for rec in ledger_lines():
+        path = rec.get("path")
+        if not isinstance(path, str) or not path:
+            pathless += UNREADABLE_LINE not in rec
+            continue
+        # the last line per path wins, a delete line included, so changed() finds no sha256 on
+        # it and sends the file again once it is back; except the mirror's delete of an earlier
+        # shape of a file still here, which must not resend the unchanged file (HOS-566 S12.L4)
+        if rec.get("mirror") != SHAPE_REASON:
+            seen[path] = rec
+    if pathless:
+        print(f"ledger: {pathless} line(s) carry no path; passed over", file=sys.stderr)
     return seen
 
 
@@ -594,11 +694,10 @@ def _api(method: str, url: str, key: str, body: dict | None = None) -> dict:
         raise  # the server answered; its status is the caller's to judge
     except urllib.error.URLError as exc:
         raise ServerUnreachable(exc.reason) from exc
-    except (ConnectionError, TimeoutError) as exc:  # raised while the answer was being read
-        raise ServerUnreachable(exc) from exc
-    except http.client.IncompleteRead as exc:
-        # A cut-off answer is a dropped link, but only a GET may be read as never sent:
-        # the server has probably applied a write whose answer was cut (HOS-474).
+    except (ConnectionError, TimeoutError, http.client.IncompleteRead) as exc:
+        # Raised while the answer was being read. A dropped link, but only a GET may be read as
+        # never sent: the server has probably applied a write whose answer was cut or timed out
+        # (HOS-474; a reset or timeout too since HOS-566 S12.L5).
         if method != "GET":
             raise
         raise ServerUnreachable(exc) from exc
@@ -654,7 +753,9 @@ def area_of(root: Path, path: str) -> str:
 #: waits on it beyond `DOMAIN_DEADLINE`, and never fails for it.
 DOMAINS = ("engine", "business", "private", "mixed")
 DOMAIN_UNLABELLED = "unlabelled"
-DOMAIN_MODEL = "kimi-for-coding"
+#: The labeller is the role sync-extractor of the remote models file (HOS-609), read when a
+#: pass labels (`_domain_model`), never at import.
+DOMAIN_ROLE = "sync-extractor"
 DOMAIN_HEAD_CHARS = 1200
 DOMAIN_BATCH = 20
 DOMAIN_ATTEMPTS = 3
@@ -714,14 +815,21 @@ def load_domain_labels() -> dict[str, str]:
     return labels
 
 
-def ask_domains(root: Path, paths: list[str]) -> dict[str, str]:
+def ask_domains(root: Path, paths: list[str], *, sink: dict[str, str] | None = None) -> dict[str, str]:
     """Kimi's domain for each of `paths`, asked through the proxy in batches of `DOMAIN_BATCH`
     from the path and the first `DOMAIN_HEAD_CHARS` characters. A path it did not answer for
-    is absent; a batch that fails is said on stderr and the rest are still asked."""
+    is absent; a batch that fails is said on stderr and the rest are still asked. Each batch's
+    answers also go into `sink` when given, so a caller that stops waiting keeps them."""
     try:
         from scripts.utils.proxy_transport import call_model
     except ImportError as exc:
         print(f"domain: proxy transport unavailable ({exc}); nothing asked of Kimi", file=sys.stderr)
+        return {}
+    from scripts.utils import remote_models
+    try:
+        model = remote_models.model(DOMAIN_ROLE)
+    except remote_models.ModelUnavailable as exc:
+        print(f"domain: {exc.reason}; nothing asked, every file goes unlabelled", file=sys.stderr)
         return {}
     out: dict[str, str] = {}
     for i in range(0, len(paths), DOMAIN_BATCH):
@@ -740,7 +848,7 @@ def ask_domains(root: Path, paths: list[str]) -> dict[str, str]:
         for attempt in range(1, DOMAIN_ATTEMPTS + 1):
             answer = ""
             try:
-                answer = call_model(DOMAIN_MODEL, prompt, temperature=0.0, max_tokens=4000, timeout=120)
+                answer = call_model(model, prompt, temperature=0.0, max_tokens=4000, timeout=120)
                 # asked about one file, Kimi sometimes answers the bare object (MEASURED 2026-10-11)
                 body = (answer[answer.index("["): answer.rindex("]") + 1] if "[" in answer
                         else "[" + answer[answer.index("{"): answer.rindex("}") + 1] + "]")
@@ -751,6 +859,8 @@ def ask_domains(root: Path, paths: list[str]) -> dict[str, str]:
                       file=sys.stderr)
                 continue
             out.update({p: got[n] for n, (p, _) in enumerate(batch) if got.get(n) in DOMAINS})
+            if sink is not None:
+                sink.update(out)
             break
     return out
 
@@ -770,24 +880,26 @@ def record_new_labels(got: dict[str, str]) -> None:
 def domains_for(root: Path, paths: list[str], labels: dict[str, str], dry_run: bool) -> dict[str, str]:
     """The domain of every path: its label, else Kimi's answer, else `DOMAIN_UNLABELLED`.
     Kimi is asked in a daemon thread for at most `DOMAIN_DEADLINE` seconds, so a slow or
-    unreachable proxy delays the pass by that much and never stops it. Answers are recorded
-    unless `dry_run`."""
+    unreachable proxy delays the pass by that much and never stops it; the answers received
+    before the deadline are kept and recorded. A dry run asks no model: every path without a
+    label is `DOMAIN_UNLABELLED` (HOS-566 S12.L1, S12.L3)."""
     ask = sorted({p for p in paths if p not in labels})
     got: dict[str, str] = {}
-    if ask:
-        box: dict[str, dict[str, str]] = {}
-        worker = threading.Thread(target=lambda: box.setdefault("got", ask_domains(root, ask)), daemon=True)
+    if ask and dry_run:
+        print(f"domain: {len(ask)} file(s) without a label; the model was not asked (dry run)", file=sys.stderr)
+    elif ask:
+        shared: dict[str, str] = {}
+        worker = threading.Thread(target=lambda: ask_domains(root, ask, sink=shared), daemon=True)
         worker.start()
         worker.join(DOMAIN_DEADLINE)
         if worker.is_alive():
             print(f"domain: Kimi did not finish within {DOMAIN_DEADLINE:.0f} s", file=sys.stderr)
-        got = dict(box.get("got") or {})
-        if got and not dry_run:
+        got = dict(shared)
+        if got:
             record_new_labels(got)
-        missing = [p for p in ask if p not in got]
-        print(f"domain: {len(ask)} file(s) without a label, {len(got)} labelled by Kimi"
-              + (" (not recorded: dry run)" if got and dry_run else ""), file=sys.stderr)
-        for p in missing:
+        print(f"domain: {len(ask)} file(s) without a label, {len(got)} labelled by Kimi", file=sys.stderr)
+    if ask:
+        for p in (p for p in ask if p not in got):
             print(f"  domain:{DOMAIN_UNLABELLED} {p}", file=sys.stderr)
     return {p: labels.get(p) or got.get(p) or DOMAIN_UNLABELLED for p in paths}
 
@@ -824,7 +936,17 @@ def cmd_plan(args) -> int:
     root = get_data_root()
     send, too_big = select(root, args.wave, args.max_file_bytes, args.max_bytes)
     seen = last_sent()
-    todo = [(p, s) for p, s in send if changed(root, p, seen)]
+    todo = []
+    gone = 0
+    for p, s in send:
+        try:
+            if changed(root, p, seen):
+                todo.append((p, s))
+        except FileNotFoundError:  # listed and sized by `select`, off the disk since (HOS-547)
+            gone += 1
+    if gone:
+        print(f"{gone} listed file(s) left the disk during the plan, not counted as new or changed",
+              file=sys.stderr)
     print(f"wave {args.wave}: {len(send)} files, {sum(s for _, s in send) / 1e6:.1f} MB; "
           f"{len(todo)} new or changed since the last send")
     print(f"skipped over {args.max_file_bytes} bytes: {len(too_big)}; "
@@ -953,7 +1075,11 @@ def delete_document(api: str, bank: str, key: str, doc_id: str) -> str:
 
 
 #: Operation states after which a retain writes nothing more into the bank.
-SETTLED = {"completed", "failed"}
+SETTLED = {"completed", "failed", "cancelled"}
+#: The server cancels a retain after 3,600 s (see the comment above `DEFAULT_MAX_BYTES`), and it
+#: keeps its operation records far longer than that (read 2026-12-10 on its operation list),
+#: so a 404 for an operation sent longer ago than this means none exists.
+RETAIN_CANCEL_S = 3600
 
 
 class SendCheck:
@@ -965,34 +1091,57 @@ class SendCheck:
     17:55:26Z; the mirror deleted its documents at 17:39 and 7 came back 17:43-17:46).
     So every delete path asks `why_wait()` first and defers on any answer. Per id, the
     last ledger upload that carried it names its operations; each must be settled, its
-    `child_operations` too. A status that cannot be read defers (fail safe). An id the
+    `child_operations` too. A status that cannot be read defers (fail safe), with one exception:
+    an HTTP 404 for an operation whose newest send is older than `RETAIN_CANCEL_S` settles,
+    because the server keeps its operation records (MEASURED 2026-12-10 on its operation list: its records reach back months past that limit), so it holds no such operation and nothing of it
+    is still written. A `cancelled` operation settles too (the server has that status, MEASURED
+    the same day). Both count as failed, so neither proves a document recallable. An id the
     ledger never shows sent has no send of this script in flight. One GET per operation
     per pass; a settled status never changes back, and a pending one defers anyway."""
 
     def __init__(self, api: str, bank: str, key: str, lines: list[dict]):
         self.api, self.bank, self.key = api, bank, key
         self.sends: dict[str, dict] = {}
+        #: operation id -> newest send time naming it; None once any such send's time is unreadable
+        self.sent_at: dict[str, datetime | None] = {}
         for rec in lines:
             path = rec.get("path")
             if path and "sha256" in rec and "requeue" not in rec:
                 for doc_id in memory_plan._ids_of_upload(path, rec):
                     self.sends[doc_id] = rec
+                try:
+                    t = datetime.fromisoformat(rec.get("sent"))
+                    t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)  # as HOS-566 S12.N1
+                except (ValueError, TypeError):
+                    t = None
+                for op in filter(None, rec.get("operation_ids") or [rec.get("operation_id")]):
+                    old = self.sent_at.get(op, t)
+                    self.sent_at[op] = None if old is None or t is None else max(old, t)
         self.status: dict[str, str | None] = {}  # operation id -> None when settled, else why not
         self.failed: set[str] = set()  # settled operations of which it or a child failed
+        #: ledger lines that could not be read (`ledger_lines`): one of them may be the
+        #: send this check is asked about, so while there are any every id waits (HOS-547)
+        self.unreadable = sum(1 for rec in lines if UNREADABLE_LINE in rec)
 
     def _op_wait(self, op: str) -> str | None:
         if op not in self.status:
             try:
                 got = _api("GET", f"{self.api}/v1/default/banks/{self.bank}/operations/{op}", self.key)
             except urllib.error.HTTPError as exc:
-                self.status[op] = f"operation {op} status unreadable (HTTP {exc.code})"
+                sent = self.sent_at.get(op)
+                if exc.code == 404 and sent is not None and \
+                        sent < datetime.now(timezone.utc) - timedelta(seconds=RETAIN_CANCEL_S):
+                    self.status[op] = None  # the server holds no such operation: nothing is still written
+                    self.failed.add(op)
+                else:
+                    self.status[op] = f"operation {op} status unreadable (HTTP {exc.code})"
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 self.status[op] = f"operation {op} status unreadable ({type(exc).__name__}: {exc})"
             else:
                 states = [got.get("status")] + [c.get("status") for c in got.get("child_operations") or []
                                                  if isinstance(c, dict)]
                 open_ = [str(s) for s in states if s not in SETTLED]
-                if "failed" in states:
+                if "failed" in states or "cancelled" in states:
                     self.failed.add(op)
                 self.status[op] = (f"operation {op} not settled ({', '.join(sorted(set(open_)))})"
                                    if open_ else None)
@@ -1000,6 +1149,9 @@ class SendCheck:
 
     def why_wait(self, doc_id: str) -> str | None:
         """Why `doc_id` must not be deleted yet, or None."""
+        if self.unreadable:
+            return (f"the ledger has {self.unreadable} line(s) that cannot be read, so its last send "
+                    "cannot be proved settled")
         rec = self.sends.get(doc_id)
         if rec is None:
             return None
@@ -1025,7 +1177,8 @@ class SendCheck:
             return "no send of it is recorded"
         for op in rec.get("operation_ids") or [rec.get("operation_id")]:
             if op in self.failed:
-                return f"its last send failed: operation {op} (or a child) failed"
+                return (f"its last send did not complete: operation {op} (or a child) failed, "
+                        "was cancelled or is unknown to the server")
         return None
 
 
@@ -1185,6 +1338,12 @@ def family_plan(state: vr.State, led: dict[str, dict], result, root: Path, allow
 
 
 def cmd_push(args) -> int:
+    if not args.dry_run:
+        # before anything is read or sent: a live pass sends files, appends registry events
+        # and deletes documents of the bank, and that is HELM's (HOS-547)
+        stop = _refuse_live()
+        if stop is not None:
+            return stop
     root = get_data_root()
     api, bank, key = _conn()
     try:
@@ -1251,7 +1410,21 @@ def cmd_push(args) -> int:
                 family_plan(state, led, result, root, args.allow_deletes, check), used_today)
     held = mplan.hold | mplan.skip
     fps = mplan.fingerprints
-    todo = [p for p, _ in send if p not in held and needs_send(root, p, seen, fps)]
+    # A listed file can leave the disk while the pass runs (a rename or a removal by a
+    # session at work; the labels alone may take `DOMAIN_DEADLINE` seconds). `select`
+    # passes over one that is gone when it sizes the files; every later read of a queued
+    # file does the same here, and the path is counted, said, and kept out of this pass's
+    # mirror step. Until HOS-547 the first such file ended the pass with a traceback.
+    gone: set[str] = set()
+    todo = []
+    for p, _ in send:
+        if p in held:
+            continue
+        try:
+            if needs_send(root, p, seen, fps):
+                todo.append(p)
+        except FileNotFoundError:
+            gone.add(p)
     retry: dict[str, int] = {}
     if named is None:
         # a failed extraction goes again ahead of the queue, so `--limit` never starves it
@@ -1263,6 +1436,8 @@ def cmd_push(args) -> int:
         for p, _ in send:
             if p in held:
                 refused.append((p, mplan.reasons.get(p, "held by the version registry (history or unavailable)")))
+            elif p in gone:
+                print(f"  named path left the disk during this pass, not sent: {p}", file=sys.stderr)
             elif p not in todo:
                 print(f"  named path unchanged since its last send, not sent again: {p}", file=sys.stderr)
         for e in unmatched:
@@ -1289,9 +1464,14 @@ def cmd_push(args) -> int:
     meta: dict[str, dict] = {}
     tags: dict[str, list[str]] = {}  # what each file is tagged with, for the dry run's lines
     first: dict[str, int] = {}  # a file in parts: the number of the request carrying its first part
+    grew: set[str] = set()  # laid out as one document, in several parts when read to be sent (HOS-551)
     for p in todo:
-        m = {**_ledger_meta(root / p), "ts": document_date(root / p, p)[0].isoformat()}
-        items = items_for(root, p, args.max_bytes, mplan.upload.get(p, ""), m["ts"], dom[p])
+        try:
+            m = {**_ledger_meta(root / p), "ts": document_date(root / p, p)[0].isoformat()}
+            items = items_for(root, p, args.max_bytes, mplan.upload.get(p, ""), m["ts"], dom[p])
+        except FileNotFoundError:  # off the disk since it was queued
+            gone.add(p)
+            continue
         tags[p] = items[0]["tags"]
         if len(items) > 1:
             meta[p] = m
@@ -1314,10 +1494,31 @@ def cmd_push(args) -> int:
                       + f" tags {' '.join(tags[p])}", file=sys.stderr)
             continue
         if not items:
+            still: list[str] = []
+            items = []
             for p in done:
-                meta[p] = {**_ledger_meta(root / p), "ts": document_date(root / p, p)[0].isoformat()}
-            items = [items_for(root, p, args.max_bytes, mplan.upload.get(p, ""), meta[p]["ts"], dom[p])[0]
-                     for p in done]
+                try:
+                    meta[p] = {**_ledger_meta(root / p), "ts": document_date(root / p, p)[0].isoformat()}
+                    parts = items_for(root, p, args.max_bytes, mplan.upload.get(p, ""), meta[p]["ts"], dom[p])
+                except FileNotFoundError:  # off the disk since the batches were laid out
+                    gone.add(p)
+                    continue
+                if len(parts) != 1:
+                    # HOS-551: laid out as one whole document, and in several parts by now (the
+                    # file grew past `--max-bytes` while earlier batches went out). Only part 1
+                    # used to be sent, as `<path>#part-01`, under a ledger line carrying the hash
+                    # of the whole file, so the rest never reached the bank and no later pass
+                    # sent it. The file is left out: no request, no ledger line, so a later pass
+                    # still finds it changed and lays it out in parts.
+                    grew.add(p)
+                    print(f"  grew past --max-bytes since the batches were laid out, not sent this pass: {p}",
+                          file=sys.stderr)
+                    continue
+                still.append(p)
+                items.append(parts[0])
+            done = still
+            if not items:
+                continue  # every file of this batch is gone or grew: no request, no ledger line
         try:
             resp = _api("POST", f"{api}/v1/default/banks/{bank}/memories", key, {"items": items, "async": True})
         except urllib.error.HTTPError as exc:
@@ -1346,6 +1547,12 @@ def cmd_push(args) -> int:
         print(f"  batch {n}: {len(done) or 0} file(s) completed, {len(items)} document(s), operation {op}",
               file=sys.stderr)
         time.sleep(args.pause)
+    if gone:
+        print(f"{len(gone)} listed file(s) left the disk during this pass, not sent; "
+              "the next pass lists the tree again", file=sys.stderr)
+    if grew:
+        print(f"{len(grew)} file(s) grew past --max-bytes during this pass, not sent and not recorded; "
+              "a later pass sends each as it then stands", file=sys.stderr)
     _print_memory_plan(mplan, args.allow_deletes, args.dry_run)
     # an entry that matched nothing is most likely a mistyped path: say so in the exit code too
     miss = 2 if unmatched else 0
@@ -1364,7 +1571,8 @@ def cmd_push(args) -> int:
         else:
             # paths another rule decides this pass: the memory plan's, every path of a managed
             # family, or, with the registry skipped, every path that could belong to one
-            keep = held | set(mplan.upload) | set(mplan.delete_path.values()) | set(todo)
+            # `gone`: a file that left the disk during this pass is the next pass's to judge
+            keep = held | set(mplan.upload) | set(mplan.delete_path.values()) | set(todo) | gone
             keep |= family_paths(state) if state is not None else {p for p in led if _could_be_member(p, roots)}
             already = len(mplan.delete) if args.allow_deletes and not mplan.blocked else 0
             rc = run_mirror(root, led, keep, skip_prefixes(), memory_plan.uploaded_count(led), already,
@@ -1391,8 +1599,9 @@ def _current_failure(rec: dict | None, op: dict) -> bool:
         return False
     if not op.get("created_at"):
         return True
-    created = datetime.fromisoformat(op["created_at"])
-    return created.timestamp() >= datetime.fromisoformat(rec["sent"]).timestamp() - FAILURE_GRACE_S
+    created, sent = (datetime.fromisoformat(v) for v in (op["created_at"], rec["sent"]))
+    created, sent = (t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in (created, sent))  # HOS-566 S12.N1
+    return created.timestamp() >= sent.timestamp() - FAILURE_GRACE_S
 
 
 def ledger_failed_paths(seen: dict[str, dict], ops: dict[str, dict]) -> dict[str, str]:
@@ -1489,6 +1698,11 @@ def resend_failed(api: str, bank: str, key: str, seen: dict[str, dict], sendable
 
 
 def cmd_status(args) -> int:
+    if args.requeue_failed:
+        why = _stdout_misses_ledger()  # its requeue lines are ledger lines too (HOS-547)
+        if why:
+            print(f"REFUSED: {why}. Nothing was queued. Append stdout to that ledger.", file=sys.stderr)
+            return 2
     api, bank, key = _conn()
     seen = last_sent()
     ids = {op for r in seen.values() for op in (r.get("operation_ids") or [r.get("operation_id")]) if op}
@@ -2082,6 +2296,10 @@ def _named_targets(args, bank: str) -> tuple[list[str], str]:
 def cmd_cleanup_apply(args) -> int:
     """Delete only what the operator named, each id re-checked against a fresh listing, the
     ledger and the tree; at most `--limit` per run; the first failure stops the rest."""
+    if not args.dry_run:
+        stop = _refuse_live()  # a live cleanup deletes documents of the bank: HELM's (HOS-547)
+        if stop is not None:
+            return stop
     root = get_data_root()
     api, bank, key = _conn()
     if args.limit < 1:
@@ -2208,12 +2426,9 @@ def cmd_blocked_list(args) -> int:
 def cmd_blocked_delete(args) -> int:
     if not args.dry_run:
         # before the live scan too: a live pass appends registry events, and that is HELM's
-        from scripts.utils.clone_guard import require_main_clone
-        from scripts.utils.crm_autolog import data_is_readonly
-        require_main_clone(__file__)
-        if data_is_readonly():
-            print("REFUSED: this host's data clone is read-only", file=sys.stderr)
-            return 2
+        stop = _refuse_live()
+        if stop is not None:
+            return stop
     got = _blocked_inputs(args.dry_run, sys.stderr)
     if isinstance(got, int):
         return got
@@ -2293,6 +2508,16 @@ def opted_root(cwd: str, roots: list[str]) -> str | None:
     return None
 
 
+def _bank_for(cwd: str, banks: dict[str, str], default_bank: str) -> str:
+    """The bank of the longest `mapPathToBank` key that is `cwd` or a whole-component prefix
+    of it, else `default_bank`; the key `/` matches every absolute path (HOS-566 S12.N3)."""
+    for k in sorted(banks, key=lambda k: len(k.rstrip("/") or "/"), reverse=True):
+        base = k.rstrip("/") or "/"
+        if cwd == base or cwd.startswith(base if base == "/" else base + "/"):
+            return banks[k] or default_bank
+    return default_bank
+
+
 def cmd_capture_check(args) -> int:
     """Every interactive session transcript under the plugin's opted-in roots, modified in
     the window and settled, must have `conversation:<session-id>` in its bank. A headless
@@ -2339,7 +2564,7 @@ def cmd_capture_check(args) -> int:
             counts["outside"] += 1
             continue
         doc_id = f"conversation:{f.stem}"
-        bank = banks.get(root) or default_bank
+        bank = _bank_for(head["cwd"], banks, default_bank)
         headless = head["entrypoint"].startswith("sdk")
         try:
             _api("GET", f"{api}/v1/default/banks/{bank}/documents/{urllib.parse.quote(doc_id, safe='')}", key)
@@ -2453,7 +2678,9 @@ def _run(bank, root, files, ledger, argv, page=2, **extra):
     names = {"_api": bank, "get_data_root": lambda: root, "_conn": lambda: ("http://invented.invalid", "main", "k"),
              "tracked": lambda r: sorted(files), "untracked": lambda r: [], "ledger_lines": lambda: list(ledger),
              "skip_prefixes": lambda: ("gone/",), "LIST_PAGE": page,
-             "_auto_memory_prefix": lambda r: "invented-memory/", **extra}
+             "_auto_memory_prefix": lambda r: "invented-memory/",
+             # the scenarios run on an invented bank and tree from any checkout, a YARD included
+             "_refuse_live": lambda: None, **extra}
     with _patched(**names), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             rc = main(argv)
@@ -3267,7 +3494,7 @@ def _st_a_pending_move_waits_and_empty_content_proves_no_move(tmp: Path) -> None
         rc, lines, _, err = _push(bank, root, files, led3, extra={"needs_send": lambda *a: False})
         assert rc == 0 and not {"old/p.md", "old/q.md"} & set(bank.deletes), (bank.deletes, err)
         assert "pending-move old/p.md -> new/p.md: the new path's send has not completed: its last send " \
-               "failed: operation op-bad" in err, err
+               "did not complete: operation op-bad" in err, err
         assert "pending-move old/q.md -> new/q.md" in err and "op-kid" in err, err
         assert not any(x.get("path") in ("old/p.md", "old/q.md") for x in lines), lines
         assert not any(x.get("mirror") == MOVE_REASON for x in lines), lines

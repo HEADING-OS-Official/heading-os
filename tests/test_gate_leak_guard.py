@@ -54,6 +54,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 GATE = ROOT / "scripts" / "leak-guard.py"
@@ -245,6 +246,62 @@ def test_a_relative_write_under_the_runtime_store_lands_in_the_data_root(tmp_pat
     assert redirected(f"scripts/{SENTINEL}.py") == "", "an engine path was redirected"
 
 
+def test_a_data_write_is_denied_when_there_is_no_data_root_to_send_it_to(tmp_path):
+    """`.claude/hooks/data-path-redirect.py`: a data-relative WRITE is denied when
+    the data root cannot be resolved, never left to land in this checkout.
+
+    HOS-544, MEASURED 2026-12-08 on `main`: with `HEADING_OS_DATA` naming a
+    folder that is not there, the hook printed nothing and exited 0 for all
+    four write tools, so the write went ahead against the ENGINE checkout.
+    The honest half: the same write with the data root in place is redirected
+    and not denied, and a Read under the missing root is not denied either.
+    NOT DRIVEN here: the second refused state, no data repository at all,
+    because this checkout may have one beside it.
+
+    HOS-571, MEASURED 2026-12-09 on this branch before the fix: the same
+    write given by FULL path into this checkout's data-named folder got no
+    deny from the hook for any of the four write tools, so it would have
+    landed here. The honest half: a full path to an engine file, a full
+    path under the data root and a read are not denied.
+    """
+    hook = ROOT / ".claude" / "hooks" / "data-path-redirect.py"
+    rel = f"outputs/{SENTINEL}/x.md"
+
+    def answer(tool: str, data_root: Path, field: str = "file_path",
+               path: str | None = None) -> dict:
+        payload = json.dumps({"tool_name": tool, "tool_input": {field: path or rel}})
+        out = subprocess.run([sys.executable, str(hook)], input=payload, cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=300,
+                             env={**os.environ, "HEADING_OS_DATA": str(data_root)}).stdout
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else {}
+
+    gone, there = tmp_path / "gone", tmp_path / "there"
+    there.mkdir()
+    writers = [("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"),
+               ("NotebookEdit", "notebook_path")]
+    let_through = [tool for tool, field in writers
+                   if answer(tool, gone, field).get("permissionDecision") != "deny"]
+    assert not let_through, (
+        "with no data root to send it to, a data write was not denied and would "
+        "land in this public checkout: " + ", ".join(let_through))
+    honest = answer("Write", there)
+    assert "permissionDecision" not in honest, f"a write with the data root in place was refused: {honest}"
+    assert honest["updatedInput"]["file_path"] == str(there.resolve() / rel)
+    assert "permissionDecision" not in answer("Read", gone), "a read was denied"
+
+    full_through = [tool for tool, field in writers
+                    if answer(tool, there, field, path=str(ROOT / rel)).get("permissionDecision") != "deny"]
+    assert not full_through, (
+        "a data write given by full path into this checkout's data-named folder "
+        "was not denied and would land in this public checkout: " + ", ".join(full_through))
+    engine = answer("Write", there, path=str(ROOT / "scripts" / f"{SENTINEL}.py"))
+    assert "permissionDecision" not in engine, f"a full path to an engine file was refused: {engine}"
+    under_root = answer("Write", there, path=str(there / rel))
+    assert "permissionDecision" not in under_root, f"a full path under the data root was refused: {under_root}"
+    read = answer("Read", there, path=str(ROOT / rel))
+    assert "permissionDecision" not in read, f"a read by full path was denied: {read}"
+
+
 def test_a_staged_path_under_any_token_the_gate_lists_is_refused(tokens):
     """The second subcommand, over the same list, one subprocess per token.
 
@@ -286,13 +343,24 @@ def test_both_subcommands_are_registered_in_the_config_that_arms_them(tokens):
     This asserts registration only. Whether the registration's `files:` pattern
     selects anything is `scripts/check-gate-integrity.py`'s, and it already runs
     on every commit.
+
+    The config is PARSED and the hooks that run each subcommand are counted
+    (HOS-545). Until then this searched the file's text. MEASURED 2026-12-08 on
+    scratch copies of the config: the old assertion passed with either
+    `entry:` line commented out and with a hook registered twice.
     """
-    config = CONFIG.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    entries = [" ".join(str(hook.get("entry", "")).split()) + " "
+               for repo in parsed.get("repos") or []
+               for hook in repo.get("hooks") or []]
     for subcommand in ("check-paths", "check-staged"):
-        assert f"leak-guard.py {subcommand}" in config, (
-            f"leak-guard.py {subcommand} is not registered in "
-            f"{CONFIG.name}, so nothing runs it at commit time and the cases "
-            f"above prove only that the subcommand exists on disk")
+        found = [entry for entry in entries
+                 if f"scripts/leak-guard.py {subcommand} " in entry]
+        assert len(found) == 1, (
+            f"{len(found)} hook(s) in {CONFIG.name} have an entry that runs "
+            f"scripts/leak-guard.py {subcommand}; exactly one is expected. "
+            f"With none, nothing runs it at commit time and the cases above "
+            f"prove only that the subcommand exists on disk")
 
 
 def test_an_engine_tree_whose_data_root_collapses_onto_it_still_refuses(tmp_path):
@@ -311,12 +379,16 @@ def test_an_engine_tree_whose_data_root_collapses_onto_it_still_refuses(tmp_path
     pointed at by `WORKSPACE_ROOT`, so nothing is planted in this checkout and no
     refusal is logged into a live data root. The honest direction is the test
     above that stages real engine files.
+
+    MEASURED 2026-12-10: the scratch engine lacked scripts/data-names.example.yaml, so both runs crashed with FileNotFoundError and the test passed on the crash; with it copied the gate refuses at import with RootsKeyError, which counts as a refusal (HOS-566, S08.N1, decision #4372).
     """
     engine = tmp_path / "engine"
     (engine / ".claude").mkdir(parents=True)
     (engine / "CLAUDE.md").write_text("probe\n", encoding="utf-8")
     (engine / "config").mkdir()
-    for rel in ("config/engine-allowlist.yaml", "config/routing-map.yaml"):
+    for rel in ("config/engine-allowlist.yaml", "config/routing-map.yaml",
+                "scripts/data-names.example.yaml"):
+        (engine / rel).parent.mkdir(parents=True, exist_ok=True)
         (engine / rel).write_bytes((ROOT / rel).read_bytes())
     (engine / "knowledge").mkdir()
 
@@ -328,16 +400,21 @@ def test_an_engine_tree_whose_data_root_collapses_onto_it_still_refuses(tmp_path
         "a knowledge/ directory inside the engine": base,
         "HEADING_OS_DATA naming the engine": {**base, "HEADING_OS_DATA": str(engine)},
     }
-    passed = []
+    passed, crashed = [], []
     for label, env in cases.items():
         proc = subprocess.run(
             [sys.executable, str(GATE), "check-staged", "--files", staged],
             cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=300)
+        last = next((line for line in reversed(proc.stderr.splitlines()) if line.strip()), "")
         if proc.returncode == 0:
             passed.append(label)
+        elif not ("BLOCKED - non-engine content staged into the engine repo:" in proc.stdout
+                  or "RootsKeyError" in last):
+            crashed.append(f"{label} (exit {proc.returncode}): {last}")
     assert not passed, (
         "check-staged let a private path into the engine repository when the "
         "data root resolved to the engine tree: " + "; ".join(passed))
+    assert not crashed, ("check-staged crashed for another reason than its own refusal, so this test would pass on a crash: " + "; ".join(crashed))
 
 
 # ---------------------------------------------------------------------------
@@ -423,10 +500,11 @@ def test_this_repository_carries_no_real_home_directory(home_gate):
 def test_every_home_root_the_gate_knows_is_refused_with_a_real_account(home_gate):
     """The refusal direction, one case per root, over synthetic source.
 
-    The roots are not listed here. They are read off the gate's own compiled
-    pattern, so a fourth root added tomorrow gets a case tomorrow with nobody
-    editing this file, and nothing in this public repository restates what the
-    gate looks for.
+    The three roots are LISTED below, the same three the gate's `HOME_RE`
+    spells (scripts/check-home-paths.py), and each is kept only when the gate's
+    compiled pattern recognises it. A root added to the gate gets NO case here
+    until someone adds it to that tuple; the floor below catches a root the
+    gate stops recognising, not one it starts to.
     """
     roots = [r for r in ("/home/", "/users/", "C:\\users\\")
              if home_gate.HOME_RE.search(r + "zzqxaccount/work")]

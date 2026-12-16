@@ -237,6 +237,12 @@ names:
   local-models:
     what: "the one YAML file naming every local model the workspace uses, in 13 numbered slots"
     path: system/config/local-models.yaml
+  remote-models:
+    what: "the one YAML file naming every remote model the workspace calls, by role"
+    path: system/config/remote-models.yaml
+  agent-watch-models:
+    what: "the per-model price and context-window table the agent-watch mod reads"
+    path: system/config/agent-watch-models.json
   machine-config-manifest:
     what: "what the off-machine copy carries as machine-config: each file, where it goes back, how to restore it"
     path: system/config/machine-config-manifest.yaml

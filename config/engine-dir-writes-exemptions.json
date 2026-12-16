@@ -7,7 +7,7 @@
       "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
     },
     {
-      "path": ".claude/skills/flux-image/scripts/generate_image.py",
+      "path": ".claude/skills/image/scripts/generate_image.py",
       "statement": "return read_env_value(get_workspace_root() / \".env\", \"REPLICATE_API_TOKEN\")",
       "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
     },
@@ -114,6 +114,11 @@
     {
       "path": "scripts/sync-exchange.py",
       "statement": "ENV_FILE = WORKSPACE_ROOT / \".env\"",
+      "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
+    },
+    {
+      "path": "scripts/utils/remote_models.py",
+      "statement": "key, cause = read_env_value(get_workspace_root() / \".env\", \"CLIPROXY_API_KEY\", default=\"\", report=True)",
       "reason": "The operator's runtime credentials file. CLAUDE.md setup step 2 and the operational layer place it in the engine clone, gitignored and never committed, and every daemon loads it from there; it is configuration a person writes, not an artifact the engine produces."
     },
     {

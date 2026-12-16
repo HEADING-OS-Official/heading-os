@@ -1,12 +1,12 @@
 {
   "components": {
-    "skill_descriptions": 28551,
-    "skill_other_frontmatter": 105378,
-    "always_on_rules": 51165,
-    "memory_index": 4357,
-    "claude_md": 41461
+    "skill_descriptions": 21905,
+    "skill_other_frontmatter": 97481,
+    "always_on_rules": 46804,
+    "memory_index": 4879,
+    "claude_md": 56126
   },
-  "total_bytes": 230912,
-  "skill_count": 90,
+  "total_bytes": 227195,
+  "skill_count": 76,
   "bytes_per_token": 4
 }

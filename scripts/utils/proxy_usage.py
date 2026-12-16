@@ -35,6 +35,13 @@ ledger at once. `O_APPEND` makes each single `os.write` land at the end, but a
 row written in two parts after a short write could be split by another
 process's row, leaving two lines the reader skips. So the whole write loop runs
 under an exclusive `fcntl.flock` on the same descriptor, released in `finally`.
+
+A host whose data root is read-only (`HEADING_OS_DATA_READONLY`, read by
+`data_is_readonly()` in `scripts/utils/crm_autolog.py`) records no row in the
+ledger: such a host keeps a pull-only clone of the data repository, and any
+change to a tracked file there makes its hourly pull treat the clone as written
+to and exit 1 (HOS-558). The skip returns before any I/O, so the model call
+itself is unaffected; an explicit `path` is still written.
 """
 from __future__ import annotations
 
@@ -111,9 +118,26 @@ def make_row(*, call_id: str, attempt: int, model: str, resp, duration_ms: int,
     }
 
 
+_readonly_announced = False
+
+
 def append_row(row: dict, path: Path | None = None) -> None:
     """Append one row as one line, under an exclusive lock. Raises OSError on a
-    failed or short write."""
+    failed or short write. With no explicit `path` on a host whose data root is
+    read-only, writes nothing (HOS-558) and says so once per process."""
+    global _readonly_announced
+    if path is None:
+        # Imported here, as `_cache_write` in data_path.py does, so a process
+        # importing the proxy transport does not load crm_autolog at import time.
+        from scripts.utils.crm_autolog import data_is_readonly
+
+        if data_is_readonly():
+            if not _readonly_announced:
+                _readonly_announced = True
+                print("proxy_usage: the data root is read-only on this host "
+                      "(HEADING_OS_DATA_READONLY); usage rows from this process "
+                      "are not recorded", file=sys.stderr)
+            return
     path = path or ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")

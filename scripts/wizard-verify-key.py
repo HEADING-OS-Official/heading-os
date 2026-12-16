@@ -86,7 +86,17 @@ class _Parser(argparse.ArgumentParser):
 
 
 def verify_anthropic(key: str):
-    model = os.environ.get("WIZARD_PING_MODEL") or claude_models.latest(PING_FAMILY)
+    model = os.environ.get("WIZARD_PING_MODEL")
+    if not model:
+        try:
+            model = claude_models.latest(PING_FAMILY)
+        except RuntimeError as exc:
+            # ClaudeModelUnresolved, or an UntrustedModel refusal: no id to
+            # ping, so nothing was sent and the key's status is unknown (code
+            # review max, finding 1). The message never holds the key.
+            print(f"wizard-verify-key: no {PING_FAMILY} model to ping ({exc})", file=sys.stderr)
+            return "unknown", (f"No Claude {PING_FAMILY} model is configured yet, so the key was not "
+                               "checked; stored as-is.")
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages",
         method="POST",

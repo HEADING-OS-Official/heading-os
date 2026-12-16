@@ -85,6 +85,15 @@ def main() -> int:
         # session that never raised the switch touches no file at all.
         if not (state.get("unattended_done_at") or state.get("unattended_paused_at")):
             return 0
+        # Only a prompt the operator typed reopens a paused or finished stretch
+        # (operator decision 2026-12-09, HOS-569): a brief, a background task's
+        # notification, a hook's feedback and every other machine form leave it
+        # paused. The Stop hook applies the same test (`AU.machine_form`).
+        machine = AU.machine_form(str(payload.get("prompt") or ""))
+        if machine:
+            print(f"unattended-resume: the stretch stays paused; a machine prompt "
+                  f"({machine}) does not reopen it", file=sys.stderr)
+            return 0
         with CP.locked_state(path) as fresh:
             AU.clear_unattended_window(fresh)
     except Exception as exc:  # noqa: BLE001 - see the module docstring

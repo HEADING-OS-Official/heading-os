@@ -1,19 +1,8 @@
 # Investor Pitch
 
-Consumed by: `.claude/skills/pitch/SKILL.md`, mode `investor` (the alias `/investor-pitch` runs the same mode).
+Consumed by: `.claude/skills/pitch/SKILL.md`, mode `investor`.
 
-Last Updated: 2026-10-30
-
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+Last Updated: 2026-12-07
 
 Produce full investor pitch deck content — narrative, slide structure, and speaker notes.
 
@@ -30,16 +19,7 @@ format: deck_outline | full_content | speaker_notes_only — default: full_conte
 
 ## Phase 0: Company context
 
-This skill frames everything through the user's own company, read at run time and never written into this file. Resolve each name with `read <name>` and read what is there:
-
-- `business-info` - the company, its products and how it writes their names, its sector, partners and customers
-- `strategy` - priorities, positioning, target markets and priority regions
-- `current-data` - live metrics, deployments and proof points
-- `pipeline` - active deals and investor conversations
-- `voice-guide` - voice and tone
-- `skill-data skill=investor-pitch` - the operator's own frame for this skill, if one exists: company lens, section and callout names, region list, proof points, voice notes. Where it is present, take its frame over; the procedure below stays this skill's.
-
-Take the company name, products, sector, priority regions and position from these records. Use them wherever this file says "the company", "the product" or "Priority Region N". A record can be missing or empty. Then name it in the output and say how to fill it: run `/setup-wizard`, or write the file at the address `.venv/bin/python scripts/data-path.py path <name>` prints. Continue with a neutral frame that claims nothing the records do not hold. Never invent a company, a product, a customer or a figure.
+Run Phase 0 of `SKILL.md` first. It reads the company records and this mode's frame.
 
 Also read:
 - `growth-playbook` — valuation mechanics + growth model (CRITICAL for investor narrative), if present
@@ -72,19 +52,19 @@ For each slide provide: slide title, key message (one sentence), content bullets
 
 1. **Cover** — Company name, tagline, presenter
 2. **The Problem** — the buyers' pain, made concrete
-3. **The Structural Moment** — why the window opens now; the [$X]B opportunity
+3. **The Structural Moment** — why the window opens now
 4. **Market Opportunity** — market size, growth and the fastest region. Read them from `$(.venv/bin/python scripts/data-path.py path skill-data skill=investor-pitch)` or `market-intelligence`. When neither holds them, say so plainly and stop that part. Leave the figure out or as a placeholder; never invent a number.
-5. **Our Solution** — the product and its one-line promise, as `business-info` states them
-6. **Product** — the modules or product lines `business-info` names, the use cases, the architecture
-7. **Traction** — the deployments, customers, alliances and partners `current-data` records
-8. **Go-to-Market** — the phased region or segment sequence `strategy` sets; the channel model
-9. **Competitive Landscape** — the company against the alternatives `strategy` and `market-intelligence` name
-10. **Our Position** — the one place in the landscape only this company holds
-11. **Business Model** — [pricing unit] license or subscription + recurring support; land-and-expand NRR; ARR path
-12. **The Milestones** — Year 1 is [$X]M ARR / [$Y]M. Year 2 is [$X]M / [$Y]M. Year 3 is [$X]M / [$Y]B
-13. **The Team** — the principals and their tenure, from `business-info` or `people`
-14. **The Ask** — Amount, use of funds, what this milestone achieves
-15. **Why Now, Why Us** — Closing: the moment is now, the team is built, the product is live
+5. **Our Solution** — the product and its promise, from `business-info`
+6. **Product** — modules, use cases and architecture, from `business-info`
+7. **Traction** — deployments, customers and alliances, from `current-data`
+8. **Go-to-Market** — the region or segment sequence of `strategy`; the channel model
+9. **Competitive Landscape** — the alternatives `strategy` and `market-intelligence` name
+10. **Our Position** — the one place only this company holds
+11. **Business Model** — [pricing unit] license or subscription, recurring support, ARR path
+12. **The Milestones** — Year 1 to Year 3, each as [$X]M ARR / [$Y]M
+13. **The Team** — principals and tenure, from `business-info` or `people`
+14. **The Ask** — amount, use of funds, the milestone it buys
+15. **Why Now, Why Us** — the close
 
 ---
 
@@ -109,7 +89,6 @@ Prepare supporting data slides:
 ## Voice Rules
 
 - Story first, numbers precise (per `voss.md`: $347,850, not $350,000). Product names styled exactly as `business-info` writes them.
-- Hyphens only (never em-dashes).
 
 ## NEVER
 - Invent a figure, a customer, a deployment or a team member

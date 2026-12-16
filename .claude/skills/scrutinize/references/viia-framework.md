@@ -3,16 +3,7 @@
 **Consumed by:** `.claude/skills/scrutinize/SKILL.md`
 **Last Updated:** 2026-10-31
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 The four-phase pass applied to every `/scrutinize` invocation. Invariant across all targets. Only the lens changes per target.
 
@@ -62,7 +53,7 @@ These five are not universal because they have no signal on, say, a Python utili
 
 - **Subcheck 12 - Operational vocabulary** - Per `.claude/rules/terminology.md` and `.claude/rules/voice.md`: required terms used correctly, forbidden terms absent. **Applies to:** any content artefact, any skill or rule that defines workspace voice or vocabulary.
 
-- **Subcheck 13 - Voss negotiation tone** - Per `.claude/rules/voss.md`: tactical empathy applied to outgoing communications - labels before logic, calibrated questions over demands, precise numbers (no round-number pricing), accusation audits for sensitive topics. **Applies to:** any outgoing communication artefact (emails, proposals, partnership docs, investor pitches, meeting prep, negotiation prep, CEO-to-CEO letters).
+- **Subcheck 13 - Voss negotiation tone** - Per `reference/voss-negotiation.md`: tactical empathy applied to outgoing communications - labels before logic, calibrated questions over demands, precise numbers (no round-number pricing), accusation audits for sensitive topics. **Applies to:** any outgoing communication artefact (emails, proposals, partnership docs, investor pitches, meeting prep, negotiation prep, CEO-to-CEO letters).
 
 - **Subcheck 14 - Corporate-docs guardrail compliance** - Per `.claude/rules/corporate-docs.md`: any artefact that qualifies as one of the five locked doctypes (external letter, proposal, partnership doc, official doc, xpager) routes through the correct skill, uses the locked template, embeds GT Standard fonts and the company letterhead. **Applies to:** any content artefact that could be classified as one of the five locked doctypes, any skill that produces such artefacts.
 

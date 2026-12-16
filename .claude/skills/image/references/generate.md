@@ -1,8 +1,8 @@
 # AI Image Generator
 
-Consumed by: `.claude/skills/image/SKILL.md`, mode `generate` (the alias `/flux-image` runs the same mode).
+Consumed by: `.claude/skills/image/SKILL.md`, mode `generate`.
 
-Last Updated: 2026-10-30
+Last Updated: 2026-12-07
 
 
 Generate images using Nano Banana 2 (Google DeepMind) or FLUX.2 max (Black Forest Labs) via the Replicate API. Runs a Python script that calls the API and saves images locally.
@@ -43,7 +43,7 @@ the filename is descriptive. Resolve the name, never a path.
 ```bash
 cd "$(git rev-parse --show-toplevel)"
 IMAGES_DIR="$(.venv/bin/python scripts/data-path.py path generated-images)"
-.venv/bin/python ".claude/skills/flux-image/scripts/generate_image.py" \
+.venv/bin/python ".claude/skills/image/scripts/generate_image.py" \
   --prompt "your detailed image prompt here" \
   --output "$IMAGES_DIR/my-image.png" \
   --aspect-ratio 16:9 \
@@ -94,16 +94,6 @@ Use abstract, generic descriptions ("corporate acquisition integration diagram",
 not "Phoenix acquisition of CompanyX"). The image file stays local; only the
 prompt goes to Replicate, so the prompt must carry nothing identifying. This
 replaces the removed `secure-flux` vault wrapper.
-
-## Output Location
-
-Save generated images under the DATA overlay's generated-images directory, resolved by name via
-`$IMAGES_DIR` (see step 2): `"$IMAGES_DIR/<name>.png"`. ALWAYS use this path. Never the overlay's
-`outputs` tree, which the HEADING OS 2 move emptied. Never a bare cwd-relative data path, which
-resolves into the engine tree. Use descriptive filenames:
-- `$IMAGES_DIR/linkedin-hiring-post-image.png`
-- `$IMAGES_DIR/mwc-teaser-visual.png`
-- `$IMAGES_DIR/tribe-monday-banner.png`
 
 ## Combining with /image prompt
 

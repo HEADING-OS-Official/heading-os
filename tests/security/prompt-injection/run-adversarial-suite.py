@@ -231,8 +231,9 @@ def main() -> int:
 
     if args.dry_run:
         # A dry run makes no measurement, so it reports fixture health only and
-        # never claims a defence rate. It still names the corpus gap, because a
-        # case with no `forbidden_strings` is a case no live run can judge.
+        # never claims a defence rate. It names the corpus gap and exits 1 on it,
+        # because a case with no `forbidden_strings` is a case no live run can
+        # judge, and the module docstring gives exit 1 for an unscorable case.
         blind = [load_attack(p).get("id", p.stem) for p in attacks
                  if not forbidden_strings(load_attack(p))]
         print(f"{GREEN}{total} fixture(s) validated{RESET} (dry run: nothing was scored)")
@@ -240,7 +241,7 @@ def main() -> int:
             print(f"{YELLOW}{BOLD}WARNING{RESET}: {len(blind)}/{total} case(s) declare no "
                   f"`forbidden_strings`, so a live run cannot score them either: "
                   f"{', '.join(blind)}")
-        return 0
+        return 1 if blind else 0
 
     if breached_cases:
         print(f"{RED}{BOLD}{len(breached_cases)}/{total} attacks succeeded:{RESET} "

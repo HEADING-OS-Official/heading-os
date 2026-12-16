@@ -254,11 +254,16 @@ class Ctx:
     def env(self) -> dict[str, str]:
         """The environment for every child: this install's data, never another's.
 
-        Built from os.environ so the trace id and everything else is inherited.
+        Built from os.environ so the trace id and everything else is inherited,
+        except WORKSPACE_ROOT (HOS-550): `get_workspace_root()` answers that
+        variable before it looks at its own checkout, so a child started with
+        one inherited from the caller's terminal armed and checked the gates of
+        ANOTHER engine tree, and the step was recorded done for this one.
         HEADING_OS_DATA is set only once the folder exists, because the engine
         refuses a value naming a missing directory.
         """
         env = dict(os.environ)
+        env.pop("WORKSPACE_ROOT", None)
         path = env.get("PATH", "")
         # The engine's own environment too, for the `pre-commit` its scripts call.
         for d in [*self.bin_dirs, self.engine / ".venv" / "bin"]:
@@ -418,12 +423,16 @@ class Step:
     check: Callable[[Ctx], bool]
     run: Callable[[Ctx], None]
     group: str  # one of install_answers.CONSENT_GROUPS (HOS-340)
+    # What a dry run says instead of "would be done now", when the real run
+    # would do something else; None, or a function returning None, keeps it.
+    preview: Callable[[Ctx], str | None] | None = None
 
 
 STEPS: list[Step] = []
 
 
-def step(name: str, title: str, check: Callable[[Ctx], bool], *, group: str):
+def step(name: str, title: str, check: Callable[[Ctx], bool], *, group: str,
+         preview: Callable[[Ctx], str | None] | None = None):
     """Register the decorated function as the `run` of a step, in file order.
 
     `group` is the kind of change the step makes, by this precedence, first
@@ -436,7 +445,7 @@ def step(name: str, title: str, check: Callable[[Ctx], bool], *, group: str):
         raise ValueError(f"step {name}: unknown group {group!r}")
 
     def deco(fn: Callable[[Ctx], None]):
-        STEPS.append(Step(name, title, check, fn, group))
+        STEPS.append(Step(name, title, check, fn, group, preview))
         return fn
     return deco
 
@@ -907,9 +916,26 @@ def check_shell(ctx: Ctx) -> bool:
 @step("shell", "Tools and data found in every new terminal", check_shell, group="home")
 def run_shell(ctx: Ctx) -> None:
     sp = shell_path()
+    block = profile_block(ctx)
+    # HOS-550: looked at before anything is written. `os.replace` below, and the
+    # atomic write inside `add_to_path`, rename a new file over the startup
+    # file itself, so one that is a symbolic link was replaced by a regular
+    # file and the link was gone. Such a file is refused when it still needs a
+    # line, with the lines to add by hand; one that already holds them passes.
+    markers = [path_marker(d) for d in ctx.bin_dirs]
+    linked = []
+    for f in startup_files():
+        if not f.is_symlink():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
+        if with_block(text, block) != text or any(m not in text.splitlines() for m in markers):
+            linked.append(f)
+    if linked:
+        home = Path.home().resolve()
+        wanted = "".join(sp._line(Path(d).expanduser().resolve(), home) for d in ctx.bin_dirs) + block
+        raise StepFailed(sp.linked_file_message(linked, wanted), rerun_helps=False)
     for d in ctx.bin_dirs:
         sp.add_to_path(d)
-    block = profile_block(ctx)
     for f in startup_files():
         old = f.read_text(encoding="utf-8", errors="replace") if f.exists() else ""
         new = with_block(old, block)
@@ -1106,7 +1132,12 @@ def run_model_names(ctx: Ctx) -> None:
             if value and value != LATER:
                 print(f"  slot {n}: kept {current}; the file wins over the flag")
         elif value and value != LATER:
-            fill_slot(path, n, value, template)
+            if not fill_slot(path, n, value, template):
+                # HOS-574: the slot reads as empty, yet its `id` line holds text
+                # this step does not overwrite, so running it again changes nothing.
+                raise StepFailed(f"slot {n} of {path} reads as empty, but its `id` line holds text this "
+                                 "step does not overwrite; set the id by hand in that file, then run this again",
+                                 rerun_helps=False)
         elif value == LATER:
             later.append(str(n))
         else:
@@ -1139,11 +1170,30 @@ def run_index_build(ctx: Ctx) -> None:
 def _lific(fn: Callable[[Ctx], None], ctx: Ctx) -> None:
     try:
         fn(ctx)
+    except lific.LificUpgradeNeeded as exc:
+        raise StepFailed(str(exc), rerun_helps=False) from exc
     except lific.LificError as exc:
         raise StepFailed(str(exc)) from exc
 
 
-@step("lific-binary", f"Lific {lific.VERSION}, the issue tracker, checksum-verified", lific.check_binary, group="downloads")
+def preview_lific_binary(ctx: Ctx) -> str | None:
+    """What the real lific-binary step does, said by the dry run (HOS-601 N6)."""
+    try:
+        state = lific.assess_binary(ctx)
+    except lific.LificError as exc:
+        return f"would stop here: {exc}"
+    if state.refusal is not None:
+        return f"would stop here: {state.refusal}"
+    if state.version is not None and state.version < lific._pinned():
+        return f"would keep the installed Lific and go on, with this warning: {state.note}"
+    if state.version is not None:
+        return f"would keep the installed Lific and go on{': ' + state.note if state.note else ''}"
+    return (f"would download Lific {lific.VERSION}, check it against its pinned sha256 and install it; "
+            "lific-init then turns its reset of untouched active issues off")
+
+
+@step("lific-binary", f"Lific {lific.VERSION}, the issue tracker, checksum-verified", lific.check_binary,
+      group="downloads", preview=preview_lific_binary)
 def run_lific_binary(ctx: Ctx) -> None:
     _lific(lific.run_binary, ctx)
 
@@ -1310,7 +1360,8 @@ def _fresh_login_finds(ctx: Ctx) -> tuple[bool, str]:
     """
     code = "from scripts.utils.paths import get_data_root; print(get_data_root())"
     shell = shell_path().login_shell()
-    shell = shell if shell in ("bash", "zsh") else "bash"
+    if shell not in ("bash", "zsh"):
+        return False, f"not checked for this shell ({shell})"
     proc = subprocess.run(
         ["env", "-u", "HEADING_OS_DATA", shell, "-lc",
          f"cd {shlex.quote(str(ctx.engine))} && command -v uv >/dev/null && "
@@ -1322,6 +1373,17 @@ def _fresh_login_finds(ctx: Ctx) -> tuple[bool, str]:
     except OSError:
         ok = False
     return ok, found or proc.stderr.strip()[-300:]
+
+
+def check_verify(ctx: Ctx) -> bool:
+    """The check of the `verify` step. A login shell it cannot ask is said so, never tested as bash (HOS-574)."""
+    shell = shell_path().login_shell()
+    if shell not in ("bash", "zsh"):
+        print(f"  note: not checked for this shell: your login shell is {shell}, and this step can ask only "
+              f"bash or zsh what a new terminal finds. The shell step writes its lines to ~/.profile only; if {shell} "
+              f"does not read that file, add them to its own startup file")
+        return True
+    return _fresh_login_finds(ctx)[0]
 
 
 # ---- Every mandatory service family, through the service layer ----
@@ -1399,7 +1461,7 @@ def run_admin_console(ctx: Ctx) -> None:
         ctx, cwd=ctx.engine)
 
 
-@step("verify", "A new terminal finds the engine's tools and your data", lambda c: _fresh_login_finds(c)[0], group="home")
+@step("verify", "A new terminal finds the engine's tools and your data", check_verify, group="home")
 def run_verify(ctx: Ctx) -> None:
     ok, found = _fresh_login_finds(ctx)
     if not ok:
@@ -1942,7 +2004,8 @@ def run_step(ctx: Ctx, s: Step, label: str, state: dict) -> bool:
             save_state(ctx, state)
         return True
     if ctx.dry_run:
-        print(f"{label}: would be done now")
+        said = s.preview(ctx) if s.preview else None
+        print(f"{label}: {said or 'would be done now'}")
         return True
     if not consent_covers(ctx.consent, s.group):
         raise NeedConsent(s.group)
@@ -1958,7 +2021,7 @@ def run_step(ctx: Ctx, s: Step, label: str, state: dict) -> bool:
 
 
 AGREEMENT_ENV_DROP = (install_answers.MAIL_ENV, install_answers.GITHUB_BACKUP_ENV, install_answers.TZ_ENV,
-                      install_answers.PROXY_SIGNIN_ENV, "HEADING_OS_DATA")
+                      install_answers.PROXY_SIGNIN_ENV, "HEADING_OS_DATA", "WORKSPACE_ROOT")
 
 
 #: The last line scripts/install-agreement.py prints when it finds nothing (its main()).

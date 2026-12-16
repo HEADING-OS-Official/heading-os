@@ -83,6 +83,7 @@ Wait for user input. Branch by type.
 ### Placeholder or List
 
 - `skip` -> `.venv/bin/python scripts/apply-wizard-answers.py --skip <id>` -> confirm -> next.
+  The apply script may refuse a question that already has an answer. Recognise the refusal by its message text, `is already answered; skipping it would replace the answer`, not its exit code. Show that message. Ask: "This question already has an answer. Skip it anyway and discard that answer? (yes/no)" On yes, invoke `apply-wizard-answers.py --skip <id> --force`. On anything else, keep the answer and advance.
 - `example` -> re-render example -> stay.
 - `help` -> render the question's `help` field -> stay.
 - Any other -> invoke:
@@ -116,6 +117,7 @@ Branches:
 - `t`: ask "What should I change?", read tweak notes, re-render inline, show the same four-choice prompt.
 - `r`: invoke apply with `{"archive_draft":true}` to preserve current draft into `draft_previous`, then re-ask the short question prefilling the user's previous short answer.
 - `s`: invoke `apply-wizard-answers.py --skip <id>`. Advance.
+  The apply script may refuse a question that already has an answer. Recognise the refusal by its message text, `is already answered; skipping it would replace the answer`, not its exit code. Show that message. Ask: "This question already has an answer. Skip it anyway and discard that answer? (yes/no)" On yes, invoke `apply-wizard-answers.py --skip <id> --force`. On anything else, keep the answer and advance.
 
 ### Secret
 
@@ -130,6 +132,7 @@ Branches:
 
 3. Wait for the user to type `done` or `skip`.
 4. On `skip`, invoke `apply-wizard-answers.py --skip <id>`. Advance.
+   The apply script may refuse a question that already has an answer. Recognise the refusal by its message text, `is already answered; skipping it would replace the answer`, not its exit code. Show that message. Ask: "This question already has an answer. Skip it anyway and discard that answer? (yes/no)" On yes, invoke `apply-wizard-answers.py --skip <id> --force`. On anything else, keep the answer and advance.
 5. On `done`, invoke apply with `{"env_set": true}`. The apply script checks that the name is set in `.env` and stores no value.
 6. If the apply script reports that the name is not set, show its message. Then go back to step 2.
 

@@ -944,6 +944,10 @@ def _send_threaded_core(account, mode, original, body, to=None, cc=None, bcc=Non
     invites other importers. Wiring them onto the saved draft is the other
     repair and needs a live Exchange account to verify.
 
+    ``to`` with mode ``reply_all`` is REFUSED for the same reason (HOS-525):
+    create_reply_all is called without recipients, so the address was dropped
+    and the result still said ``"status": "sent"``.
+
     Returns {"to": [...], "status": "sent"|"failed", "stage": str,
     "error": str|None}. ``stage`` carries the four failing values
     `_send_email_core` documents plus ``validation``, and for the same reason:
@@ -955,6 +959,12 @@ def _send_threaded_core(account, mode, original, body, to=None, cc=None, bcc=Non
                 "error": "cc/bcc are not supported for reply/reply_all/forward "
                          "-- they are dropped, never delivered. Nothing was "
                          "saved and nothing was sent."}
+    if mode == "reply_all" and to:
+        return {"to": list(to), "status": "failed", "stage": "validation",
+                "error": "to is not supported for reply_all: create_reply_all "
+                         "takes no recipients, so the address is dropped, "
+                         "never delivered. Nothing was saved and nothing was "
+                         "sent."}
     _ensure_exchangelib()
     if signature is None:
         signature = load_signature()
@@ -1340,6 +1350,18 @@ def main():
 
     args = parser.parse_args()
 
+    # HOS-619: the operator's word, checked here at the only send path rather
+    # than by reading the bash that started it. From a Claude Code session the
+    # send goes ahead only when that session's latest operator prompt asks for
+    # it; from the operator's own terminal it is not touched. First, before any
+    # input is read or any connection is made. A dry run sends nothing.
+    if not args.dry_run:
+        from scripts.utils.operator_word import authorise
+        allowed, why = authorise("send")
+        if not allowed:
+            print(f"[REFUSED] send-email.py: {why}", file=sys.stderr)
+            sys.exit(4)
+
     # A test must never put a message on the wire (it happened, 2026-08-23).
     # pytest exports PYTEST_CURRENT_TEST into os.environ, and a subprocess
     # inherits it, so this catches both an in-process import and a spawned CLI.
@@ -1375,6 +1397,16 @@ def main():
             f"--{threaded_mode.replace('_', '-')}; run them as separate "
             f"commands")
 
+    # --match-id / --match-from / --match-subject only select the original of
+    # a reply or forward. Without a threaded flag nothing read them: a NEW,
+    # unthreaded message went out (or the batch ran) and the command exited 0
+    # (HOS-525). --match-folder has a default, so its presence cannot be told
+    # apart from its absence and it is not part of this check.
+    if not threaded_mode and (args.match_id or args.match_from or args.match_subject):
+        parser.error(
+            "--match-id/--match-from/--match-subject need one of --reply, "
+            "--reply-all, --forward; without one they were silently ignored")
+
     # Every argument-contract check lives ABOVE the --dry-run guard, so a dry run
     # refuses exactly what a real run refuses (they sat below it until 2026-08-25).
     if threaded_mode:
@@ -1382,6 +1414,14 @@ def main():
             parser.error(f"--{threaded_mode.replace('_', '-')} requires --body")
         if not (args.match_id or args.match_from or args.match_subject):
             parser.error("threaded mode requires one of --match-id, --match-from, --match-subject")
+        if args.match_id and (args.match_from or args.match_subject):
+            # REFUSED, not ignored. `_find_message` returns the item with that
+            # id and never applies the other two, so a --match-from that did
+            # not fit the message went unnoticed (HOS-525).
+            parser.error(
+                "--match-id cannot be combined with --match-from or "
+                "--match-subject; the id alone selects the message and the "
+                "other two were silently ignored")
         if args.cc or args.bcc:
             # REFUSED, not dropped. `_send_threaded_core` accepts cc/bcc and
             # never passes them to create_reply / create_reply_all /
@@ -1395,6 +1435,18 @@ def main():
                 f"--cc/--bcc are not supported with --{threaded_mode.replace('_', '-')}; "
                 f"they were silently discarded before. Send a new message with "
                 f"--to/--cc, or reply and copy the address into --to.")
+        if threaded_mode == "reply_all" and args.to:
+            # REFUSED, not dropped, for the same reason as --cc/--bcc above.
+            # `_send_threaded_core` never passes `to` to create_reply_all, so
+            # `--reply-all --to X` went to the original thread only, exited 0,
+            # and the success line did not show that X was left out (HOS-525).
+            # Wiring the recipient in is the other repair and needs a live
+            # Exchange account to verify.
+            parser.error(
+                "--to is not supported with --reply-all; it was silently "
+                "discarded before. Reply-all goes to the sender, To and CC of "
+                "the matched message only. Send the reply-all without --to and "
+                "a separate new message to the extra recipient.")
         if threaded_mode == "forward" and not args.to:
             parser.error("--forward requires --to (the recipients to forward to)")
         try:

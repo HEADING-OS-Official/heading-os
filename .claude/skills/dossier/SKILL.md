@@ -2,14 +2,12 @@
 name: dossier
 # Russian on purpose: the description names the Russian trigger phrases.
 description: >
-  Assemble everything about one Lific issue in chat: the prompts, handoffs and yard briefs whose
-  Task header names it, its [dossier] journal and comments in Lific, the commits in both
-  repositories that mention it, and older files that mention it only as text. Read-only; prints
-  paths, never full texts. Use when the user says "dossier HOS-N", "досье HOS-N", "show the dossier
-  of HOS-N", "что по задаче HOS-N", or when a session or yard receives an issue id to work on and
-  needs its history first. Do NOT use for the tracker board or close requests (that is /prime's
-  Lific panel), for creating or moving issues (Lific itself, per .claude/rules/lific.md), or for a
-  free-text memory search with no issue id (use /recall).
+  Assemble everything about one Lific issue in chat: its prompts, handoffs, yard briefs, journal,
+  comments and commits. Read-only; prints paths, never full texts. Use when the user says
+  "dossier HOS-N", "досье HOS-N", "show the dossier
+  of HOS-N", "что по задаче HOS-N", or when a session or yard receives an issue id and needs
+  its history first. Do NOT use for the tracker board (that is /prime's Lific panel), for
+  creating or moving issues (Lific itself), or for a memory search with no issue id (use /recall).
 argument-hint: "HOS-N"
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
 metadata:

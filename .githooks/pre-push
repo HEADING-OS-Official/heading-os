@@ -38,11 +38,19 @@ else
          "$(command -v python3 || echo python3), which is NOT the pinned" \
          "toolchain. Re-arm with: uv sync --all-extras --group dev" >&2
 fi
-# The push-path content walls first (engine audit A-1.1, 2026-10-16): a plain
+# The operator's word before anything else (HOS-619). git runs this hook for
+# every push however it was spelled, so a push started from a Claude Code
+# session is refused here unless that session's latest operator prompt asks
+# for it; a push from the operator's own terminal is not touched. A session
+# whose transcript cannot be read is refused. Under `set -e` a refusal ends
+# the hook here. Stdin stays with the ref lines: the check reads none of it.
+"$PY" "$ROOT/scripts/utils/operator_word.py" push </dev/null
+# The push-path content walls next (engine audit A-1.1, 2026-10-16): a plain
 # `git push` runs the secret, routing and real-entity scans push-all.py runs
 # before its commit, and push-all's own push is not scanned twice. Under
 # `set -e` a refusal ends the hook here, before the suite.
-replay_refs | "$PY" "$ROOT/scripts/push-all.py" --pre-push-scan engine --repo "$ROOT"
+replay_refs | "$PY" "$ROOT/scripts/push-all.py" --pre-push-scan engine --repo "$ROOT" \
+    --remote "${1:-}"
 replay_refs | "$PY" "$ROOT/scripts/run-tests.py" --pre-push
 
 # Hand off to git-lfs, which owned this hook slot before the gate did. Git calls a

@@ -277,6 +277,14 @@ def _adopt_running_cdp(port: int, browser: str) -> int:
 
     `_cdp_ready` answers for ANY Chromium-family process on the port, so the
     owner is checked too, or `attach()` would drive the wrong browser (2026-08-24).
+
+    A browser launched behind a proxy slot stays behind it for its whole life,
+    so the relay record of the lock is kept when that browser is adopted
+    (HOS-536: before it, a second `launch` on the direct route rewrote the lock
+    without the record, `status` then said the session goes out direct and
+    exited 0, and `stop` left the relay running). The record is kept only on
+    evidence: the lock names this port, and the adopted browser's own command
+    line carries the `--proxy-server` flag with the recorded relay port.
     """
     owners = _pids_for_cdp_port(port)
     mine = [pid for pid in owners if _pid_is_browser(pid, browser)]
@@ -293,8 +301,19 @@ def _adopt_running_cdp(port: int, browser: str) -> int:
              f"identify its owner; reusing it without a lock file.", YELLOW)
         return 0
     pid = mine[0]
-    _write_lock(port, pid, browser)
-    _log(f"CDP already ready on port {port} (PID {pid}, {browser}); reusing.", GREEN)
+    recorded = _lock_state()
+    relay = recorded.get("relay") if isinstance(recorded.get("relay"), dict) else None
+    if relay:
+        flag = f"--proxy-server=socks5://127.0.0.1:{relay.get('port')}"
+        if recorded.get("port") != port or flag not in _pid_cmdline(pid).split():
+            relay = None
+    _write_lock(port, pid, browser, relay)
+    if relay:
+        _log(f"CDP already ready on port {port} (PID {pid}, {browser}); reusing. It was "
+             f"launched behind proxy slot {relay.get('slot')} and STAYS behind it: the "
+             f"direct route is NOT in effect. Run `stop` first to change the route.", YELLOW)
+    else:
+        _log(f"CDP already ready on port {port} (PID {pid}, {browser}); reusing.", GREEN)
     return pid
 
 

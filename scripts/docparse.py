@@ -446,7 +446,7 @@ def _generate_report_html(
     question: str,
     answer_md: str,
     citations: list[dict],
-    page_screenshots: dict,  # {(file, page_num): bytes}
+    page_screenshots: dict,  # {(parsed file's full path, page_num): bytes}
     parse_data: dict,        # full parse JSON
     title: str = "Document Analysis Report",
     capped_pages: int = 0,   # cited pages dropped by --max-pages, 0 if none
@@ -478,7 +478,7 @@ def _generate_report_html(
     # Counted from the CITATIONS, which is what the label says. It was
     # `len(page_screenshots)`, the number of screenshots the run managed to
     # take: a screenshot that failed (`cmd_report` logs the error and carries
-    # on) or two documents sharing a basename (that dict is keyed by basename)
+    # on) or two documents sharing a basename (that dict was keyed by basename then)
     # both made the header print fewer "pages cited" than the cards below it
     # showed. A screenshot count under a citation label is a measurement
     # answering a different question than its own caption.
@@ -504,18 +504,16 @@ def _generate_report_html(
                     page_data = _p
                     break
 
-        # `cmd_report` keys `page_screenshots` by BASENAME, so the key is built
-        # from the RESOLVED file and never from the citation's raw string.
-        # Citing the full path is the remedy the ambiguity note below tells the
-        # operator to use, and it was the one spelling that matched no
-        # screenshot: the fix for the ambiguous name landed in
-        # `_resolve_parse_file` and never reached this lookup, so following the
-        # advice silently cost the reader the page image and the highlight.
-        if parse_file is not None:
-            shot_name = parse_file.get("file_name") or Path(parse_file.get("file", "")).name
-        else:
-            shot_name = Path(file_name).name
-        screenshot_key = (shot_name, page_num)
+        # `cmd_report` keys `page_screenshots` by the parsed file's FULL PATH
+        # (its `file` field), so the key is built from the RESOLVED file and
+        # never from the citation's raw string or from a basename. Citing the
+        # full path is the remedy the ambiguity note below tells the operator
+        # to use. Until HOS-536 both sides used the basename: two documents
+        # with one file name, each cited by full path on the same page number,
+        # shared one key, the later capture replaced the earlier, and one card
+        # showed the other document's page under its own highlight boxes.
+        shot_file = parse_file.get("file", "") if parse_file is not None else file_name
+        screenshot_key = (shot_file, page_num)
 
         dpi = DEFAULT_DPI
         if page_data:
@@ -1179,7 +1177,9 @@ def cmd_report(args):
                     file_name = Path(fpath).name
                     # Convert PNG to JPEG for size reduction
                     img_bytes = _png_to_jpeg(shot.image_bytes)
-                    page_screenshots[(file_name, shot.page_num)] = img_bytes
+                    # Keyed by the parsed file's full path, never its basename:
+                    # two documents with one file name are two keys (HOS-536).
+                    page_screenshots[(fpath, shot.page_num)] = img_bytes
                     print(
                         f"  {GREEN}SCREENSHOT{RESET}  {file_name} p{shot.page_num} "
                         f"({len(img_bytes)} bytes)",

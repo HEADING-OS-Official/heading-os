@@ -37,8 +37,11 @@ reads no password and touches neither the host nor the guest.
 
 Password handling: the password is loaded with load_api_key(<password_env>)
 and reaches ssh only through the environment of the ssh child, read by an
-SSH_ASKPASS helper whose text holds no secret. It never appears in argv, in a
-file or in output. The preseed carries only its SHA-512 crypt hash, computed by
+SSH_ASKPASS helper whose text holds no secret. The helper answers only the
+guest's own password prompt, `<user>@<address>'s password:`, named to it in a
+second variable; any other prompt, the jump host's password or a key
+passphrase among them, gets nothing and exit 1. The password never appears in
+argv, in a file or in output. The preseed carries only its SHA-512 crypt hash, computed by
 `openssl passwd -6` with the password on stdin; the seed, the post-install
 script and the remastered ISO exist only on the host and are deleted in a
 `finally` once the install is over. One exposure is RustDesk's own: on the
@@ -91,9 +94,20 @@ BUILD_MARKER = "/etc/heading-test-vm.build"
 SEED_NAME = "ht.seed"
 POST_NAME = "ht-post.sh"
 ASKPASS_ENV = "TEST_VM_ASKPASS_PW"
+ASKPASS_EXPECT_ENV = "TEST_VM_ASKPASS_EXPECT"
 # The helper's text: it prints a variable of its own environment, so the file
-# holds no secret.
-ASKPASS_BODY = f'#!/bin/sh\nprintf \'%s\\n\' "${ASKPASS_ENV}"\n'
+# holds no secret, and only when ssh's prompt (its first argument) starts with
+# the guest's password prompt held in ASKPASS_EXPECT_ENV. The jump host is a
+# second ssh with the same environment, so any other prompt, or an empty or
+# unset expected prefix, is answered with nothing and exit 1 (HOS-579). The
+# prefix is quoted in the pattern, so no glob character in it is interpreted.
+ASKPASS_BODY = (
+    "#!/bin/sh\n"
+    f'[ -n "${ASKPASS_EXPECT_ENV}" ] || exit 1\n'
+    'case "$1" in\n'
+    f'  "${ASKPASS_EXPECT_ENV}"*) printf \'%s\\n\' "${ASKPASS_ENV}"; exit 0 ;;\n'
+    "esac\n"
+    "exit 1\n")
 
 # May be empty: rebuild then picks the storage itself.
 OPTIONAL_FIELDS = frozenset({"disk_storage"})
@@ -272,12 +286,14 @@ class Runner:
         return argv
 
     @contextlib.contextmanager
-    def _askpass_env(self):
-        """The ssh child's environment: the helper's path and the password, nothing on disk."""
+    def _askpass_env(self, user: str):
+        """The ssh child's environment: the helper's path, the password and the guest's
+        prompt the helper may answer, nothing on disk."""
+        expect = f"{user}@{self.cfg.address}'s password:"
         if self.dry_run:
             print(f"{GRAY}[dry-run] env: SSH_ASKPASS=<helper printing ${ASKPASS_ENV}> "
                   f"SSH_ASKPASS_REQUIRE=force {ASKPASS_ENV}=<load_api_key("
-                  f"{self.cfg.password_env!r})>{RESET}")
+                  f"{self.cfg.password_env!r})> {ASKPASS_EXPECT_ENV}={expect}{RESET}")
             yield None
             return
         password = self.password()
@@ -289,7 +305,8 @@ class Runner:
             os.chmod(helper, 0o700)
             # Built from os.environ so X31C_TRACE_ID and the rest are inherited.
             yield dict(os.environ, SSH_ASKPASS=helper, SSH_ASKPASS_REQUIRE="force",
-                       DISPLAY=os.environ.get("DISPLAY", ":0"), **{ASKPASS_ENV: password})
+                       DISPLAY=os.environ.get("DISPLAY", ":0"),
+                       **{ASKPASS_ENV: password, ASKPASS_EXPECT_ENV: expect})
         finally:
             Path(helper).unlink(missing_ok=True)
 
@@ -297,7 +314,7 @@ class Runner:
         """Run argv on the guest as user, or open an interactive session when argv is None."""
         remote = None if argv is None else shlex.join(str(a) for a in argv)
         kw.setdefault("what", f"guest {user}: {(remote or 'interactive')[:80]}")
-        with self._askpass_env() as env:
+        with self._askpass_env(user) as env:
             return self._run("guest", self._guest_argv(user, remote, tty), env=env, **kw)
 
     # --- probes -----------------------------------------------------------

@@ -1,17 +1,9 @@
 ---
 name: docparse
-description: >
-  Parse documents (PDF, DOCX, PPTX, XLSX) with spatial bounding boxes via LiteParse.
-  Answer questions with visual citations showing exact source locations on page images.
-  Generate branded HTML/PDF reports. Maintains a parse cache for efficiency.
-  Use when: "parse this document", "docparse", "visual citations", "show me where it says",
-  "document analysis with citations", "parse with bounding boxes", "extract from this PDF".
-  NOT for: plain text extraction without spatial data (use datastore-extract.py),
-  email analysis (use /email-intel), web scraping (use /playwright or scripts/firecrawl.py).
+description: "Parse a PDF, DOCX, PPTX or XLSX with spatial bounding boxes through LiteParse, answer with visual citations, and build a branded HTML or PDF report. Typed command only."
 disable-model-invocation: true
 argument-hint: "[file-path or directory] [question]"
 allowed-tools: "Bash(.venv/bin/python:*), Read, Write, Glob"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -177,7 +169,7 @@ See `.claude/skills/docparse/references/integration.md` for full details.
 
 ## Voice
 
-- Single hyphens only (never --)
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 - Product names exactly as `.claude/rules/terminology.md` gives them
 - Report titles and findings use professional, evidence-based language
 

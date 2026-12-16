@@ -640,7 +640,7 @@ def iter_env_pairs(text: str):
             yield pair
 
 
-def read_env_value(env_path, key: str, *, default=None):
+def read_env_value(env_path, key: str, *, default=None, report: bool = False):
     """The FIRST value ``key`` is assigned in the ``.env`` at *env_path*.
 
     FIRST, not last, because ``load_env`` uses ``setdefault``: on a file with a
@@ -651,16 +651,27 @@ def read_env_value(env_path, key: str, *, default=None):
     *default* rather than raising: ``load_gh_token`` is evaluated eagerly by
     every ``supervised_push`` caller, and a wall built to fail open must not
     carry a hard-crash path.
+
+    ``report=True`` returns ``(value, cause)`` instead (HOS-609, C7): a missing
+    file and a missing key both give ``(default, None)``; any other OSError, or
+    a UnicodeDecodeError, gives ``(default, "engine .env unreadable (<type>)")``,
+    so a caller can tell a broken file from an absent key. The cause names the
+    exception type only, never the file's text.
     """
     try:
         text = Path(env_path).read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        _log.debug(".env absent at %s: %s", env_path, exc)
+        return (default, None) if report else default
     except (OSError, UnicodeDecodeError) as exc:
         _log.debug(".env unreadable at %s: %s", env_path, exc)
+        if report:
+            return default, f"engine .env unreadable ({type(exc).__name__})"
         return default
     for found, value in iter_env_pairs(text):
         if found == key:
-            return value
-    return default
+            return (value, None) if report else value
+    return (default, None) if report else default
 
 
 def load_env(workspace_root: Path = None) -> None:

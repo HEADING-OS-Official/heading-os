@@ -14,8 +14,10 @@ degradation is safe for the Canopus deny, whose guarantee lives elsewhere. It
 would not be safe here, because at that layer secret detection IS the guarantee,
 and a guarded import falling back to an empty list is a fail-open hole in a
 security gate. So _dispatch.py keeps an embedded copy, and a test held the two
-in lockstep until the 2026-09-21 test-suite split. Nothing compares them now,
-so an edit to either vocabulary has to be made in both by hand.
+in lockstep until the 2026-09-21 test-suite split. Since HOS-532 (2026-12-08)
+one function in tests/test_gate_secret_scanner.py compares the two lists
+again, so an edit made in one copy only goes red there. The edit itself is
+still made in both by hand.
 
 That guard is not theoretical. The copies had already drifted twice before it
 existed: once on the {16,} threshold (fixed by hand under F-L4) and once on the
@@ -150,7 +152,9 @@ SECRET_PATTERNS = [
     # than a token continuation, and excluding it would drop a header written
     # with six dashes instead of five. This is a wall: a rule that only ever
     # subtracts matches earns its place by measurement, and that one does not.
-    (re.compile(r'(?<![A-Za-z0-9_])-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----(?![A-Za-z0-9_])'), "PEM private key"),
+    # HOS-566 added the DSA, encrypted and PGP headers; the old text stays the
+    # first branch, so the generated sample is unchanged.
+    (re.compile(r'(?<![A-Za-z0-9_])-----BEGIN (?:(RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----(?![A-Za-z0-9_])'), "PEM private key"),
     # The userinfo halves exclude the characters a URI cannot carry unencoded
     # (" < > { } | \ ^ ` [ ]). Without that, JSON reads as a credential: a URL
     # value, the closing quote, a comma, the next key's quote, and a JSON-LD
@@ -258,9 +262,54 @@ SECRET_PATTERNS = [
     #
     # Measured before shipping, across both repositories: 5089 files, 1327584
     # lines, 0 new positives, 0 regressions.
+    #
+    # QUOTES AND PUNCTUATION, since HOS-532 (2026-12-08). The tail is two
+    # alternatives. The first is the tail as it stood, character for character,
+    # so everything refused before is refused now. The second reads what the
+    # first could not: a value behind an opening double or single quote, and a
+    # value with one of . , / : ( ? ~ among its first eight characters. Until
+    # then a quoted password, or one with such a character early in it, passed
+    # this rule, the write gate and the push scan. MEASURED 2026-12-08 on the
+    # old pattern with an invented value: sixteen letters and digits unquoted
+    # matched; the same value in double quotes and in single quotes did not; a
+    # value with a dot and a slash among its first eight characters did not.
+    #
+    # What the second alternative refuses to read as a value, each piece once:
+    #   - a value that begins with a dollar sign and then a letter, an
+    #     underscore, a brace or a parenthesis: a shell reference, an expansion
+    #     or a command substitution, quoted or not.
+    #   - unquoted only: a name or a dotted chain of names followed by an
+    #     opening parenthesis or bracket, or by nothing that continues a value:
+    #     a call, a lookup or an attribute, which is code reading the password
+    #     from somewhere else.
+    #   - the whole-value placeholder, as above, now also behind a quote (a
+    #     closing quote is not a value character, so the same final lookahead
+    #     ends the shape there) and before sentence punctuation that ends the
+    #     value. Its final lookahead uses the second alternative's own class,
+    #     or a real tail would ride in behind a marker and a dot.
+    #
+    # A closing parenthesis is deliberately NOT in the class: with it, a
+    # placeholder before the closing parenthesis of a call stops being a whole
+    # value and fires.
+    #
+    # Residual FALSE NEGATIVES of the second alternative, none of them refused
+    # before either: a quoted value that begins with a dollar sign and a
+    # letter; an unquoted value that is names joined by dots, or that has only
+    # letters, digits, underscores and dots before its first opening
+    # parenthesis; a value with a space, a closing parenthesis or any other
+    # character outside the class among its first eight.
+    # Residual FALSE POSITIVES it opens: a placeholder behind a quote that is
+    # not word shape; an unquoted web address or path after one of the four
+    # names; a quoted constant that merely repeats a name.
+    # UNCHANGED, and still refused by the first alternative: an unquoted
+    # dollar sign and name of eight or more characters together, a bare name
+    # of eight or more, and a call whose name alone has eight or more.
+    # The same text sits in `.claude/hooks/_dispatch.py`; keep it byte-identical.
+    # One function in tests/test_gate_secret_scanner.py compares the two lists.
     (re.compile(
         r'(?:EXCHANGE_PASSWORD|DB_PASSWORD|SMTP_PASSWORD|AUTH_PASSWORD)'
         r'\s*=\s*'
+        r'(?:'
         r'(?i:(?!'
         r'(?=[A-Za-z0-9_-]*(?:your|changeme|example|placeholder|redacted|dummy|x{3,}))'
         r'(?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4})'
@@ -268,6 +317,20 @@ SECRET_PATTERNS = [
         r'(?![A-Za-z0-9!@#$%^&*_+=-])'
         r'))'
         r'[A-Za-z0-9!@#$%^&*_+=-]{8,}'
+        r'|'
+        r'["\']?'
+        r'(?!\$[A-Za-z_{(])'
+        r'(?!(?<!["\'])[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*'
+        r'(?:[(\[]|(?![A-Za-z0-9!@#$%^&*_+=.,/:(?~-])))'
+        r'(?i:(?!'
+        r'(?=[A-Za-z0-9_-]*'
+        r'(?:your|changeme|example|placeholder|redacted|dummy|x{3,}))'
+        r'(?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4})'
+        r'(?:[-_](?:[A-Za-z]+[0-9]{0,3}|[0-9]{1,4}))*'
+        r'[.,:?]*(?![A-Za-z0-9!@#$%^&*_+=.,/:(?~-])'
+        r'))'
+        r'[A-Za-z0-9!@#$%^&*_+=.,/:(?~-]{8,}'
+        r')'
     ), "Password in environment variable assignment"),
 ]
 

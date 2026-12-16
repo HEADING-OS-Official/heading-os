@@ -126,7 +126,9 @@ def ignored_paths_or_none(paths, root: Path | None = None) -> set[str] | None:
     if not walked or not inside:
         return set()
     walked = inside
-    payload = b"\0".join(p.encode() for p in walked) + b"\0"
+    # `surrogateescape` both ways, as `git_index_paths` and `working_tree_paths`
+    # do: a name that is not UTF-8 must round-trip, not raise out of a sweep.
+    payload = b"\0".join(p.encode("utf-8", "surrogateescape") for p in walked) + b"\0"
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "check-ignore", "--stdin", "-z"],
@@ -156,7 +158,8 @@ def ignored_paths_or_none(paths, root: Path | None = None) -> set[str] | None:
     # unanswered.
     if proc.returncode not in (0, 1):
         return None
-    return {chunk.decode() for chunk in proc.stdout.split(b"\0") if chunk}
+    return {chunk.decode("utf-8", "surrogateescape")
+            for chunk in proc.stdout.split(b"\0") if chunk}
 
 
 def ignored_paths(paths, root: Path | None = None) -> set[str]:

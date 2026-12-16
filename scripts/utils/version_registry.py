@@ -263,7 +263,9 @@ def _take_flock(fh, timeout: float | None) -> None:
 def read_events(path: Path | None = None) -> tuple[list[dict], list[str]]:
     """The stored events, and warnings for anything tolerated rather than fixed.
 
-    A last line that will not parse as JSON is a writer caught mid-append; it is
+    A last line that will not parse as JSON, or will not decode as UTF-8 (a
+    writer cut off inside a multi-byte character), is a writer caught
+    mid-append; it is
     dropped and reported as a warning, never raised. A middle line that will not
     parse, any line that parses but is not a JSON object (wherever it sits: a
     parseable line is not a torn write), and any line declaring an unknown
@@ -274,7 +276,13 @@ def read_events(path: Path | None = None) -> tuple[list[dict], list[str]]:
     p = path or registry_path()
     if not p.exists():
         return [], []
-    lines = p.read_text(encoding="utf-8").splitlines()
+    # HOS-549: decoded line by line. Decoding the whole file at once raised
+    # UnicodeDecodeError, before the handling below, for a last line cut inside
+    # a multi-byte character, which is the torn write this function tolerates.
+    # Lines are split on the newline `append()` writes, as `_repair_torn_tail`
+    # splits them.
+    raw = p.read_bytes()
+    lines = (raw[:-1] if raw.endswith(b"\n") else raw).split(b"\n")
     events: list[dict] = []
     warnings: list[str] = []
     last_index = len(lines) - 1
@@ -282,8 +290,8 @@ def read_events(path: Path | None = None) -> tuple[list[dict], list[str]]:
         if not line.strip():
             continue
         try:
-            ev = json.loads(line)
-        except json.JSONDecodeError as exc:
+            ev = json.loads(line.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             if i == last_index:
                 warnings.append(f"dropped an unparseable last line: {exc}")
                 continue
@@ -337,8 +345,8 @@ def _repair_torn_tail(p: Path) -> str | None:
         return None  # a blank tail line is not a tear
     try:
         json.loads(last)
-    except json.JSONDecodeError:
-        pass
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        pass  # UnicodeDecodeError: cut inside a multi-byte character, a tear all the same (HOS-549)
     else:
         if ends_clean:
             return None  # case (a): complete and parseable, nothing to do
@@ -419,6 +427,13 @@ def _validate(ev) -> None:
                                   f"{', '.join(_MEMBER_KEYS)}")
     if kind == "rejected" and not isinstance(ev["shas"], list):
         raise RegistryCorrupt(f"event {ev.get('event_id', '?')!r} (rejected) shas is not a list")
+    # Types too, not only presence: `replay` hashes these, and a list or a
+    # mapping there raised TypeError instead of this module's RegistryCorrupt.
+    ids = [ev[k] for k in ("family_id", "artifact_id", "sha256") if k in ev]
+    ids += [m["artifact_id"] for m in members]
+    ids += ev["shas"] if kind == "rejected" else []
+    if any(not isinstance(v, str) for v in ids):
+        raise RegistryCorrupt(f"event {ev.get('event_id', '?')!r} ({kind}) has an id that is not a string")
 
 
 def replay(events: list[dict]) -> State:

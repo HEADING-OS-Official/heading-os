@@ -1,15 +1,6 @@
 ---
 name: google-contacts
-description: >
-  Search, add, edit, and manage contacts in Google Contacts via the People API.
-  Use for any task involving looking up contact details, adding new contacts
-  to Google, updating phone numbers or emails, or browsing the contact list.
-  Trigger when the user says "google contacts", "look up contact",
-  "add to contacts", "add to google contacts", "find their number",
-  "update their email", "search contacts for", or any reference to managing
-  contacts in Google. This is a STANDALONE connector -- completely separate
-  from the workspace CRM system. Do NOT trigger for CRM operations (use /crm
-  for that). Do NOT trigger for Exchange/Outlook contacts.
+description: "Search, add, edit, list, get and delete contacts in Google Contacts through the People API, separate from the workspace CRM. Typed command only."
 disable-model-invocation: true
 argument-hint: "[search|add|edit] [name]"
 allowed-tools: "Bash(.venv/bin/python:*)"
@@ -72,66 +63,13 @@ scripts/google-contacts.py
 | Command | Description |
 |---------|-------------|
 | `search "query"` | Prefix search on names, emails, phones (max 30 results) |
-| `add --name "Name" [--email] [--phone] [--company] [--title] [--notes]` | Create a new contact |
+| `add --name "Name" [--email] [--phone] [--company] [--title] [--notes] [--address] [--url]` | Create a new contact |
 | `get people/cXXX` | Get full detail for a single contact |
-| `edit people/cXXX [--email] [--phone] [--company] [--title] [--notes]` | Update fields on existing contact |
+| `edit people/cXXX [--name] [--email] [--phone] [--company] [--title] [--notes] [--address] [--url]` | Update fields on existing contact |
 | `list [--limit N]` | List contacts sorted by last modified (default: 100) |
 | `delete people/cXXX` | Permanently delete a contact |
 
 All commands support `--json` for machine-readable output.
-
-## Usage Examples
-
-### Search
-```bash
-.venv/bin/python scripts/google-contacts.py search "John"
-.venv/bin/python scripts/google-contacts.py search "acme.com"
-.venv/bin/python scripts/google-contacts.py search "John" --json
-```
-
-### Add Contact
-```bash
-.venv/bin/python scripts/google-contacts.py add --name "John Doe" --email "john@acme.com" --company "Acme Corp" --title "CTO"
-.venv/bin/python scripts/google-contacts.py add --name "Jane Smith" --phone "+1-555-0100" --notes "Met at MWC 2026"
-```
-
-### Get Contact Detail
-```bash
-.venv/bin/python scripts/google-contacts.py get people/c1234567890
-.venv/bin/python scripts/google-contacts.py get people/c1234567890 --json
-```
-
-### Edit Contact
-```bash
-.venv/bin/python scripts/google-contacts.py edit people/c1234567890 --phone "+1-555-9999"
-.venv/bin/python scripts/google-contacts.py edit people/c1234567890 --company "New Corp" --title "VP Engineering"
-```
-
-### List Contacts
-```bash
-.venv/bin/python scripts/google-contacts.py list
-.venv/bin/python scripts/google-contacts.py list --limit 50
-.venv/bin/python scripts/google-contacts.py list --json
-```
-
-### Delete Contact
-```bash
-.venv/bin/python scripts/google-contacts.py delete people/c1234567890
-```
-
-## Add Command Flags
-
-| Flag | Required | Description |
-|------|----------|-------------|
-| `--name, -n` | Yes | Full name (split into first/last) |
-| `--email, -e` | No | Email address |
-| `--phone, -p` | No | Phone number |
-| `--company, -c` | No | Company name |
-| `--title, -t` | No | Job title |
-| `--notes` | No | Notes / biography |
-| `--address` | No | Mailing address |
-| `--url` | No | Website URL |
-| `--json` | No | Output as JSON |
 
 ## Workflow for Claude
 
@@ -147,7 +85,6 @@ Use `--json` when you need to parse fields programmatically (e.g., extracting a 
 ## Important Notes
 
 - **Resource names** look like `people/c1234567890` -- unique identifiers for get/edit/delete
-- **First run** opens a browser for Google OAuth. 2FA is handled by Google's login flow.
 - **Token refresh** is automatic. If auth fails, delete `.sessions/google/token.json` and retry.
 - **This is NOT the CRM.** This tool manages Google Contacts only. For the workspace CRM, use `/crm`.
 - **Search warmup** is handled transparently -- no special action needed.
@@ -156,6 +93,3 @@ Use `--json` when you need to parse fields programmatically (e.g., extracting a 
 ## Security
 
 - NEVER output or log the OAuth token contents
-- NEVER commit `.sessions/` or `.env` to git
-- Token file: `.sessions/google/token.json` (gitignored)
-- Credentials file: `.sessions/google/credentials.json` (gitignored)

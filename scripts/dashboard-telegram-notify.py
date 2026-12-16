@@ -155,7 +155,11 @@ def _clean_html(html_path: Path) -> tuple[int, int]:
             _log(f"dashboard HTML could not be rewritten ({type(exc).__name__}: {exc})")
             raise Failure("file unreadable") from exc
         _log(f"hidden characters: {removed} removed, {replaced} replaced")
-    remaining, report = scan_file(html_path)
+    try:
+        remaining, report = scan_file(html_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        _log(f"dashboard HTML could not be read back for the scan ({type(exc).__name__}: {exc})")
+        raise Failure("file unreadable") from exc
     if remaining:
         _log(f"{remaining} hidden characters remain after the rewrite: {report[:500]}")
         raise Failure("hidden characters remain")

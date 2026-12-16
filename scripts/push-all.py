@@ -106,6 +106,7 @@ from scripts.utils.push_history import (
     unpushed_blobs,
     unpushed_paths,
 )
+from scripts.utils.paths import is_engine_tree
 from scripts.utils.workspace import (
     get_default_tz,
     get_data_root,
@@ -446,6 +447,28 @@ def content_scan(repo: Path, *, will_commit: bool = True) -> None:
     history_content_scan(repo)
 
 
+def _is_nested_repository(repo: Path, rel: str, sha: str) -> bool:
+    """True when a commit reachable from HEAD records `rel` as a nested git repository at `sha`.
+
+    git stores a folder that holds its own `.git` as one entry of mode 160000
+    naming a commit of that inner repository. That commit is no object of this
+    repository, so `read_blob` fails on it. Asked only after that failure, to
+    name its cause. False when git cannot answer: the caller then prints the
+    failure as it did before.
+    """
+    proc = subprocess.run(
+        ["git", "--literal-pathspecs", "log", "--raw", "--no-abbrev", "--format=",
+         "-m", "--root", "--no-renames", "HEAD", "--", rel],
+        cwd=str(repo), capture_output=True, check=False)
+    if proc.returncode != 0:
+        return False
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        parts = line[1:].split() if line.startswith(":") else []
+        if len(parts) >= 4 and parts[1] == "160000" and parts[3] == sha:
+            return True
+    return False
+
+
 def history_content_scan(repo: Path) -> None:
     """Scan the BYTES of every unpushed commit, not the bytes on disk.
 
@@ -457,7 +480,8 @@ def history_content_scan(repo: Path) -> None:
 
     Two environment variables, and both are load-bearing:
 
-    `WORKSPACE_ROOT` points at the scratch tree so the scanner's own
+    `WORKSPACE_ROOT` points at the scratch tree, for an engine checkout only
+    (HOS-574), so the scanner's own
     `SKIP_PATHS` resolve. Those three self-referencing files -- the scanner,
     `secret_patterns.py`, `.env.example` -- contain secret patterns by
     definition, and a commit that edits one of them is ordinary here. Without
@@ -466,7 +490,8 @@ def history_content_scan(repo: Path) -> None:
     this audit keeps finding: the second copy is the one that stops being fixed.
 
     `HEADING_OS_DATA` pins the denial log back to the REAL data repository.
-    The child's `WORKSPACE_ROOT` is the scratch tree, and a data root discovered
+    For an engine checkout the child's `WORKSPACE_ROOT` is the scratch tree,
+    and a data root discovered
     beside a scratch tree is no data root, so without the pin each refusal would
     go unrecorded -- a gate that refuses and keeps no record of having refused.
     It pinned `WORKSPACE_LOG_DIR` until 2026-09-25, when the denial log left the
@@ -498,21 +523,48 @@ def history_content_scan(repo: Path) -> None:
                     print(f"{RED}REFUSING TO PUSH — a committed path escapes "
                           f"its own tree: {blob.rel}{RESET}")
                     sys.exit(2)
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 # write_bytes, so a blob whose mode is a symlink lands as an
                 # ORDINARY FILE holding the target string. The workspace creates
                 # no symlinks, and materialising one here would let a committed
                 # link point the scanner at something outside the scratch tree.
                 try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(read_blob(repo, blob.sha))
                 except HistoryUnavailable as exc:
+                    if _is_nested_repository(repo, blob.rel, blob.sha):
+                        # HOS-574: named, where git's own text was "bad file".
+                        print(f"{RED}REFUSING TO PUSH: {repo.name} carries a nested "
+                              f"git repository at {blob.rel}: a folder with its own "
+                              f".git, which git records as a link to commit "
+                              f"{blob.sha[:12]} and not as files. Its files are not "
+                              f"in this backup and the history scan cannot read "
+                              f"them. Take the entry out of the unpushed commits; "
+                              f"the folder then either becomes ordinary files here, "
+                              f"without its own .git, or is listed in .gitignore."
+                              f"{RESET}")
+                        sys.exit(2)
                     print(f"{RED}REFUSING TO PUSH — {exc}{RESET}")
                     sys.exit(2)
+                except OSError as exc:
+                    # HOS-548. A history that cannot be laid out is a history
+                    # that was not scanned: refused by name, never a traceback
+                    # (`generations` keeps a path and a directory above it
+                    # apart, so this is for whatever shape is not yet known).
+                    print(f"{RED}REFUSING TO PUSH: cannot lay out the unpushed "
+                          f"history of {repo.name} for the scan, at {blob.rel}: "
+                          f"{type(exc).__name__}: {exc}{RESET}")
+                    sys.exit(2)
                 rels.append(blob.rel)
+            # HOS-574. The scanner's own SKIP_PATHS are engine files, so only
+            # an engine checkout's history is scanned with WORKSPACE_ROOT on
+            # the scratch tree. For any other repository the scanner keeps the
+            # caller's WORKSPACE_ROOT, no laid-out path equals a skip path, and
+            # a file that merely carries one of those names is read.
+            extra_env = {"HEADING_OS_DATA": real_data_root}
+            if is_engine_tree(repo):
+                extra_env["WORKSPACE_ROOT"] = str(root)
             proc = _run_scanner(
-                rels, root, f"push:{repo.name}:history",
-                extra_env={"WORKSPACE_ROOT": str(root),
-                           "HEADING_OS_DATA": real_data_root})
+                rels, root, f"push:{repo.name}:history", extra_env=extra_env)
             if proc.returncode != 0:
                 print(f"{YELLOW}The paths below are the versions carried by the "
                       f"UNPUSHED COMMITS of {repo.name}, not the files on disk. "
@@ -1478,6 +1530,32 @@ def _git_hooks_dir(repo: Path) -> Path | None:
     return gitdir / "hooks"
 
 
+def _hooks_path_objection(repo: Path, env: "dict[str, str] | None" = None) -> str | None:
+    """Why git would not run this repository's own pre-push hook, or None.
+
+    `core.hooksPath` points git at another hooks folder, and `_git_hooks_dir`
+    above never reads it, so an armed hook in the repository's own folder read
+    as armed while git ran another folder's hooks, or none (HOS-574). The
+    security rule forbids the setting, so any value counts, one naming the
+    default folder included. git is asked rather than its files parsed,
+    because the setting can come from the repository, the user's or the
+    system's configuration, an include or the environment. A git that cannot
+    answer is an objection too: unverified is not armed.
+    """
+    try:
+        proc = subprocess.run(["git", "config", "--get", "core.hooksPath"],
+                              cwd=str(repo), capture_output=True, text=True,
+                              check=False, env=env)
+    except OSError as exc:
+        return f"git could not be asked for core.hooksPath ({type(exc).__name__}: {exc})"
+    if proc.returncode == 1:
+        return None
+    if proc.returncode == 0:
+        return f"core.hooksPath is set to {proc.stdout.strip()!r}"
+    return (f"git config exited {proc.returncode} when asked for core.hooksPath: "
+            f"{proc.stderr.strip() or 'no message'}")
+
+
 def _pre_push_gate_armed(repo: Path, marker: str = ENGINE_GATE_MARKER) -> bool:
     """True if repo's pre-push hook is installed and runs the regression gate.
 
@@ -1502,10 +1580,16 @@ def _pre_push_gate_armed(repo: Path, marker: str = ENGINE_GATE_MARKER) -> bool:
     refusing the push here would block a backup over a degraded gate rather than
     an absent one. `--check` asks "is it correctly installed" and is the surface
     that should go red. Do not collapse them into one predicate."""
+    if _hooks_path_objection(repo) is not None:
+        return False
     hooks = _git_hooks_dir(repo)
     if hooks is None:
         return False
     hook = hooks / "pre-push"
+    if hook.is_file() and not os.access(hook, os.X_OK):
+        # git does not run a hook without the executable bit, so a marker in a
+        # mode-0644 file is not an armed gate (HOS-580).
+        return False
     try:
         return hook.is_file() and marker in hook.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -1522,14 +1606,203 @@ def _pre_push_gate_armed(repo: Path, marker: str = ENGINE_GATE_MARKER) -> bool:
 
 
 # Set by `push_repo` in the environment of its own push, to the commit its
-# step-0 walls already scanned, so the pre-push hook does not scan it twice.
+# walls scanned, so the pre-push hook does not scan it twice. That is the HEAD
+# step 0 read before its scan when HEAD has not moved since, and otherwise the
+# commit step 5 scans again from history before it pushes (HOS-548: the name
+# used to be given to a commit step 3 built after the scan, from whatever the
+# working tree held by then).
 # Setting it by hand to the commit being pushed skips the hook's scan exactly
 # as `--no-verify` skips the hook: a deliberate bypass, never an accident.
 PUSH_SCANNED_ENV = "HEADING_OS_PUSH_SCANNED"
 
 
+def _engine_data_root(repo: Path) -> "Path | None":
+    """The data root the engine walls judge `repo` against, or None.
+
+    None is the pre-cutover single repository, where the data root IS this
+    clone and it legitimately tracks its own data, so the engine walls have
+    nothing to judge. An engine checkout named as its own data root is
+    refused (HOS-548).
+    """
+    data_root = Path(get_data_root())
+    if data_root.resolve() != repo.resolve():
+        return data_root
+    if is_engine_tree(repo):
+        # HOS-548. This used to skip both engine walls whenever
+        # HEADING_OS_DATA named the engine checkout itself.
+        print(f"{RED}REFUSING TO PUSH: the data root resolves to this "
+              f"engine checkout itself ({repo}), which happens only "
+              f"when HEADING_OS_DATA names it. The routing and "
+              f"real-name walls cannot judge the engine against "
+              f"itself. Unset HEADING_OS_DATA or point it at the data "
+              f"repository.{RESET}")
+        sys.exit(2)
+    return None
+
+
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_RELEASE_TAG = re.compile(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def _tag_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    """One git call of the tag check, reading the objects the push will send.
+
+    Replace refs are off, because `git push` sends the original object and a
+    replacement would let the check read other bytes than the wire carries;
+    lazy fetching is off, because in a partial clone a missing object would
+    otherwise be fetched over the network from inside the hook (review round
+    1, #1 and #6). A missing object then makes git fail, and the caller
+    refuses. Ancestry comes from the commit objects alone: the legacy graft
+    file is pointed at the empty device and the commit-graph cache is off,
+    because either could make an unscanned local commit look like an
+    ancestor of the remote's main (review round 2, #2). MEASURED 2026-12-15
+    on 543215e4: a lightweight tag on an orphan commit grafted under
+    `refs/remotes/origin/main` passed the check, exit 0.
+    """
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_GRAFT_FILE=os.devnull)
+    return subprocess.run(["git", "-c", "core.commitGraph=false", *args],
+                          cwd=str(repo), capture_output=True, check=False, env=env)
+
+
+def _refuse_tag(ref: str, reason: str) -> None:
+    log_denial(mechanism="push:pre-push-tag", action="push", path=ref, reason=reason)
+    print(f"{RED}REFUSING TO PUSH — tag {ref}: {reason}.{RESET}")
+    sys.exit(2)
+
+
+def _tag_push_text(repo: Path, ref: str, sha: str, remote: str) -> "bytes | None":
+    """Judge one pushed tag; return its annotated object's bytes, or None.
+
+    HOS-624. A tag sends no commit of its own when the commit it names is
+    already on the remote's main: that content was scanned when it was
+    pushed. So the tag must peel, in one step, to a commit (an annotated tag
+    object naming a commit, or a lightweight tag naming one), and that commit
+    must be an ancestor of, or equal to, `refs/remotes/<remote>/main` as this
+    clone last saw it. Nothing here fetches: a missing tracking ref, or a git
+    that cannot answer, refuses. The bytes returned are the only new content
+    the tag carries, its header lines, tagger and message, which the caller
+    scans. MEASURED 2026-12-15 in HELM before this: `git push origin v4.0.0`
+    and v3.1.0 to v3.5.0 were all refused by the HEAD-only rule.
+    """
+    if not _OBJECT_ID.fullmatch(sha):
+        _refuse_tag(ref, "git did not hand the hook a full object id")
+    kind = _tag_git(repo, "cat-file", "-t", sha)
+    if kind.returncode != 0:
+        _refuse_tag(ref, "the object it names is not in this clone")
+    obj_type = kind.stdout.decode("ascii", "replace").strip()
+    text: "bytes | None" = None
+    if obj_type == "commit":
+        commit = sha
+    elif obj_type == "tag":
+        raw = _tag_git(repo, "cat-file", "tag", sha)
+        if raw.returncode != 0:
+            _refuse_tag(ref, "git cannot read the tag object")
+        text = raw.stdout
+        head = text.split(b"\n\n", 1)[0].split(b"\n")
+        keys = [line.split(b" ", 1)[0] for line in head]
+        fields = dict(line.split(b" ", 1) for line in head if b" " in line)
+        # A repeated header is read one way here and maybe another by git, so
+        # the object is refused rather than interpreted (review round 1, #2).
+        if any(keys.count(k) != 1 for k in (b"object", b"type")) or \
+                any(keys.count(k) > 1 for k in (b"tag", b"tagger")):
+            _refuse_tag(ref, "its tag object repeats a header line")
+        commit = fields.get(b"object", b"").decode("ascii", "replace")
+        named = _tag_git(repo, "cat-file", "-t", commit) \
+            if _OBJECT_ID.fullmatch(commit) else None
+        if (fields.get(b"type") != b"commit" or named is None
+                or named.returncode != 0 or named.stdout.strip() != b"commit"):
+            _refuse_tag(ref, "an annotated tag must name a commit directly, "
+                             "never another tag, a tree or a blob")
+    else:
+        _refuse_tag(ref, f"it names a {obj_type or 'unknown object'}, not a commit")
+    if not remote:
+        _refuse_tag(ref, "the hook was not given the remote's name, so the "
+                         "remote's main cannot be read")
+    tracking = f"refs/remotes/{remote}/main"
+    # The full ref name exactly, never a revision lookup that another
+    # namespace could answer (review round 1, #3).
+    if _tag_git(repo, "check-ref-format", tracking).returncode != 0:
+        # The remote is never printed: given a URL it can carry a token (HOS-624).
+        _refuse_tag(ref, "the push does not name a configured remote")
+    tip = _tag_git(repo, "show-ref", "--verify", "--hash", tracking)
+    tip_sha = tip.stdout.decode("ascii", "replace").strip()
+    tip_type = _tag_git(repo, "cat-file", "-t", tip_sha) \
+        if _OBJECT_ID.fullmatch(tip_sha) else None
+    if (tip.returncode != 0 or tip_type is None or tip_type.returncode != 0
+            or tip_type.stdout.strip() != b"commit"):
+        _refuse_tag(ref, "this clone has no copy of the remote's main, so nothing "
+                         "shows the commit is already on it")
+    ancestor = _tag_git(repo, "merge-base", "--is-ancestor", commit, tip_sha)
+    if ancestor.returncode == 1:
+        _refuse_tag(ref, f"its commit {commit[:12]} is not on the remote's main; push "
+                         f"the branch first, then the tag")
+    if ancestor.returncode != 0:
+        _refuse_tag(ref, f"git could not say whether {commit[:12]} is on the "
+                         f"remote's main")
+    return text
+
+
+def _scan_tag_texts(kind: str, repo: Path, texts: "list[tuple[str, bytes]]") -> None:
+    """The branch push's content walls, over annotated tags' own bytes.
+
+    The secret scanner for both kinds of repository; for the engine also the
+    real-entity denylist, the content half of its walls. The routing wall
+    judges paths, and a tag object carries none: the tree it reaches is
+    already on the remote's main (`_tag_push_text`). Anything unreadable
+    refuses.
+    """
+    try:
+        scratch_root = data_write_dir("runtime:scratch/tmp")
+    except DataPathError as exc:
+        print(f"{RED}REFUSING TO PUSH — no scratch directory to scan the tag "
+              f"message(s) in: {exc}{RESET}")
+        sys.exit(2)
+    with tempfile.TemporaryDirectory(prefix="heading-push-tag-",
+                                     dir=scratch_root) as scratch:
+        names = []
+        for index, (_ref, text) in enumerate(texts):
+            name = f"tag-{index}.txt"
+            (Path(scratch) / name).write_bytes(text)
+            names.append(name)
+        _refuse_on_scanner(_run_scanner(names, Path(scratch), f"push:{repo.name}:tags"),
+                           "a tag message about to be pushed: "
+                           + ", ".join(ref for ref, _t in texts))
+    if kind != "engine":
+        return
+    # No overlay, the single-repository mode, or a degraded or empty denylist
+    # leaves the real-entity wall unable to read the message, so the tag is
+    # refused, never let through unread (review round 1, #5).
+    data_root = _engine_data_root(repo)
+    dl = build_denylist(data_root) if data_root is not None \
+        and Path(data_root).is_dir() else None
+    if dl is None or dl.degraded or not dl.tokens:
+        print(f"{RED}REFUSING TO PUSH — the real-entity denylist could not be "
+              f"built from the data root ({data_root}), so no tag message can "
+              f"be judged.{RESET}")
+        log_denial(mechanism="push:pre-push-tag", action="push",
+                   path=str(data_root), reason="denylist unavailable for a tag message")
+        sys.exit(2)
+    for ref, text in texts:
+        try:
+            decoded = text.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            _refuse_tag(ref, f"its message is not UTF-8 ({exc}), so the "
+                             f"real-entity wall cannot read it")
+        hits = dl.scan_text(decoded)
+        if hits:
+            for lineno, _matched, category in hits:
+                log_denial(mechanism="push:pre-push-tag", action="push",
+                           path=f"{ref}:{lineno}", reason=f"real-entity token [{category}]")
+            print(f"{RED}REFUSING TO PUSH — real-entity CONTENT in the message "
+                  f"of tag {ref}:{RESET}")
+            for lineno, matched, category in hits:
+                print(f"  {RED}{ref}:{lineno}{RESET}  \"{matched}\"  {GRAY}[{category}]{RESET}")
+            sys.exit(2)
+
+
 def pre_push_scan(kind: str, repo: Path, ref_lines: str,
-                  env: "dict[str, str]") -> None:
+                  env: "dict[str, str]", remote: str = "") -> None:
     """The push-path content walls, run from a git pre-push hook.
 
     `push_repo` scans before it commits, but a plain `git push` never enters it,
@@ -1539,11 +1812,16 @@ def pre_push_scan(kind: str, repo: Path, ref_lines: str,
     repository they guard: the data repository gets the secret scan, the engine
     also its routing and real-entity walls, as `push_repo` runs them.
 
-    The walls scan `origin/main..HEAD`, so a ref whose commit is not HEAD is
-    refused rather than pushed unscanned. A ref deletion carries no content.
+    The walls scan `origin/main..HEAD`, so a branch ref whose commit is not
+    HEAD is refused rather than pushed unscanned. A tag ref (local and remote
+    ref both under `refs/tags/`) is judged by `_tag_push_text` instead: its
+    commit must already be on `<remote>/main`, and an annotated tag's own
+    bytes pass the same content walls (HOS-624). `remote` is the name git
+    passes the hook as its first argument. A ref deletion carries no content.
     Every refusal exits non-zero, which makes git refuse the push.
     """
     shas: set[str] = set()
+    tags: list[tuple[str, str]] = []
     for line in ref_lines.splitlines():
         if not line.strip():
             continue
@@ -1552,24 +1830,50 @@ def pre_push_scan(kind: str, repo: Path, ref_lines: str,
             print(f"{RED}REFUSING TO PUSH — unreadable pre-push ref line: "
                   f"{line!r}{RESET}")
             sys.exit(2)
-        if set(parts[1]) != {"0"}:
+        if set(parts[1]) == {"0"}:
+            continue
+        local_tag = parts[0].startswith("refs/tags/")
+        if local_tag != parts[2].startswith("refs/tags/"):
+            # A tag sent to a branch, or anything sent to a tag, fits neither
+            # rule cleanly, so it is refused (review round 1, #7).
+            print(f"{RED}REFUSING TO PUSH — {parts[0]} -> {parts[2]} mixes a tag "
+                  f"and a non-tag ref. Push a tag to refs/tags/ under its own "
+                  f"name, and a branch to a branch.{RESET}")
+            sys.exit(2)
+        if local_tag:
+            # A tag name reaches the remote unscanned, so only a release name
+            # pushed under its own name is accepted (HOS-624).
+            if parts[0] != parts[2] or not _RELEASE_TAG.fullmatch(parts[0]):
+                print(f"{RED}REFUSING TO PUSH — only a release tag vX.Y.Z, pushed "
+                      f"under its own name, may leave by a plain git push.{RESET}")
+                sys.exit(2)
+            tags.append((parts[0], parts[1]))
+        else:
             shas.add(parts[1])
-    if not shas:
+    if not shas and not tags:
         return
+    texts = [(ref, text) for ref, sha in tags
+             if (text := _tag_push_text(repo, ref, sha, remote)) is not None]
+    head_walls = False
     if shas == {env.get(PUSH_SCANNED_ENV, "")}:
-        print(f"{GRAY}pre-push content scan: {shas.pop()[:12]} was scanned "
+        print(f"{GRAY}pre-push content scan: {next(iter(shas))[:12]} was scanned "
               f"by push-all before its commit{RESET}")
+    elif shas:
+        head = run(["git", "rev-parse", "HEAD"], repo, check=False).stdout.strip()
+        if shas != {head}:
+            print(f"{RED}REFUSING TO PUSH — the pre-push content scan covers the "
+                  f"checked-out branch only, and this push sends another commit. "
+                  f"Check it out and push it, or use scripts/push-all.py.{RESET}")
+            sys.exit(2)
+        head_walls = True
+    if texts:
+        _scan_tag_texts(kind, repo, texts)
+    if not head_walls:
         return
-    head = run(["git", "rev-parse", "HEAD"], repo, check=False).stdout.strip()
-    if shas != {head}:
-        print(f"{RED}REFUSING TO PUSH — the pre-push content scan covers the "
-              f"checked-out branch only, and this push sends another commit. "
-              f"Check it out and push it, or use scripts/push-all.py.{RESET}")
-        sys.exit(2)
     content_scan(repo, will_commit=False)
     if kind == "engine":
-        data_root = Path(get_data_root())
-        if data_root.resolve() == repo.resolve():
+        data_root = _engine_data_root(repo)
+        if data_root is None:
             return
         engine_clean_scan(repo)
         engine_content_scan(repo, data_root, will_commit=False)
@@ -1660,8 +1964,14 @@ def push_repo(name: str, repo: Path, message: str, do_commit: bool, dry_run: boo
     # staged with --no-verify cannot slip past". `scripts/publish-service.py`
     # already scans before its `git add -A` for the same reason.
     #
-    # No coverage is lost by moving it: `_push_delta_files` includes untracked
-    # files, so the set here is the same one the commit is about to create.
+    # `_push_delta_files` includes untracked files, so the set here is the one
+    # the commit would carry if nothing changed before step 3. Nothing makes
+    # that so (HOS-548): the walls below take time, `git add -A` runs after
+    # them, and a file written in between is committed unread. So the HEAD read
+    # here names what THIS scan covers, and step 5 scans again whenever the
+    # commit it is about to push is a different one.
+    scanned_head = run(["git", "rev-parse", "--verify", "-q", "HEAD"], repo,
+                       check=False).stdout.strip()
     content_scan(repo, will_commit=do_commit)
 
     if not is_engine:
@@ -1831,12 +2141,21 @@ def push_repo(name: str, repo: Path, message: str, do_commit: bool, dry_run: boo
     # files are tracked legitimately there and engine_clean_scan would flag all of
     # them. Keying this raise on is_engine would therefore have narrowed a check
     # from two modes to one while looking like a pure move. Hence two flags.
-    if test_gate and not _pre_push_gate_armed(repo, marker=gate_marker):
+    if test_gate:
         which = "data overlay" if gate_marker == DATA_GATE_MARKER else "engine"
-        raise RepoNotPushable(
-            f"the {which} pre-push test gate is not installed, so a push would skip "
-            "the suite. Arm it once with: python scripts/install-git-hooks.py"
-        )
+        hooks_objection = _hooks_path_objection(repo, env=push_env)
+        if hooks_objection:
+            raise RepoNotPushable(
+                f"the {which} pre-push test gate is not armed: {hooks_objection}, so "
+                "git does not run the hook in this repository's own hooks folder and "
+                "a push would skip the suite. See where it is set with: "
+                "git config --show-origin --get core.hooksPath"
+            )
+        if not _pre_push_gate_armed(repo, marker=gate_marker):
+            raise RepoNotPushable(
+                f"the {which} pre-push test gate is not installed, so a push would skip "
+                "the suite. Arm it once with: python scripts/install-git-hooks.py"
+            )
 
     # 4b. Already in sync: there is nothing to push, so do not push.
     #
@@ -1863,7 +2182,12 @@ def push_repo(name: str, repo: Path, message: str, do_commit: bool, dry_run: boo
     # repository that turns out to have nothing to send: this skips the push,
     # never a check. And it sits ABOVE the dry-run return so a dry run reports
     # the skip rather than promising a push that would not happen.
-    if ahead_behind(repo, env=push_env) == (0, 0):
+    # HOS-574. A dry run that printed "would commit" above is not in sync in
+    # the sense that matters: the real run commits and then has that commit to
+    # push. It goes on to 4c and to the dry-run line below, where it used to
+    # print "nothing to push" under its own "would commit".
+    would_commit = bool(dry_run and do_commit and status)
+    if not would_commit and ahead_behind(repo, env=push_env) == (0, 0):
         print(f"{GRAY}already [0 0] in sync with origin/main; nothing to push{RESET}")
         return
 
@@ -1911,7 +2235,23 @@ def push_repo(name: str, repo: Path, message: str, do_commit: bool, dry_run: boo
         print(f"{RED}REFUSING TO PUSH — no place for the push log: {exc}{RESET}")
         sys.exit(2)
     head = run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
-    v = supervised_push(repo, env={**push_env, PUSH_SCANNED_ENV: head},
+    if head != scanned_head:
+        # HOS-548. HEAD is not the commit step 0 scanned: step 3 committed, from
+        # whatever the working tree held by then, or something else moved HEAD.
+        # The walls read the commits themselves here, from history and not from
+        # the disk, before the name below tells the hook they were scanned. A
+        # refusal at this point leaves the commit in local history, as a refusal
+        # by the hook would. `scanned_head` is set BEFORE the scan, so a HEAD
+        # that moves again during it is a commit the hook still scans.
+        print(f"{GRAY}HEAD ({head[:12]}) is not the commit the first scan "
+              f"covered; scanning the unpushed commits{RESET}")
+        scanned_head = head
+        history_content_scan(repo)
+        if is_engine:
+            engine_clean_scan(repo)
+            if data_root is not None:
+                engine_content_scan(repo, data_root, will_commit=False)
+    v = supervised_push(repo, env={**push_env, PUSH_SCANNED_ENV: scanned_head},
                         stall_window=180, label=f"push:{name}",
                         log_dir=str(push_logs))
     if v["state"] == "ok":
@@ -2056,9 +2396,12 @@ def main() -> None:
         hp.add_argument("--pre-push-scan", dest="kind", required=True,
                         choices=("engine", "data"))
         hp.add_argument("--repo", type=Path, default=Path.cwd())
+        # The remote's name, the hook's own first argument: a tag is judged
+        # against that remote's main (HOS-624). Without it every tag refuses.
+        hp.add_argument("--remote", default="")
         hargs = hp.parse_args()
         pre_push_scan(hargs.kind, hargs.repo.resolve(), sys.stdin.read(),
-                      dict(os.environ))
+                      dict(os.environ), remote=hargs.remote)
         return
     require_main_clone(__file__)
     ap = argparse.ArgumentParser(description="Push both HEADING OS repos to their private remotes.")
@@ -2081,6 +2424,19 @@ def main() -> None:
     engine = get_workspace_root()
 
     data = get_data_root()
+    if data == engine and is_engine_tree(engine):
+        # HOS-548. The single-repository mode below pushes this clone with
+        # `is_engine` off, so none of the engine walls run. It was written for a
+        # repository that legitimately tracks its own data; an engine checkout
+        # is never that, and the two roots are equal for one only when
+        # HEADING_OS_DATA names it.
+        print(f"{RED}REFUSING TO PUSH: the data root resolves to the engine "
+              f"checkout itself ({engine}), which happens only when "
+              f"HEADING_OS_DATA names it. Pushing it as a single repository "
+              f"would commit and push the engine with its routing, real-name "
+              f"and engine-only walls off. Unset HEADING_OS_DATA or point it "
+              f"at the data repository.{RESET}")
+        sys.exit(2)
     skipped: list[tuple[str, str]] = []
     attempted = 1 if data == engine else 2
     # The progress record (HOS-346) and its one end message, sent only when the

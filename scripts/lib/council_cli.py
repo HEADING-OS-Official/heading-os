@@ -32,7 +32,7 @@ DEFAULT_MAX_TOKENS = 8192
 
 
 def parse_args(argv: Optional[list[str]], *, prog: str, voice: str,
-               default_model: str, timeout_subject: str,
+               default_model: str, timeout_subject: str, default_role: Optional[str] = None,
                reasoning_efforts: Optional[list[str]] = None,
                reasoning_help: str = "") -> argparse.Namespace:
     """Parse one wrapper's CLI and validate mode-specific requirements.
@@ -67,7 +67,12 @@ def parse_args(argv: Optional[list[str]], *, prog: str, voice: str,
              "capped at a word count.",
     )
     p.add_argument("--model", default=default_model,
-                   help=f"{voice} model. Default: {default_model}")
+                   help=f"{voice} model id; overrides --role. Default: the role's model")
+    if default_role:
+        # The role of the remote models file the call resolves (HOS-609); a
+        # skill names a role, never an id.
+        p.add_argument("--role", default=default_role,
+                       help=f"the remote models role to call. Default: {default_role}")
     p.add_argument(
         "--temperature",
         type=float,
@@ -111,7 +116,10 @@ def run(args: argparse.Namespace, consult: Callable[..., str],
     """Build the prompt, call `consult`, print the answer; return the exit code.
 
     `consult_kwargs` carries what only some voices take (`reasoning_effort`).
+    A parser with `--role` passes it on as `role`.
     """
+    if getattr(args, "role", None):
+        consult_kwargs["role"] = args.role
     if args.mode == "independent":
         prompt = build_independent_prompt(args.question, args.context,
                                           length_hint=args.length_hint)

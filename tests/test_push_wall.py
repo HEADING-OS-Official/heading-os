@@ -7,9 +7,9 @@ HOW IT IS DRIVEN. `content_scan` in `scripts/push-all.py` is the function
 `push_repo` calls before any push, loaded here by path and run over a THROWAWAY
 git repository built per test under pytest's `tmp_path`. Its `origin/main` is
 created with `git update-ref`, which is a local ref write: nothing in this file
-contacts a network remote or writes to either real repository. The one
-`git push` here, in the last test, goes to a bare repository under `tmp_path`. The
-observable consequence asserted is the exit code the wall raises through
+contacts a network remote or writes to either real repository. Every
+`git push` here, the one `supervised_push` makes included, goes to a bare
+repository under `tmp_path`. The observable consequence asserted is the exit code the wall raises through
 `sys.exit`, never the wording of its complaint.
 
 THE TWO BYPASSES, which is why the repositories here carry history rather than
@@ -25,24 +25,37 @@ NOT CLAIMED. This covers the CONTENT wall over the push delta and the unpushed
 history, and one question of the engine-cleanliness wall beside it: which
 history paths it excuses as already published, and which history hits the
 content wall excuses as already published in the same path (the next two
-tests), and that each of push-all's six ratchets stops the push when its
-scanner refuses (HOS-156), and that a forced push through `supervised_push` replaces
+tests), and that each ratchet in `RATCHETS` (`scripts/utils/push_ratchets.py`)
+stops the push when its scanner refuses (HOS-156), and that a forced push through `supervised_push` replaces
 the remote's history only under a current lease, all leased refs or none
 (HOS-59), and that a PUBLIC remote is refused unless the caller names
-exactly that remote, the engine's own never (the last test). It says nothing
-else about the routing walls, nothing about `scripts/publish-service.py`, which is a second
+exactly that remote, the engine's own never
+(`test_public_remote_refused_unless_it_is_the_named_official_remote`). It says
+nothing else about the routing walls, nothing about `scripts/publish-service.py`, which is a second
 publication path with its own copy of this scan, and nothing about what happens
-after the walls pass. It does not establish that `push_repo` calls `content_scan`
-before pushing; it establishes only what `content_scan` does when called. No
+after the walls pass. Three functions added for HOS-548 (2026-12-08) drive more
+than `content_scan`: `push_repo` itself, with its push replaced by a recorder (a
+file that arrives after the scan); `main`, `pre_push_scan` and
+`remote_objection` over invented roots (a data root naming the engine
+checkout); and `content_scan` on a repository with no `origin/main`. Outside
+those three it does not establish that `push_repo` calls `content_scan` before
+pushing; it establishes only what `content_scan` does when called. No
 fixture value was added to any allowlist: the planted credential is assembled at
 run time from fragments, so no credential-shaped literal exists in this file.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import signal
 import subprocess
+import time
+import uuid
 import sys
 from pathlib import Path
+
+from scripts.canopus_check import git_child_env
 
 import pytest
 
@@ -101,9 +114,64 @@ def push_all():
     return module
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+def _git(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=str(repo), capture_output=True,
-                          text=True, check=False, timeout=120)
+                          text=True, check=False, timeout=120,
+                          env=git_child_env() if env is None else env)
+
+
+def _bang_env(tmp_path: Path, command: str, *, then_model: bool = False) -> dict:
+    """A session whose newest entry is the operator's `! <command>`.
+
+    His prompt before it asks for nothing. The record has the shape MEASURED
+    2026-12-15 in a real transcript (see `scripts/utils/operator_word.py`).
+    `then_model` adds a model message after it: the session acted since.
+    """
+    env = _claude_env(tmp_path, "fix the typo in the notes")
+    sid = env["CLAUDE_CODE_SESSION_ID"]
+    transcript = next(Path(env["CLAUDE_CONFIG_DIR"]).glob(f"projects/*/{sid}.jsonl"))
+    records = [{"type": "user", "rowSource": "local", "isSidechain": False, "sessionId": sid,
+                "message": {"role": "user", "content": f"<bash-input> {command}</bash-input>"}},
+               {"type": "attachment", "sessionId": sid}]
+    if then_model:
+        records.append({"type": "assistant", "sessionId": sid,
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}})
+    with transcript.open("a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in records))
+    return env
+
+
+def _claude_env(tmp_path: Path, prompt: str | None) -> dict:
+    """A Claude Code session's environment whose latest operator prompt is `prompt`.
+
+    The transcript is invented under `tmp_path`, in the shape the harness
+    writes (a typed user record and its capped `last-prompt` record), and found
+    through `CLAUDE_CONFIG_DIR` and the session id exactly as a real one is.
+    `prompt=None` leaves no transcript at all: a session whose word cannot be
+    read. Deterministic whether or not pytest itself runs inside a session.
+    """
+    sid = str(uuid.uuid4())
+    home = tmp_path / f"claude-home-{sid}"
+    if prompt is not None:
+        folder = home / "projects" / "-zzqx-probe"
+        folder.mkdir(parents=True, exist_ok=True)
+        records = [{"type": "user", "promptSource": "typed", "sessionId": sid,
+                    "message": {"role": "user", "content": prompt}},
+                   {"type": "last-prompt", "lastPrompt": prompt, "sessionId": sid}]
+        (folder / f"{sid}.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return {**git_child_env(), "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": sid,
+            "CLAUDE_CONFIG_DIR": str(home)}
+
+
+def _arm_data_hook(work: Path) -> None:
+    """The versioned data hook, stamped with this checkout as the engine."""
+    body = (ROOT / ".githooks" / "pre-push-data").read_text(encoding="utf-8")
+    hook = Path(_git(work, "rev-parse", "--git-path", "hooks").stdout.strip())
+    hook = hook if hook.is_absolute() else work / hook
+    hook.mkdir(parents=True, exist_ok=True)
+    (hook / "pre-push").write_text(body.replace("@@ENGINE_ROOT@@", str(ROOT)), encoding="utf-8")
+    (hook / "pre-push").chmod(0o755)
 
 
 def _throwaway_repo(tmp_path: Path, name: str) -> Path:
@@ -561,30 +629,23 @@ def test_a_plain_git_push_of_the_data_repository_runs_the_content_scan(tmp_path)
     against the hook before the fix: the planted commit reached the remote,
     because the hook ran the overlay's tests and git-lfs and nothing else.
     """
-    hook_src = (ROOT / ".githooks" / "pre-push-data").read_text(encoding="utf-8")
-    hook_body = hook_src.replace("@@ENGINE_ROOT@@", str(ROOT))
-
-    def arm(work: Path) -> None:
-        hook = Path(_git(work, "rev-parse", "--git-path", "hooks").stdout.strip())
-        hook = hook if hook.is_absolute() else work / hook
-        hook.mkdir(parents=True, exist_ok=True)
-        (hook / "pre-push").write_text(hook_body, encoding="utf-8")
-        (hook / "pre-push").chmod(0o755)
-
+    # The push word is given, so the content scan is what this test sees refuse
+    # (HOS-619 put the operator's word in front of it).
+    word = _claude_env(tmp_path, "push it")
     planted, planted_remote = _pushable_pair(tmp_path, "plain-planted")
-    arm(planted)
+    _arm_data_hook(planted)
     before = _remote_main(planted_remote)
     _commit_then_wipe(planted, "--no-verify")
-    refused = _git(planted, "push", "-q", "origin", "main")
+    refused = _git(planted, "push", "-q", "origin", "main", env=word)
     assert refused.returncode != 0, refused.stdout + refused.stderr
     assert _remote_main(planted_remote) == before
 
     honest, honest_remote = _pushable_pair(tmp_path, "plain-honest")
-    arm(honest)
+    _arm_data_hook(honest)
     (honest / "notes.md").write_text("ZZQX ordinary content\n", encoding="utf-8")
     _git(honest, "add", "-A")
     _git(honest, "commit", "-q", "-m", "honest")
-    allowed = _git(honest, "push", "-q", "origin", "main")
+    allowed = _git(honest, "push", "-q", "origin", "main", env=word)
     assert allowed.returncode == 0, allowed.stdout + allowed.stderr
     assert _remote_main(honest_remote) == _git(honest, "rev-parse", "HEAD").stdout.strip()
 
@@ -611,6 +672,7 @@ def test_the_engine_hook_runs_the_content_scan_before_the_suite(tmp_path):
         "sys.exit(2)\n", encoding="utf-8")
     (scripts / "run-tests.py").write_text(
         f"open({str(suite)!r}, 'w').write('ran')\n", encoding="utf-8")
+    _stand_in_operator_word(work)
     hook = Path(_git(work, "rev-parse", "--git-path", "hooks").stdout.strip())
     hook = hook if hook.is_absolute() else work / hook
     hook.mkdir(parents=True, exist_ok=True)
@@ -623,7 +685,8 @@ def test_the_engine_hook_runs_the_content_scan_before_the_suite(tmp_path):
     _git(work, "commit", "-q", "-m", "next")
     head = _git(work, "rev-parse", "HEAD").stdout.strip()
 
-    pushed = _git(work, "push", "-q", "origin", "main")
+    pushed = _git(work, "push", "-q", "origin", "main",
+                  env=_claude_env(tmp_path, "push it"))
     assert pushed.returncode != 0, pushed.stdout + pushed.stderr
     assert _remote_main(remote) == before
     assert record.is_file(), "the engine hook never called the content scan"
@@ -696,3 +759,537 @@ def test_public_remote_refused_unless_it_is_the_named_official_remote(tmp_path, 
     _git(work, "config", "--unset-all", "remote.origin.pushurl")
     _git(work, "remote", "set-url", "origin", engine_url)
     assert "ENGINE remote" in (git_push.remote_objection(work, token="x", public_ok=engine_url) or "")
+
+
+@pytest.mark.parametrize("late, expected", [
+    # Written into the working tree after the content scan has returned and
+    # before `git add -A`: committed unread until HOS-548.
+    ("credential", REFUSED),
+    # The same moment, ordinary content: still committed and still pushed.
+    ("ordinary", 0),
+    # Nothing arrives: the ordinary backup.
+    ("nothing", 0),
+])
+def test_a_file_that_arrives_after_the_scan_is_scanned_before_it_is_pushed(
+        push_all, tmp_path, monkeypatch, late, expected):
+    """FAILURE A (HOS-548): `push_repo` scans, then commits whatever the tree holds by then.
+
+    Driven through `push_repo` itself over a throwaway repository. The late
+    writer is the data-config ratchet's slot, which `push_repo` calls after its
+    content scan and before its commit; the push is a recorder, so nothing is
+    sent. MEASURED 2026-12-08 against the code before the fix: the credential
+    case returned normally, the recorder was called, and the commit holding the
+    credential was named as already scanned, so the hook would have skipped it
+    too. The other two cases go red if the wall starts refusing an honest
+    commit, or stops naming the commit it scanned.
+    """
+    repo = _throwaway_repo(tmp_path, f"late-{late}")
+    (repo / "notes.md").write_text("ZZQX ordinary content\n", encoding="utf-8")
+    pushed: list[str | None] = []
+
+    def arrive(_engine):
+        if late == "credential":
+            (repo / "late.txt").write_text(_planted_line(), encoding="utf-8")
+        elif late == "ordinary":
+            (repo / "late.txt").write_text("ZZQX arrived late\n", encoding="utf-8")
+
+    def record(_repo, *, env, **_kw):
+        pushed.append(env.get(push_all.PUSH_SCANNED_ENV))
+        return {"state": "ok", "elapsed_s": 0}
+
+    monkeypatch.setattr(push_all, "refresh_lific_archive", lambda _repo: None)
+    monkeypatch.setattr(push_all, "data_config_paths_ratchet", arrive)
+    monkeypatch.setattr(push_all, "remote_objection", lambda *_a, **_k: None)
+    monkeypatch.setattr(push_all, "ahead_behind", lambda *_a, **_k: (1, 0))
+    monkeypatch.setattr(push_all, "data_write_dir", lambda _name: tmp_path)
+    monkeypatch.setattr(push_all, "log_denial", lambda **_: None)
+    monkeypatch.setattr(push_all, "supervised_push", record)
+    try:
+        push_all.push_repo("DATA", repo, "ZZQX backup", True, False, {})
+        status = 0
+    except SystemExit as exc:
+        status = int(exc.code or 0)
+    assert status == expected
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    committed = _git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.split()
+    assert ("late.txt" in committed) == (late != "nothing"), (
+        "the late file must be inside the commit, or no case here tests the window")
+    if expected == REFUSED:
+        assert pushed == [], "a commit holding an unread credential reached the push"
+    else:
+        assert pushed == [head], "the push must name exactly the commit it sends as scanned"
+
+
+def test_a_data_root_naming_the_engine_checkout_switches_no_wall_off(
+        push_all, tmp_path, monkeypatch):
+    """FAILURE A (HOS-548): `HEADING_OS_DATA` naming the engine must not unwall its push.
+
+    Three places took "data root equals engine" as the single-repository mode
+    and stepped aside: `main`, the hook entry `pre_push_scan`, and the remote
+    wall. Each is driven here in both directions over invented roots; the push
+    and the two engine walls are recorders. MEASURED 2026-12-08 against the code
+    before the fix: `main` attempted one push with the engine walls off,
+    `pre_push_scan` returned 0 without running either engine wall, and
+    `remote_objection` had no objection to another repository pushing to the
+    engine's remote.
+    """
+    from scripts.utils import git_push
+
+    engine = _throwaway_repo(tmp_path, "zzqx-engine")
+    for rel in ("config/engine-allowlist.yaml", "scripts/utils/engine_guard.py"):
+        (engine / rel).parent.mkdir(parents=True, exist_ok=True)
+        (engine / rel).write_text("# ZZQX invented marker\n", encoding="utf-8")
+    _git(engine, "add", "-A")
+    assert _git(engine, "commit", "-q", "-m", "markers").returncode == 0
+    elsewhere = tmp_path / "zzqx-data"
+    elsewhere.mkdir()
+    monkeypatch.setattr(push_all, "log_denial", lambda **_: None)
+
+    def status_of(call) -> int:
+        try:
+            call()
+        except SystemExit as exc:
+            return int(exc.code or 0)
+        return 0
+
+    # 1. `main`: refused before any push is attempted; honest roots still reach both.
+    attempts: list[tuple[str, bool]] = []
+    monkeypatch.setattr(push_all, "require_main_clone", lambda _file: None)
+    monkeypatch.setattr(push_all, "gh_token", lambda: None)
+    monkeypatch.setattr(push_all, "get_workspace_root", lambda: engine)
+    monkeypatch.setattr(push_all, "push_repo", lambda name, *_a, **kw: attempts.append(
+        (name, bool(kw.get("is_engine")))))
+    monkeypatch.setattr(sys, "argv", ["push-all.py", "--dry-run", "--no-commit", "--no-notify"])
+    monkeypatch.setattr(push_all, "get_data_root", lambda: engine)
+    assert status_of(push_all.main) == REFUSED
+    assert attempts == []
+    monkeypatch.setattr(push_all, "get_data_root", lambda: elsewhere)
+    assert status_of(push_all.main) == 0
+    assert attempts == [("DATA", False), ("ENGINE", True)]
+
+    # 2. The hook entry: refused, and with honest roots both engine walls run.
+    walls: list[str] = []
+    monkeypatch.setattr(push_all, "engine_clean_scan", lambda _repo: walls.append("routing"))
+    monkeypatch.setattr(push_all, "engine_content_scan",
+                        lambda *_a, **_k: walls.append("real-names"))
+    head = _git(engine, "rev-parse", "HEAD").stdout.strip()
+    line = f"refs/heads/main {head} refs/heads/main {'0' * 40}\n"
+    monkeypatch.setattr(push_all, "get_data_root", lambda: engine)
+    assert status_of(lambda: push_all.pre_push_scan("engine", engine, line, {})) == REFUSED
+    assert walls == []
+    monkeypatch.setattr(push_all, "get_data_root", lambda: elsewhere)
+    assert status_of(lambda: push_all.pre_push_scan("engine", engine, line, {})) == 0
+    assert walls == ["routing", "real-names"]
+
+    # 3. The remote wall: another repository is judged against the engine's remote.
+    engine_url = "https://example.invalid/zzqx-org/zzqx-engine.git"  # invented
+    _git(engine, "remote", "add", "origin", engine_url)
+    other = tmp_path / "zzqx-other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "remote", "add", "origin", engine_url)
+    monkeypatch.setattr(git_push, "get_workspace_root", lambda: engine)
+    monkeypatch.setattr(git_push, "get_data_root", lambda: engine)
+    monkeypatch.setattr(git_push, "_gh_visibility", lambda normalized, token=None: None)
+    monkeypatch.setattr(git_push, "_VIS_CACHE", {})
+    assert "ENGINE remote" in (git_push.remote_objection(other) or "")
+    _git(other, "remote", "set-url", "origin", "https://example.invalid/zzqx-org/zzqx-private.git")
+    assert git_push.remote_objection(other) is None
+
+
+def test_a_push_with_no_origin_main_scans_the_whole_history(push_all, tmp_path):
+    """FAILURE A (HOS-548): with no `origin/main` the push carries every commit.
+
+    The history pass returned an empty list for that state, so a credential
+    committed and then wiped from disk left unread on a first push. MEASURED
+    2026-12-08 against the code before the fix: the planted repository below was
+    allowed (status 0). The honest repository goes red if the wall starts
+    refusing every first push.
+    """
+    planted = _throwaway_repo(tmp_path, "first-push-planted")
+    _git(planted, "update-ref", "-d", "refs/remotes/origin/main")
+    assert _git(planted, "rev-parse", "--verify", "-q", "origin/main").returncode != 0
+    _commit_then_wipe(planted)
+    assert _scan(push_all, planted) == REFUSED
+
+    honest = _throwaway_repo(tmp_path, "first-push-honest")
+    _git(honest, "update-ref", "-d", "refs/remotes/origin/main")
+    (honest / "notes.md").write_text("ZZQX ordinary content\n", encoding="utf-8")
+    _git(honest, "add", "-A")
+    assert _git(honest, "commit", "-q", "-m", "honest").returncode == 0
+    assert _scan(push_all, honest) == 0
+
+
+# ---------------------------------------------------------------------------
+# HOS-619: the operator's word, checked where the push happens
+# ---------------------------------------------------------------------------
+
+#: The spellings the release gate cannot read with certainty, each run by bash
+#: from the throwaway work repository. git runs the pre-push hook for all four.
+_PUSH_SPELLINGS = (
+    "git push -q origin main",
+    "G=git; $G push -q origin main",
+    "bash <<'ZZQX'\ngit push -q origin main\nZZQX",
+    "eval 'git push -q origin main'",
+)
+
+
+def _stand_in_operator_word(work: Path) -> None:
+    """`scripts/utils/operator_word.py` in a throwaway checkout, running the real one.
+
+    The engine hook resolves it under the pushed checkout, like the scan.
+    """
+    utils = work / "scripts" / "utils"
+    utils.mkdir(parents=True, exist_ok=True)
+    real = ROOT / "scripts" / "utils" / "operator_word.py"
+    (utils / "operator_word.py").write_text(
+        f"import runpy\nrunpy.run_path({str(real)!r}, run_name='__main__')\n", encoding="utf-8")
+
+
+def _commit_note(work: Path, text: str) -> str:
+    (work / "notes.md").write_text(text, encoding="utf-8")
+    _git(work, "add", "notes.md")
+    _git(work, "commit", "-q", "-m", "note")
+    return _git(work, "rev-parse", "HEAD").stdout.strip()
+
+
+def _detached_push(work: Path, env: dict, tmp_path: Path) -> int:
+    """A push with the session variables gone and no Claude Code ancestor.
+
+    `setsid -f` forks and its parent exits, so the push is reparented away from
+    this process tree (MEASURED 2026-12-15: to `systemd`), which is what a push
+    from the operator's own terminal looks like to the hook.
+
+    The detached shell is a session leader, so its pid is its process group.
+    It writes that pid and then waits for a go file; the push starts only once
+    the test has read the group back, and a `finally` kills the group and
+    waits for it to be gone, so nothing outlives the test. A group that cannot
+    be recorded fails the setup and the push never starts: the shell gives up
+    on its own after 30 s without the go file (HOS-619 review rounds 1 and 2).
+    """
+    tag = uuid.uuid4()
+    rc, pidfile, go = (tmp_path / f"detached-{tag}.{ext}" for ext in ("rc", "pid", "go"))
+    clean = {k: v for k, v in env.items()
+             if k not in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR")}
+    script = ('echo $$ > "$2"; i=0; while [ ! -e "$3" ]; do i=$((i+1)); '
+              '[ "$i" -gt 600 ] && exit 99; sleep 0.05; done; '
+              + _PUSH_SPELLINGS[0] + ' >/dev/null 2>&1; echo $? > "$1"')
+    subprocess.run(["setsid", "-f", "sh", "-c", script, "sh", str(rc), str(pidfile), str(go)],
+                   cwd=str(work), env=clean, check=True, timeout=30)
+    deadline = time.monotonic() + 30
+    while not pidfile.is_file() or not pidfile.read_text().strip().isdigit():
+        if time.monotonic() > deadline:
+            pytest.fail("setup: the detached shell's process group was not recorded; "
+                        "the push was not started")
+        time.sleep(0.05)
+    group = int(pidfile.read_text().strip())
+    try:
+        go.touch()
+        deadline = time.monotonic() + 120
+        while not rc.is_file() or not rc.read_text().strip():
+            if time.monotonic() > deadline:
+                pytest.fail("the detached push did not finish in 120 s")
+            time.sleep(0.1)
+        return int(rc.read_text().strip())
+    finally:
+        _signal_group(group, signal.SIGKILL)
+        deadline = time.monotonic() + 30
+        while _signal_group(group, 0):
+            if time.monotonic() > deadline:
+                pytest.fail(f"the detached push group {group} outlived the test")
+            time.sleep(0.05)
+
+
+def _signal_group(group: int, sig: int) -> bool:
+    """Signal a process group; False when the group no longer exists."""
+    try:
+        os.killpg(group, sig)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_push_from_a_claude_session_needs_the_operators_word_whatever_its_spelling(tmp_path):
+    """FAILURE A (HOS-619): the last wall before the wire reads the operator's word.
+
+    Driven by real pushes to bare remotes under `tmp_path`, through the real
+    data hook and the real engine hook. From a Claude Code session whose latest
+    operator prompt does not ask for a push, every spelling in
+    `_PUSH_SPELLINGS` is refused and the remote does not move; so is a push
+    from a session whose transcript cannot be read. The same push passes with
+    the word in the prompt, and outside a session. MEASURED 2026-12-15 against
+    main (128c72ac) hooks: the first no-word push reached its remote, exit 0,
+    because neither hook read the operator's word.
+    """
+    no_word = _claude_env(tmp_path, "fix the typo in the notes")
+    unreadable = _claude_env(tmp_path, None)
+    assert len(_PUSH_SPELLINGS) == 4
+    for n, spelling in enumerate(_PUSH_SPELLINGS):
+        for label, env in (("no word", no_word), ("no transcript", unreadable)):
+            work, remote = _pushable_pair(tmp_path, f"word-{n}-{label.replace(' ', '-')}")
+            _arm_data_hook(work)
+            before = _remote_main(remote)
+            _commit_note(work, f"ZZQX {n}\n")
+            run = subprocess.run(["bash", "-c", spelling], cwd=str(work), env=env,
+                                 capture_output=True, text=True, timeout=120)
+            assert run.returncode != 0, f"{spelling!r} ({label}) was not refused"
+            assert _remote_main(remote) == before, f"{spelling!r} ({label}) moved the remote"
+
+    engine, engine_remote = _pushable_pair(tmp_path, "word-engine")
+    _stand_in_operator_word(engine)
+    scan = tmp_path / "engine-scan-ran.txt"
+    (engine / "scripts" / "push-all.py").write_text(
+        f"open({str(scan)!r}, 'w').write('ran')\n", encoding="utf-8")
+    (engine / "scripts" / "run-tests.py").write_text("", encoding="utf-8")
+    hook = engine / ".git" / "hooks"
+    hook.mkdir(parents=True, exist_ok=True)
+    (hook / "pre-push").write_text(
+        (ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8"), encoding="utf-8")
+    (hook / "pre-push").chmod(0o755)
+    before = _remote_main(engine_remote)
+    head = _commit_note(engine, "ZZQX engine\n")
+    assert _git(engine, "push", "-q", "origin", "main", env=no_word).returncode != 0
+    assert _remote_main(engine_remote) == before and not scan.exists()
+    assert _git(engine, "push", "-q", "origin", "main",
+                env=_claude_env(tmp_path, "push it")).returncode == 0
+    assert _remote_main(engine_remote) == head
+
+    worded, worded_remote = _pushable_pair(tmp_path, "word-given")
+    _arm_data_hook(worded)
+    head = _commit_note(worded, "ZZQX worded\n")
+    run = subprocess.run(["bash", "-c", _PUSH_SPELLINGS[1]], cwd=str(worded),
+                         env=_claude_env(tmp_path, "запушь это"), capture_output=True,
+                         text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _remote_main(worded_remote) == head
+
+    outside, outside_remote = _pushable_pair(tmp_path, "word-outside")
+    _arm_data_hook(outside)
+    head = _commit_note(outside, "ZZQX outside\n")
+    assert _detached_push(outside, no_word, tmp_path) == 0
+    assert _remote_main(outside_remote) == head
+
+
+def test_an_operators_own_bang_push_is_his_word_and_nothing_else_is(tmp_path):
+    """FAILURE A (HOS-619): `! <push>` typed by the operator releases that push.
+
+    Real pushes through the real data hook to bare remotes under `tmp_path`.
+    The session's typed prompt asks for nothing. Its newest entry being his
+    `! .venv/bin/python scripts/push-all.py` lets the push through; a newest
+    `! ls` does not, and neither does a push entry the model has acted after.
+    MEASURED 2026-12-15 on this branch before the `!` reader: the bang push was
+    refused like the others.
+    """
+    cases = (("bang push", _bang_env(tmp_path, ".venv/bin/python scripts/push-all.py"), True),
+             ("bang ls", _bang_env(tmp_path, "ls"), False),
+             ("model after", _bang_env(tmp_path, "git push", then_model=True), False))
+    for label, env, passes in cases:
+        work, remote = _pushable_pair(tmp_path, f"bang-{label.replace(' ', '-')}")
+        _arm_data_hook(work)
+        before = _remote_main(remote)
+        head = _commit_note(work, f"ZZQX {label}\n")
+        run = _git(work, "push", "-q", "origin", "main", env=env)
+        if passes:
+            assert run.returncode == 0, run.stdout + run.stderr
+            assert _remote_main(remote) == head
+        else:
+            assert run.returncode != 0, f"{label} was not refused"
+            assert _remote_main(remote) == before, f"{label} moved the remote"
+
+
+def test_an_older_word_never_answers_for_a_newer_prompt(tmp_path):
+    """FAILURE A (HOS-619 review rounds 1 and 2): the reader the gate and the hooks share.
+
+    Through `authorise`, the call the hooks and the send scripts make. Refused:
+    a newer, complete `last-prompt` ("fix the typo") whose typed record is not
+    on file yet, after an older pair that asked for a push; a newest prompt
+    record that cannot be read, after the same pair; and a session id with
+    `CLAUDECODE` unset and no ancestor, whose transcript cannot be found.
+    Still allowed: a cut `last-prompt` confirming its longer typed record.
+    MEASURED 2026-12-15 on 7032a6c4: all three refusals were allowed.
+
+    Round 2, one rule for every line after the pair: a line torn anywhere and
+    a `last-prompt` that cannot be read refuse, while a complete line after
+    the pair still lets it answer; and `CLAUDECODE` or the session id set to
+    the empty string still marks a session. MEASURED 2026-12-15 on 8d344815:
+    the torn line, the unreadable `last-prompt` and both empty variables were
+    allowed.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_operator_word_probe", ROOT / "scripts" / "utils" / "operator_word.py")
+    word = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(word)
+    pair = [{"type": "user", "promptSource": "typed",
+             "message": {"role": "user", "content": "fix the typo and push it"}},
+            {"type": "last-prompt", "lastPrompt": "fix the typo and push it"}]
+    long_prompt = "x " * 120 + "and push it"
+    cases = (
+        ("newer complete prompt", pair + [{"type": "last-prompt", "lastPrompt": "fix the typo"}], False),
+        ("torn newest prompt", pair + ['{"type": "user", "promptSource": "typ'], False),
+        ("malformed newest prompt", pair + [{"type": "user", "promptSource": 5,
+                                             "message": {"role": "user", "content": "x"}}], False),
+        ("cut confirms its record", [{"type": "user", "promptSource": "typed",
+                                      "message": {"role": "user", "content": long_prompt}},
+                                     {"type": "last-prompt", "lastPrompt": long_prompt[:200] + "…"}], True),
+        ("torn line after the pair", pair + ['{"type": "assistant", "mess',
+                                             {"type": "assistant", "message": {}}], False),
+        ("unreadable last-prompt", pair + [{"type": "last-prompt", "lastPrompt": 7}], False),
+        ("complete line after the pair", pair + [{"type": "assistant", "message": {}}], True),
+    )
+    for label, records, allowed in cases:
+        env = _claude_env(tmp_path, "unused")
+        transcript = next(Path(env["CLAUDE_CONFIG_DIR"]).glob("projects/*/*.jsonl"))
+        transcript.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n"
+                                      for r in records), encoding="utf-8")
+        ok, why = word.authorise("push", env=env, ancestor=None)
+        assert ok is allowed, f"{label}: {why}"
+    stray = {"CLAUDE_CODE_SESSION_ID": str(uuid.uuid4()),
+             "CLAUDE_CONFIG_DIR": str(tmp_path / "no-such-home")}
+    ok, why = word.authorise("push", env=stray, ancestor=None)
+    assert ok is False, why
+    for empty in ({"CLAUDECODE": ""}, {"CLAUDE_CODE_SESSION_ID": ""}):
+        ok, why = word.authorise("push", env=empty, ancestor=None)
+        assert ok is False, f"{empty}: {why}"
+
+
+def test_send_email_from_a_claude_session_needs_the_operators_word(tmp_path):
+    """FAILURE A (HOS-619): the send paths refuse a send nobody asked for.
+
+    `send-email.py` checks the word before it reads its input or connects, and
+    exits 4 when refused. With the word it goes on to the next check, the
+    guard that refuses any send from inside a test (exit 3), so no message can
+    leave in either half. MEASURED 2026-12-15 against main (128c72ac): the
+    no-word run exited 3 at the test guard, with no check of the word first.
+
+    `gmail-send.py send` exits 4 without the word before its `.env`, its
+    selector check or any Gmail call; with the word, and with no selector, it
+    reaches the selector check (exit 2), which is still before authentication.
+    MEASURED 2026-12-15 before the check: the no-word run exited 2.
+    """
+    gmail = [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "gmail-send.py"), "send"]
+    for extra in ((), ("--draft-id", "r-zzqx-probe")):
+        refused = subprocess.run([*gmail, *extra], env=_claude_env(tmp_path, "fix the typo"),
+                                 cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        assert refused.returncode == 4, refused.stdout + refused.stderr
+    worded = subprocess.run(gmail, env=_claude_env(tmp_path, "send it"), cwd=str(ROOT),
+                            capture_output=True, text=True, timeout=120)
+    assert worded.returncode == 2, worded.stdout + worded.stderr
+    argv = [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "send-email.py"),
+            "--to", "probe@example.invalid", "--subject", "ZZQX", "--body", "ZZQX"]
+    refused = subprocess.run(argv, env=_claude_env(tmp_path, "fix the typo"), cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=120)
+    assert refused.returncode == 4, refused.stdout + refused.stderr
+    worded = subprocess.run(argv, env=_claude_env(tmp_path, "send it"), cwd=str(ROOT),
+                            capture_output=True, text=True, timeout=120)
+    assert worded.returncode == 3, worded.stdout + worded.stderr
+
+
+def test_a_tag_is_pushed_only_when_its_commit_is_on_main_and_its_message_is_clean(
+        push_all, tmp_path, monkeypatch, capsys):
+    """FAILURE A (HOS-624): a tag push is judged by its commit and its own bytes.
+
+    A tag sends no new commit when the commit it names is already on the
+    remote's main, so it is accepted then, and an annotated tag's message, the
+    only new content it carries, meets the same walls. Driven by real
+    `git push` through the versioned data hook to a scratch bare remote, and
+    by the engine entry for the real-entity wall. MEASURED 2026-12-15 against
+    main (93966f18): all three accept rows were refused, "the pre-push content
+    scan covers the checked-out branch only".
+    """
+    word = _claude_env(tmp_path, "push it")
+    work, remote = _pushable_pair(tmp_path, "tags")
+    _arm_data_hook(work)
+
+    def send(*refs: str) -> subprocess.CompletedProcess:
+        return _git(work, "push", "-q", "origin", *refs, env=word)
+
+    def on_remote(ref: str) -> bool:
+        return _git(remote, "rev-parse", "-q", "--verify", ref).returncode == 0
+
+    _git(work, "tag", "-a", "v1.0.0", "-m", "ZZQX release one")
+    _git(work, "tag", "v1.0.1")
+    _git(work, "tag", "-a", "v2.0.0", "-m", "ZZQX release two")
+    _git(work, "tag", "-a", "v3.0.0", "-m", "ZZQX release three")
+    for refs in (("v1.0.0",), ("v1.0.1",), ("v2.0.0", "v3.0.0")):
+        sent = send(*refs)
+        assert sent.returncode == 0, sent.stdout + sent.stderr
+        assert all(on_remote(f"refs/tags/{r}") for r in refs), refs
+
+    _git(work, "tag", "-a", "v9.0.1", "-m", _planted_line())
+    _git(work, "tag", "-a", "v9.0.2", "v1.0.0", "-m", "ZZQX tag of a tag")
+    (work / "notes.md").write_text("ZZQX not on the remote\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "ahead of the remote")
+    _git(work, "tag", "v9.0.3")
+    _git(work, "tag", "zzqx-name", "HEAD~1")
+    _git(work, "branch", "side", "HEAD~1")
+    # A replace ref must not let the check read other bytes than the wire carries.
+    _git(work, "tag", "-a", "v9.0.4", "HEAD~1", "-m", _planted_line())
+    _git(work, "replace", _git(work, "rev-parse", "v9.0.4").stdout.strip(),
+         _git(work, "rev-parse", "v1.0.0").stdout.strip())
+    # A hand-built tag object with a repeated header is refused, not interpreted.
+    base = _git(work, "rev-parse", "HEAD~1").stdout.strip()
+    body = (f"object {base}\ntype commit\ntag v9.0.5\ntagger ZZQX <probe@example.invalid> 0 +0000\n"
+            f"object {base}\ntype commit\n\nZZQX repeated header\n")
+    twice = subprocess.run(["git", "hash-object", "-t", "tag", "-w", "--literally", "--stdin"],
+                           cwd=str(work), input=body, capture_output=True, text=True,
+                           env=git_child_env()).stdout.strip()
+    _git(work, "update-ref", "refs/tags/v9.0.5", twice)
+    for refs in (("v9.0.3",), ("v9.0.1",), ("v9.0.2",), ("side",), ("v9.0.4",), ("v9.0.5",),
+                 ("v9.0.3:refs/heads/mixed",), ("main:refs/tags/mixed",), ("zzqx-name",),
+                 ("v1.0.0:refs/tags/v8.0.0",)):
+        refused = send(*refs)
+        assert refused.returncode != 0, (refs, refused.stdout + refused.stderr)
+        assert not any(on_remote(r) for r in (f"refs/tags/{refs[0]}", "refs/heads/side",
+                                              "refs/heads/mixed", "refs/tags/mixed",
+                                              "refs/tags/v8.0.0"))
+
+    # The engine's real-entity wall reads the message too, in both directions.
+    elsewhere = tmp_path / "zzqx-data"
+    elsewhere.mkdir()
+    monkeypatch.setattr(push_all, "get_data_root", lambda: elsewhere)
+    monkeypatch.setattr(push_all, "log_denial", lambda **_: None)
+
+    class _Denylist:
+        degraded, tokens = False, {"zzqx-realname": "people"}
+
+        @staticmethod
+        def scan_text(text):
+            return [(1, "zzqx-realname", "people")] if "zzqx-realname" in text else []
+
+    monkeypatch.setattr(push_all, "build_denylist", lambda _root: _Denylist())
+    _git(work, "tag", "-a", "v9.0.6", "HEAD~1", "-m", "ZZQX for zzqx-realname")
+
+    def engine_scan(tag: str, remote_name: str = "origin") -> int:
+        sha = _git(work, "rev-parse", f"refs/tags/{tag}").stdout.strip()
+        line = f"refs/tags/{tag} {sha} refs/tags/{tag} {'0' * 40}\n"
+        try:
+            push_all.pre_push_scan("engine", work, line, {}, remote=remote_name)
+        except SystemExit as exc:
+            return int(exc.code or 0)
+        return 0
+
+    assert engine_scan("v1.0.0") == 0
+    assert engine_scan("v9.0.6") == REFUSED
+    assert engine_scan("v1.0.0", remote_name="") == REFUSED
+    # A remote given as a URL is never printed, as it can carry a token.
+    capsys.readouterr()
+    assert engine_scan("v1.0.0", remote_name="https://zzqx-token@example.invalid/r") == REFUSED
+    assert "zzqx-token" not in "".join(capsys.readouterr())
+    # A denylist that cannot be built refuses a tag rather than passing it unread.
+    monkeypatch.setattr(_Denylist, "degraded", True)
+    assert engine_scan("v1.0.0") == REFUSED
+    monkeypatch.setattr(_Denylist, "degraded", False)
+    # A graft that makes an unscanned commit look like an ancestor of main refuses.
+    orphan = _git(work, "commit-tree", "HEAD^{tree}", "-m", "ZZQX unscanned").stdout.strip()
+    _git(work, "tag", "v9.0.7", orphan)
+    grafts = work / ".git" / "info" / "grafts"
+    grafts.parent.mkdir(exist_ok=True)
+    grafts.write_text(_git(work, "rev-parse", "origin/main").stdout.strip() + f" {orphan}\n")
+    assert engine_scan("v9.0.7") == REFUSED
+    grafts.unlink()
+    # A missing tracking ref refuses, even with another ref of that spelling.
+    _git(work, "update-ref", "-d", "refs/remotes/origin/main")
+    assert engine_scan("v1.0.0") == REFUSED
+    _git(work, "tag", "refs/remotes/origin/main", "HEAD")
+    assert engine_scan("v1.0.0") == REFUSED

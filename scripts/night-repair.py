@@ -2,10 +2,10 @@
 """The night batch: approve open findings by day, repair them while nobody works.
 
 Usage:
-    python scripts/night-repair.py --status
-    python scripts/night-repair.py --approve            # everything open
-    python scripts/night-repair.py --approve --max-minutes 180
-    python scripts/night-repair.py --run                # started by hand
+    .venv/bin/python scripts/night-repair.py --status
+    .venv/bin/python scripts/night-repair.py --approve            # everything open
+    .venv/bin/python scripts/night-repair.py --approve --max-minutes 180
+    .venv/bin/python scripts/night-repair.py --run                # started by hand
 
 What runs at night, and what cannot
 -----------------------------------
@@ -66,12 +66,63 @@ from scripts.utils.colors import BOLD, CYAN, GRAY, GREEN, RED, RESET, YELLOW  # 
 from scripts.utils.checkpoint_autonomy import UNATTENDED_STANDING_INSTRUCTION  # noqa: E402
 from scripts.utils.checkpoint_paths import state_root  # noqa: E402
 from scripts.utils.claude_child import claude_child_env  # noqa: E402
-from scripts.utils.workspace import get_default_tz, get_workspace_root  # noqa: E402
+from scripts.utils.clone_guard import require_main_clone  # noqa: E402
+from scripts.utils.workspace import get_default_tz, get_workspace_root, load_env  # noqa: E402
 
 ROOT = get_workspace_root()
-BATCH_PATH = state_root(ROOT) / "night-batch.json"
-LOG_DIR = state_root(ROOT) / "night-repair"
-HOLD_PATH = ROOT / "config" / "automation-hold.json"
+
+
+# Functions, not constants: state_root resolves the data root, and at import
+# .env is not loaded yet, so with HEADING_OS_DATA only there the batch and the
+# logs landed under the default root while the ledger was read from the .env
+# one (HOS-595 review, round 28). main() loads .env before either is called.
+def batch_path() -> Path:
+    return state_root(ROOT) / "night-batch.json"
+
+
+def log_dir() -> Path:
+    return state_root(ROOT) / "night-repair"
+
+
+def hold_path() -> Path:
+    """The operator's dated freeze file, in THIS script's checkout.
+
+    The one resolver of it, read through `held_in_either` by `--run` here and
+    by `held_today` of scripts/audit-rotation.py. Derived from this file's
+    location, never ROOT: ROOT follows WORKSPACE_ROOT, which a copied .env can
+    point at another tree (HOS-595 review). ROOT's own freeze is read beside
+    it, never instead of it (round 24).
+    """
+    return Path(__file__).resolve().parent.parent / "config" / "automation-hold.json"
+
+
+def held_in_either(today: str) -> str | None:
+    """Why nothing may run today, from EITHER tree's freeze, or None.
+
+    The freeze of this script's checkout (`hold_path`) and the freeze of ROOT,
+    which follows WORKSPACE_ROOT: from a yard pointed at HELM the two differ,
+    and reading only the checkout's file started a session in a frozen HELM
+    (HOS-595 review, round 24). Shared with `held_today` of
+    scripts/audit-rotation.py, whose `--notify` may still run with the two
+    apart. `--run` and `--approve` here no longer can: round 24's choice that
+    a WORKSPACE_ROOT set on purpose still runs when neither tree is frozen is
+    replaced by `_require_own_helm`, which refuses both unless this script runs
+    from the main clone and ROOT is its own checkout (round 25), so for them
+    the two files are one.
+    """
+    own = hold_path()
+    reason = hold_reason(own, today)
+    if reason:
+        return reason
+    # ROOT's file is judged on its own every time, never skipped as "the same
+    # file": a looping link raised out of resolve() (HOS-602 #1), and a
+    # dangling link at ROOT's freeze to the absent own file resolved equal to
+    # it, so ROOT's link was never judged (HOS-602 review 1:1). When the two
+    # are one file, the second read answers as the first did.
+    other = ROOT / "config" / "automation-hold.json"
+    reason = hold_reason(other, today)
+    return f"{reason} (the freeze of {ROOT}, the tree this run works on)" if reason else None
+
 
 # The session's own budget. A night is long, but not unbounded, and a run that
 # never returns is a run nobody notices failed.
@@ -97,6 +148,10 @@ def _now() -> str:
     return datetime.now(get_default_tz()).isoformat(timespec="seconds")
 
 
+# The one spelling of `hold_until` that `hold_reason` accepts.
+_HOLD_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
 def hold_reason(path: Path, today: str) -> str | None:
     """Why nothing may run today, or None when the freeze has lapsed.
 
@@ -110,18 +165,49 @@ def hold_reason(path: Path, today: str) -> str | None:
     state that means "no freeze", because absent is the only one that carries
     the operator's intent; a corrupt file carries no intent at all and the safe
     reading of no intent is to do nothing.
+
+    `hold_until` is a date written YYYY-MM-DD and nothing else; a date in any
+    other spelling, or one that is not a real day, holds and names itself. The
+    freeze lapses on that day: `today`, which both callers give as YYYY-MM-DD,
+    is compared with it as text.
     """
-    if not path.exists():
+    # HOS-540: one handler over the look and the read, and wider than it was.
+    # It caught OSError and json.JSONDecodeError only, and the look stood
+    # outside it, so a file that is not UTF-8, a number too long to convert,
+    # nesting deeper than the parser goes, and a folder that cannot be
+    # searched each ended both callers in a traceback where they print HELD.
+    # ValueError holds the JSON error, the decoding error and the number.
+    # The look is os.lstat, not exists: exists follows the link, so a dangling
+    # or a looping link read as "no freeze" (HOS-602 #1); and not lexists,
+    # which answers False on a PermissionError of the folder (HOS-602 review
+    # 1:2). Only FileNotFoundError is absent; any other OSError holds below.
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        return f"the hold file cannot be read ({exc}); refusing rather than guessing"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return f"the hold file is unreadable ({exc}); refusing rather than guessing"
     if not isinstance(data, dict):
         return "the hold file is malformed; refusing rather than guessing"
     until = data.get("hold_until")
     if not isinstance(until, str) or not until:
         return "the hold file names no date; refusing rather than guessing"
+    # The comparison below is of text, so it is only right between two dates
+    # written YYYY-MM-DD. Any other spelling HOLDS and says why (HOS-535: a date
+    # written day first compared as earlier than every day of the year, and the
+    # freeze lapsed without a word).
+    if not _HOLD_DATE.fullmatch(until):
+        return (f"the hold file's date {until!r} is not written as YYYY-MM-DD; "
+                "refusing rather than guessing")
+    try:
+        datetime.strptime(until, "%Y-%m-%d")  # noqa: DTZ007 - checks the day exists; no time is compared
+    except ValueError:
+        return (f"the hold file's date {until!r} is not a real date; "
+                "refusing rather than guessing")
     if today >= until:
         return None
     return (f"held until {until} ({data.get('reason') or 'no reason recorded'}); "
@@ -311,7 +397,7 @@ def cmd_approve(max_minutes: int | None) -> int:
         return 0
 
     batch = build_batch(findings, max_minutes)
-    save_batch(BATCH_PATH, batch)
+    save_batch(batch_path(), batch)
     print(f"{GREEN}approved{RESET} {len(batch['items'])} item(s), "
           f"{batch['estimated_minutes']}m estimated")
     for item in batch["items"]:
@@ -322,12 +408,12 @@ def cmd_approve(max_minutes: int | None) -> int:
 
 
 def cmd_run(timeout_s: int) -> int:
-    held = hold_reason(HOLD_PATH, _now()[:10])
+    held = held_in_either(_now()[:10])
     if held:
         print(f"{YELLOW}HELD{RESET} {held}", file=sys.stderr)
         return 0
 
-    batch = load_batch(BATCH_PATH)
+    batch = load_batch(batch_path())
     if not is_pending(batch):
         print(f"{GRAY}no approved batch pending; nothing to do{RESET}")
         return 0
@@ -342,15 +428,16 @@ def cmd_run(timeout_s: int) -> int:
     # fire then finds nothing pending, rather than repeating a half-done pass
     # over a tree the first one already changed.
     batch["consumed_at"] = _now()
-    save_batch(BATCH_PATH, batch)
+    save_batch(batch_path(), batch)
 
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    logs = log_dir()
+    logs.mkdir(parents=True, exist_ok=True)
     date = _now()[:10]
-    log = LOG_DIR / f"{date}-session.log"
+    log = logs / f"{date}-session.log"
     session = str(uuid.uuid4())
     # Named by the session, so a second pass the same day, or a leftover file,
     # cannot hand this one lines it did not write.
-    report = LOG_DIR / f"{date}-{session[:8]}.md"
+    report = logs / f"{date}-{session[:8]}.md"
     deadline = time.monotonic() + timeout_s
 
     print(f"{BOLD}starting the night pass{RESET}  {len(batch['items'])} item(s)")
@@ -416,7 +503,42 @@ def cmd_run(timeout_s: int) -> int:
     return 0 if proc.returncode == 0 and not still_open else 1
 
 
+def _require_own_helm() -> None:
+    """Exit 2 unless this script runs from the main clone AND ROOT is that
+    clone, both as the process started and after .env was loaded.
+
+    `--run` consumes the batch under ROOT and starts a headless session that
+    edits ROOT; `--approve` writes that batch. A yard with WORKSPACE_ROOT at
+    HELM passed the main-clone guard of neither and, with no freeze in either
+    tree, consumed HELM's batch and started a session editing HELM from the
+    yard (HOS-595 review, round 25, failure B). This replaces round 24's choice
+    that a WORKSPACE_ROOT set on purpose still runs: it never does now. ROOT
+    is read at import, and a WORKSPACE_ROOT that only .env sets moves
+    `get_workspace_root()` after `load_env`, so both are compared.
+    """
+    require_main_clone(__file__)
+    own = Path(__file__).resolve().parent.parent
+    for label, root in (("WORKSPACE_ROOT as the process started", ROOT),
+                        ("WORKSPACE_ROOT after .env", get_workspace_root())):
+        if root.resolve() != own:
+            print(f"{RED}night-repair.py: {label} names {root}, not this script's own "
+                  f"checkout {own}; --run and --approve work only on the checkout they "
+                  f"run from. Unset WORKSPACE_ROOT, or run the script in that tree.{RESET}",
+                  file=sys.stderr)
+            sys.exit(2)
+
+
 def main() -> int:
+    # Before anything resolves a data root, as audit-rotation.py's main() does:
+    # `--approve` read the ledger through data_path without .env, so with
+    # HEADING_OS_DATA set only there `--notify` counted N open findings while
+    # `--approve` found none (HOS-595 review, round 25). load_env fills only
+    # what is absent. ValueError: a .env that is not UTF-8, or a NUL in a value.
+    try:
+        load_env()
+    except (OSError, ValueError) as exc:
+        print(f"{RED}cannot read .env: {exc}{RESET}", file=sys.stderr)
+        return 2
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--approve", action="store_true",
@@ -429,11 +551,13 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     args = ap.parse_args()
 
+    if args.approve or args.run:
+        _require_own_helm()
     if args.approve:
         return cmd_approve(args.max_minutes)
     if args.run:
         return cmd_run(args.timeout)
-    return cmd_status(load_batch(BATCH_PATH))
+    return cmd_status(load_batch(batch_path()))
 
 
 if __name__ == "__main__":

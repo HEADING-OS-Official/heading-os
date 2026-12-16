@@ -35,6 +35,31 @@ require_main_clone
 # Workspace root = directory containing this script's parent (i.e. scripts/../).
 WORKSPACE="$(cd "$(dirname "$0")/.." && pwd)"
 
+DEST_DIR="$HOME/.config/systemd/user"
+UNITS=(meeting-brief.service meeting-brief.timer meeting-offload.service meeting-offload.timer)
+
+if ! command -v systemctl >/dev/null 2>&1; then
+    echo "systemctl not found - systemd user units require systemd >= 226." >&2
+    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
+    echo "  [boot]" >&2
+    echo "  systemd=true" >&2
+    exit 5
+fi
+
+# Uninstall path: disable the timers, stop a run in flight, remove the units, then reload.
+if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
+    # The one checked uninstall (uninstall_units, scripts/lib/render-units.sh):
+    # the manager must answer, a failed disable removes nothing, and a failed
+    # step exits 1 instead of printing [ok] (HOS-595 review, round 25); the
+    # retired meeting-process units come after the second --: disabled and
+    # stopped, their files kept, as the installer keeps them and as the base
+    # uninstall did (round 28).
+    source "$(dirname "$0")/lib/render-units.sh"
+    uninstall_units "$DEST_DIR" meeting-brief.timer meeting-offload.timer -- meeting-brief.service meeting-offload.service -- meeting-process.timer meeting-process.service
+    echo "  [ok] meeting-brief.timer and meeting-offload.timer uninstalled."
+    exit 0
+fi
+
 # Interpreter for the unit's ExecStart=, resolved by the one owner:
 # explicit PYTHON wins, else the pinned .venv, else nothing.
 source "$(dirname "$0")/lib/resolve-python.sh"
@@ -49,30 +74,6 @@ fi
 TZ_VALUE="$(resolve_unit_tz "$WORKSPACE" "$PYTHON")"
 
 TEMPLATE_DIR="$WORKSPACE/scripts/templates/systemd"
-DEST_DIR="$HOME/.config/systemd/user"
-UNITS=(meeting-brief.service meeting-brief.timer meeting-offload.service meeting-offload.timer)
-
-if ! command -v systemctl >/dev/null 2>&1; then
-    echo "systemctl not found - systemd user units require systemd >= 226." >&2
-    echo "On WSL2 enable systemd via /etc/wsl.conf:" >&2
-    echo "  [boot]" >&2
-    echo "  systemd=true" >&2
-    exit 5
-fi
-
-# Uninstall path: disable the timers, stop a run in flight, remove the units, then reload.
-if [[ "${1:-}" == "--uninstall" || "${1:-}" == "uninstall" ]]; then
-    for name in meeting-brief meeting-offload meeting-process; do
-        systemctl --user disable --now "$name.timer" 2>/dev/null || true
-        systemctl --user stop "$name.service" 2>/dev/null || true
-    done
-    for unit in "${UNITS[@]}"; do
-        rm -f "$DEST_DIR/$unit"
-    done
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "  [ok] meeting-brief.timer and meeting-offload.timer uninstalled."
-    exit 0
-fi
 
 for unit in "${UNITS[@]}"; do
     if [[ ! -f "$TEMPLATE_DIR/$unit" ]]; then
@@ -88,29 +89,31 @@ for unit in "${UNITS[@]}"; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate both calendar expressions before enabling, rather than failing opaquely at enable.
-if ! systemd-analyze calendar "*-*-* 19:00:00 $TZ_VALUE" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression '*-*-* 19:00:00 $TZ_VALUE'" >&2
-    echo "       used by $DEST_DIR/meeting-brief.timer; fix it there, then re-run." >&2
-    exit 6
-fi
-if ! systemd-analyze calendar "*:0/15" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression '*:0/15'" >&2
-    echo "       used by $DEST_DIR/meeting-offload.timer; fix it there, then re-run." >&2
-    exit 6
-fi
-
 # Retire the laptop transcription timer (HOS-464). A running transcription is
 # never killed: the installer stops and asks for a re-run instead. Its unit
-# files stay in place.
+# files stay in place. Before the calendar checks, so a rejected calendar
+# cannot leave it running beside the timers that replace it.
 if [[ -f "$DEST_DIR/meeting-process.timer" ]]; then
     if systemctl --user is-active --quiet meeting-process.service; then
         echo "meeting-process.service is running; wait for it to finish, then re-run this installer" >&2
         exit 7
     fi
-    systemctl --user disable --now meeting-process.timer 2>/dev/null || true
+    # --no-reload: the new units are on disk and must not load before their
+    # calendars pass the check below.
+    # Checked: a failed disable stops the install with systemctl's answer
+    # instead of printing [ok] (HOS-595 review, round 28).
+    if ! retire_out="$(systemctl --user disable --no-reload --now meeting-process.timer 2>&1)"; then
+        echo "  [fail] systemctl --user disable --no-reload --now meeting-process.timer: $retire_out" >&2
+        echo "  Nothing was enabled; re-run once the timer can be disabled." >&2
+        exit 1
+    fi
     echo "  [ok] meeting-process.timer retired (disabled; its unit files are left in place)"
 fi
+
+# Check both rendered calendars before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps (both timers), and exits 6.
+calendar_or_advise "$DEST_DIR/meeting-brief.timer" "$TZ_VALUE" meeting-brief.timer meeting-offload.timer
+calendar_or_advise "$DEST_DIR/meeting-offload.timer" "$TZ_VALUE" meeting-brief.timer meeting-offload.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now meeting-brief.timer meeting-offload.timer

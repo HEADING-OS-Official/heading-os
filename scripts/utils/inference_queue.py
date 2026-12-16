@@ -137,9 +137,18 @@ CHAT_PATH = "/api/v1/chat/completions"
 
 # HTTP timeouts, seconds (HELM's decision under the approved plan, HOS-438).
 HEALTH_TIMEOUT = 10
-LOAD_TIMEOUT = 300
+# Raised from 300 to 900 under HOS-529. MEASURED 2026-12-08: after a machine
+# restart two loads of the main local model in a row each timed out at 300 s.
+# Warm loads of the same model were MEASURED 2026-12-07 at 78 s and 92 s. How
+# long a cold load needs was not measured: 900 is a choice, not a measurement.
+# A caller's timeout_s does not cut a load short; it is checked between requests.
+LOAD_TIMEOUT = 900
 UNLOAD_TIMEOUT = 60
-CHAT_TIMEOUT = 300
+# Raised from 300 to 900 under HOS-523. MEASURED 2026-12-07: a 20656-token
+# request to the main local model was answered in 404 s. The largest chronicle
+# input, about 35000 tokens, is estimated at about 700 s (an estimate, not a
+# measurement).
+CHAT_TIMEOUT = 900
 
 # ============================================================
 # Configuration
@@ -301,11 +310,10 @@ def _next_row(conn: sqlite3.Connection, model: str):
     ).fetchone()
 
 
-def _next_model(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute(
-        "SELECT model FROM requests WHERE state='queued' ORDER BY deadline, id LIMIT 1"
-    ).fetchone()
-    return row["model"] if row else None
+def _next_model(conn: sqlite3.Connection, skip: list[str] | tuple[str, ...] = ()) -> str | None:
+    """The model of the earliest queued row whose model is not in `skip`."""
+    rows = conn.execute("SELECT model FROM requests WHERE state='queued' ORDER BY deadline, id")
+    return next((row["model"] for row in rows if row["model"] not in skip), None)
 
 
 def status(conn: sqlite3.Connection) -> dict:
@@ -592,12 +600,28 @@ def drain(conn: sqlite3.Connection, server: Server) -> list[str]:
     """Serve every queued row, earliest deadline's model first, then run the idle sweep.
 
     A model stays loaded after its rows; loading the next model first unloads
-    it (`ensure_loaded`). Returns the models the sweep unloaded.
+    it (`ensure_loaded`). A model whose load fails (a failed health or unload
+    call before the load counts as one) is printed and skipped for the rest
+    of this pass: its rows stay queued, the rows of the other models are
+    served and the idle sweep runs. After the sweep ServerError is raised,
+    naming every such model, so the pass still ends non-zero (HOS-529).
+    Returns the models the sweep unloaded when every load succeeded.
     """
     recover_stale(conn)
-    while (model := _next_model(conn)) is not None:
-        serve_model(conn, server, model)
-    return unload_idle(conn, server)
+    failed: list[str] = []
+    while (model := _next_model(conn, failed)) is not None:
+        try:
+            serve_model(conn, server, model)
+        except ServerError as exc:
+            print(f"inference-queue: load of {model} failed: {exc}; its rows stay queued",
+                  file=sys.stderr)
+            failed.append(model)
+    unloaded = unload_idle(conn, server)
+    if failed:
+        if unloaded:
+            print(f"inference-queue: unloaded {', '.join(unloaded)}", file=sys.stderr)
+        raise ServerError(f"{len(failed)} model(s) could not be loaded: {', '.join(failed)}")
+    return unloaded
 
 
 # ============================================================

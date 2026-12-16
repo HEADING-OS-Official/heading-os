@@ -1,7 +1,7 @@
-<!-- version: 1.2.0 | last-updated: 2026-11-17 -->
+<!-- version: 1.3.0 | last-updated: 2026-12-07 -->
 # Prompt Refinement Protocol
 
-Last Updated: 2026-11-17
+Last Updated: 2026-12-07
 Last Verified: 2026-05-13
 
 Always-active rule: when Claude expands and confirms a request before acting, and when it acts at once.
@@ -10,7 +10,7 @@ Always-active rule: when Claude expands and confirms a request before acting, an
 
 Operator decision, 2026-09-27.
 
-Run the three phases, approval STOP included, when the request is ambiguous, multi-step, irreversible, or changes the shape of a task. Execute a direct, unambiguous request and answer an informational question at once, with no expansion and no stop. Either way the Phase 3 shape test decides whether a prompt file is written, and where it says yes, the file is written before the first action. This agrees with the clarify rule in `.claude/rules/voice.md`.
+Run the three phases, approval STOP included, when the request is ambiguous, multi-step, irreversible, or changes the shape of a task. Execute a direct, unambiguous request and answer an informational question at once, with no expansion and no stop. Either way the Phase 3 shape test decides whether a prompt file is written, and where it says yes, the file is written before the first action.
 
 ## Three-Phase Flow
 
@@ -28,7 +28,7 @@ Restate the request as a fully expanded, execution-ready prompt, opening with:
 - The spec block: one fenced `yaml` block in schema v1 (`scripts/utils/prompt_spec.py`), tier `minimal` for every task and `full` for a task that goes to a yard or changes code; every one of the operator's asks is an `asks` entry quoting his words; a routine task uses a preset instead. Open questions go in `open_questions`, and the flow stops while it is not empty.
 - Open questions: what is still undecided and would change the result, each answerable at the approval stop; only when there are some. An assumption is a gap you chose to fill; an open question is a gap you hand back.
 - Affected systems and people: only when the task touches something live, another repository, or another person
-- The measurable-execution block last, per `measurable-execution.md` (metric always; `/loop` and `/goal` proposals only on signal)
+- The Measure block last, per § The Measure block below (metric always; `/loop` and `/goal` proposals only on signal)
 
 ### Phase 2 - Clarify (only if needed)
 
@@ -72,6 +72,32 @@ Two operator-typed commands override the default judgement; each loads the skill
 
 - `/devil N`: N severity-tagged contrarian critique points (default 5, 1-10).
 - `/burst N`: the same content delivered N ways (default 3, range 2-5).
+
+## The Measure block
+
+The last part of every Phase 1 expansion: agree the metric that defines "done ideally" before the work, and assess whether the task fits the native harnesses `/goal` and `/loop`. It fires exactly when the expansion fires and inherits the escape valves below. Rendered in the operator's working language; the field labels are canonical English.
+
+- **Metrics (always).** The concrete, checkable signal that defines "done ideally": a test exit code, a count, a file that exists and passes the audit, a named deliverable state.
+- **Goal-fit (on signal only).** When the task has a verifiable end condition, propose it as a ready-to-paste `/goal <condition>`. The condition is the metric.
+- **Loop-fit (on signal only).** When the task is recurring or needs polling, propose `/loop [interval] <prompt>`.
+
+Surface Goal-fit and Loop-fit ONLY when the task language signals a fit; when neither helps, say so in one phrase rather than printing dead "no" lines.
+
+**The metric is agreed, not asserted.** When the operator supplies criteria, Claude adopts them. Otherwise Claude proposes the metric it judges right in the block and asks by what criteria "done" is measured; the operator accepts, sharpens or replaces it at the approval STOP. Subjective bars (voice, "good enough to send") are named as judgment calls or proxies, never dressed as hard metrics. **The metric is a floor, not the quality bar.** A passing metric or `/goal` never replaces the normal voice and humanisation pass before the work is called done.
+
+Plain text, real newlines, no markdown tables:
+
+    Measure:
+    - Metrics: <how "done ideally" is checked> · /loop and /goal add nothing here
+
+When a fit is signaled, surface only the relevant lines; both are proposals:
+
+    Measure:
+    - Goal: /goal <verifiable condition>   (proposed)
+    - Loop: /loop 30m <prompt>             (proposed)
+    - Metrics: <the criteria that decide the goal is met>
+
+An expansion that omits the block is a protocol miss. `/loop` and `/goal` are proposals only: the human launches them, never Claude autonomously (`lethal-trifecta.md`). For non-trivial code the metric seeds the test contract written at step 3 of a Canopus slice, which the operator's approval commit at step 4 carries; run `/create-plan` then `/canopus` then `/implement` there rather than duplicating the planning gate's heavy critique here. Changes to the Measure block require the operator's explicit approval.
 
 ## Escape Valves
 

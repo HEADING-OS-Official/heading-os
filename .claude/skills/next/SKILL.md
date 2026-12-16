@@ -1,13 +1,6 @@
 ---
 name: next
-description: >
-  State-aware "what's next" recommender. Reads what just happened (the session handoff
-  pointer, the newest output files, recent git commits, active business threads) plus the
-  skill-relationship catalog, then names the logical next step(s) and the exact slash-command
-  to run -- "you finished X, the next step is Y, run /Y." Read-only: it recommends commands,
-  it never runs them. Use when the user says "what's next", "what should I do now", "where
-  were we", "logical next step", "recommend next", or hits a mid-session lull. Do NOT use for:
-  full context load at session start (that is /prime), the daily morning briefing (/dashboard), or the end-of-week review (/weekly-review).
+description: "Names the logical next step and the slash-command to run, from the handoff pointer, the newest outputs, recent commits and the active business threads. Read-only: it never runs a command. Use when the user says \"what's next\", \"what should I do now\", \"where were we\", \"logical next step\" or \"recommend next\". Do NOT use for the session start (/prime), the morning briefing (/dashboard) or the end-of-week review (/weekly-review)."
 argument-hint: "[optional: area, e.g. 'deals' or 'content']"
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
 metadata:
@@ -71,22 +64,7 @@ Tell the CEO the logical next move and the exact command — grounded in what ju
 
 ---
 
-## Console-first
-
-Both backing scripts run standalone from the terminal or chat with no daemon and no browser:
-- `.venv/bin/python scripts/next-signal.py` — the recent-actions signal (text or `--json`).
-- `.venv/bin/python scripts/skill_graph.py followers <skill>` — the relationship lookup.
-`/next` is a thin reasoning layer over these; the state is the files, not a UI.
-
-## Voice rules
-
-- Hyphens, not em-dashes; company terms per `.claude/rules/terminology.md`.
-- Bilingual: answer in the language the CEO used.
-- Terse. A recommendation is one line, not a paragraph.
-
 ## NEVER
 
-- NEVER execute, send, or invoke the recommended skill — name the command only.
-- NEVER fabricate a next step to fill silence. Below the confidence floor, recommend nothing and ask.
 - NEVER duplicate `/prime` (full context load) or `/radar` (overdue actions) — point at them if they are the right move, do not reimplement them.
 - NEVER read or echo personal-thread content — `next-signal.py` reads business threads only; personal threads stay out of the signal.

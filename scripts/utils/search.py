@@ -146,14 +146,26 @@ def tavily_search(query: str, max_results: int = 5) -> list[dict]:
     headers = {"Authorization": f"Bearer {api_key}"}
 
     raw = _post_json(TAVILY_ENDPOINT, payload, headers)
+    if not isinstance(raw, dict):
+        # A SearchBackendError, so `search_with_fallback` tries the next backend.
+        raise SearchBackendError(f"Tavily replied with a {type(raw).__name__}, not an object")
+    items = raw.get("results", [])
+    # Nested values checked too: a null list or a non-object entry raised
+    # TypeError or AttributeError, past the fallback.
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise SearchBackendError("Tavily replied with results that are not a list of objects")
     results = []
-    for item in raw.get("results", []):
-        results.append({
-            "title": item.get("title", "") or "",
-            "url": item.get("url", "") or "",
-            "content": item.get("content", "") or "",
-            "score": float(item.get("score", 0.0) or 0.0),
-        })
+    # A non-numeric score raised ValueError or TypeError, past the fallback.
+    try:
+        for item in items:
+            results.append({
+                "title": item.get("title", "") or "",
+                "url": item.get("url", "") or "",
+                "content": item.get("content", "") or "",
+                "score": float(item.get("score", 0.0) or 0.0),
+            })
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise SearchBackendError(f"Tavily replied with a malformed result entry: {exc}") from exc
     return results
 
 
@@ -172,19 +184,32 @@ def brave_search(query: str, max_results: int = 5) -> list[dict]:
     headers = {"X-Subscription-Token": api_key, "Accept-Encoding": "gzip"}
 
     raw = _get_json(url, headers)
+    if not isinstance(raw, dict):
+        raise SearchBackendError(f"Brave replied with a {type(raw).__name__}, not an object")
     web = raw.get("web", {}) or {}
+    items = web.get("results", []) if isinstance(web, dict) else None
+    # The same nested checks as Tavily, so a malformed reply is a backend error.
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise SearchBackendError("Brave replied with web results that are not a list of objects")
     results = []
-    for i, item in enumerate(web.get("results", [])):
-        snippets = item.get("extra_snippets", []) or []
-        content_parts = [item.get("description", "") or ""]
-        content_parts.extend(snippets)
-        content = "\n".join(p for p in content_parts if p)
-        results.append({
-            "title": item.get("title", "") or "",
-            "url": item.get("url", "") or "",
-            "content": content,
-            "score": 1.0 - (i * 0.1),
-        })
+    # A non-string snippet or truthy description raised TypeError in the join,
+    # past the fallback.
+    try:
+        for i, item in enumerate(items):
+            snippets = item.get("extra_snippets", []) or []
+            if not isinstance(snippets, list):
+                raise SearchBackendError("Brave replied with extra_snippets that is not a list")
+            content_parts = [item.get("description", "") or ""]
+            content_parts.extend(snippets)
+            content = "\n".join(p for p in content_parts if p)
+            results.append({
+                "title": item.get("title", "") or "",
+                "url": item.get("url", "") or "",
+                "content": content,
+                "score": 1.0 - (i * 0.1),
+            })
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise SearchBackendError(f"Brave replied with a malformed result entry: {exc}") from exc
     return results
 
 

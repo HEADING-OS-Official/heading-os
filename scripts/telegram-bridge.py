@@ -37,9 +37,12 @@ A3. A yard posted on an active HOS issue and waits on HELM, by `wait_label` of
 
 A4, the relay that stopped, is sent by `scripts/herdr-relay.py` itself.
 
-One alert when an A1 or A2 episode starts and one reminder when the same
-episode still stands TELEGRAM_BRIDGE_REMIND_MINUTES (default 15) after it; an
-episode ends the first cycle its condition is not seen. Setting
+One alert when an A1 or A2 episode starts, and by default no repeat reminder
+(operator decision 2026-12-04, HOS-477; the default since HOS-573).
+TELEGRAM_BRIDGE_REMIND_MINUTES set to 1 to 1440 brings back one reminder when
+the same episode still stands that many minutes after its alert; 0, unset or
+not a number means none. An episode ends the first cycle its condition is not
+seen. Setting
 TELEGRAM_BRIDGE_SESSION_ALERTS to off, false, 0 or no stops A1 and A2 (for
 when Herdr Mobile ships its own notifications) and leaves A3. The kill switch,
 a file `off` in `runtime:telegram-bridge/state` made by `off` in HELM, stops
@@ -431,7 +434,8 @@ class Bridge:
                     self.store.upsert_session(key, alerted_at=now)
                     if kind == "A2":
                         self.store.mark_a2_sent(digest, now)
-            elif row["reminded_at"] is None and now - row["alerted_at"] >= self.remind_s:
+            elif (self.remind_s > 0 and row["reminded_at"] is None
+                  and now - row["alerted_at"] >= self.remind_s):
                 text = TB.alert_text(row["name"], f"Reminder: still waiting for you, {wait} min: {what}.",
                                      quote)
                 if self.send("reminder", kind, row["name"], text):
@@ -537,7 +541,7 @@ def _config() -> dict:
     return {
         "token": token, "operator_id": int(raw),
         "idle_minutes": _int_env("TELEGRAM_BRIDGE_IDLE_MINUTES", TB.DEFAULT_IDLE_MINUTES, 1, 120),
-        "remind_minutes": _int_env("TELEGRAM_BRIDGE_REMIND_MINUTES", TB.DEFAULT_REMIND_MINUTES, 1, 1440),
+        "remind_minutes": _int_env("TELEGRAM_BRIDGE_REMIND_MINUTES", TB.DEFAULT_REMIND_MINUTES, 0, 1440),
         "lific_seconds": _int_env("TELEGRAM_BRIDGE_LIFIC_SECONDS", TB.DEFAULT_LIFIC_SECONDS, 30, 3600),
         "session_alerts": TB.session_alerts_enabled(os.environ.get("TELEGRAM_BRIDGE_SESSION_ALERTS")),
     }

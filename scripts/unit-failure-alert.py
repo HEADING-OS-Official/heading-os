@@ -26,7 +26,8 @@ oldest entry 8 minutes old sends every queued failure as ONE alert and writes
 `alerts.json` for each. The watchdog's own failure (`daemon-watchdog.service`),
 a watchdog with no recent pass, and a queue that could not be written are sent
 directly here as before, so a first failure is delayed at most by the grouping
-and never dropped.
+and never dropped. In the first two of those cases the run also sends whatever
+the queue still holds (HOS-549), because no watchdog pass is there to send it.
 
 A direct send writes the state only after Telegram accepted the message. A
 failed send leaves it unchanged, prints `NOT SENT: <unit>` to stderr and exits
@@ -74,7 +75,7 @@ from scripts.utils import presence  # noqa: E402
 from scripts.utils.data_path import data_path, data_write_dir  # noqa: E402
 from scripts.utils.secret_patterns import redact  # noqa: E402
 from scripts.utils.unit_failure_queue import (  # noqa: E402
-    WATCHDOG_FRESH_S, enqueue, fit, load_alerts, save_alert,
+    WATCHDOG_FRESH_S, drain, enqueue, fit, load_alerts, save_alert,
 )
 
 SOURCE = "unit-failure-alert"
@@ -363,6 +364,22 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from scripts.utils.alert import alert
         sent = alert("critical", summary, detail, source=SOURCE).get("telegram", False)
+        if not queue:
+            # HOS-549: this run sends directly because the watchdog is not
+            # draining (no recent pass, or the failed unit is the watchdog). A
+            # failure queued while it still passed has no other sender, so it
+            # goes out here, through the same `alert`. A queue that cannot be
+            # read or sent stays as it is and is said; it never changes this
+            # run's own result.
+            try:
+                flushed = drain(
+                    lambda s, d: bool(alert("critical", s, d, source=SOURCE).get("telegram")),
+                    now, force=True)
+                if flushed:
+                    print(f"sent {flushed} queued failure(s) the watchdog had not sent")
+            except Exception as exc:  # noqa: BLE001 - the queue stays for the next run
+                print(f"{SOURCE}: queued failures not sent: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
     if not sent:
         print(f"NOT SENT: {unit}", file=sys.stderr)
         return 1

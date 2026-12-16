@@ -54,6 +54,11 @@ def _clear_readonly(func, path, _exc_or_info):
        directory IS traversable, so the retry restarts the walk instead.
     """
     target = Path(path)
+    if func is os.path.islink:
+        # `shutil.rmtree` refuses a symbolic link; a chmod here would follow
+        # it to the target and the call would end with nothing removed and
+        # nothing said. The refusal is passed on instead.
+        raise OSError(f"Cannot call rmtree on a symbolic link: {path}")
     try:
         mode = os.lstat(target).st_mode
     except OSError:

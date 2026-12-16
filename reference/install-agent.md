@@ -2,7 +2,7 @@
 
 The one page Claude follows to install HEADING OS for an executive, from the one sentence on the site to the handoff.
 
-Last Updated: 2026-11-03
+Last Updated: 2026-12-14
 
 This page is written for you, Claude. The executive pasted one sentence, `Install HEADING OS for me: follow https://headingos.com/install`, and that page sent you here. The installer decides everything: the questions, their order, the windows and the finish. You run it, relay what it says, and do nothing it did not ask for.
 
@@ -10,7 +10,7 @@ This page is written for you, Claude. The executive pasted one sentence, `Instal
 
 1. Run the one command below that gets the installer and starts it.
 2. Read the `HEADING-INSTALL:` line. Relay `say`. For `need-answer`, ask exactly the question given, with the options given. Then run `next`. When `say` holds the install plan, relay it whole, never shortened: it is what the executive agrees to.
-3. Never send the executive to a terminal unless the line's `say` does so. Only two cases do: the computer password on WSL, and a machine with no desktop. Never ask for a secret in the chat. Never edit a file.
+3. Never send the executive to a terminal unless the installer does so. Three cases do: the computer password on WSL, a machine with no desktop, and the manual Lific upgrade. That third one is the WARNING the Lific step prints when it keeps an older Lific (the install goes on), or the `say` of a `failed` line when it stops because the installed Lific cannot be read or a database from an earlier Lific is there. Relay that paragraph whole, and tell the executive that HELM's tested procedure for the upgrade is section 10 of LIFIC.md. You run no Lific command yourself, never stop or start the service, never touch the database or its backup, and run no installer command until the executive says the upgrade is done. Never ask for a secret in the chat. Never edit a file.
 4. On `failed`, relay `say`, give the path of the install report, `~/HeadingOS/install-report.txt`, and stop. The report holds the step that failed, its title, the time and the platform. It holds the four answers by name: mail (exchange, google, or none for later), GitHub backup, time zone, Claude sign-in. It ends with what the installer said. It holds no secret and no `.env` value. It never leaves the computer on its own: the executive decides whether to send it.
 5. On `done`, say the closing sentence `say` gives and end. It names `~/HeadingOS/installed.txt`, the list of what was installed and how to remove each part by hand.
 

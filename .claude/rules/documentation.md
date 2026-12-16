@@ -12,14 +12,12 @@ paths:
 <!-- version: 3.0.0 | last-updated: 2026-09-25 -->
 # Documentation Propagation Rule
 
-Last Updated: 2026-09-25
+Last Updated: 2026-12-07
 Last Verified: 2026-07-12
 
 **Data addresses.** Resources in the data overlay are named below by their
 logical name, never by a path. Resolve one before the file operation with
-`python scripts/data-path.py path <name>` and use what it prints. One line
-rather than the block a skill carries, because this file loads on every edit
-under the paths above and every line of it is paid for there.
+`python scripts/data-path.py path <name>` and use what it prints.
 
 ## Always Update Documentation
 

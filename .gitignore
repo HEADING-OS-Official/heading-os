@@ -375,3 +375,6 @@ tests/_precommit_guard_probe-*
 # type declarations and a tsconfig.json extending them; 2026-10-10).
 scripts/claude-mods/*/.claude-plugin/types/
 scripts/claude-mods/*/tsconfig.json
+
+# operational data: the probe tests/test_gate_content_guard.py plants and removes in finally; a killed run leaves it (HOS-566, S07.L5)
+tests/zzqx-content-probe-*.py

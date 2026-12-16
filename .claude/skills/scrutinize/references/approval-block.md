@@ -1,6 +1,6 @@
 # Scrutinize — approval-block format & strict semantics
 
-The exact Phase 3 approval-block layout and the strict approval-command semantics for the `/scrutinize` skill, moved out of `SKILL.md` to keep it under the size budget. Phase 0 loads this file so it is in context when Phase 3 produces the block.
+The exact Phase 3 approval-block layout and the strict approval-command semantics for the `/scrutinize` skill, moved out of `SKILL.md` to keep it under the size budget. Phase 3 loads this file when it produces the block.
 
 Consumed by: `.claude/skills/scrutinize/SKILL.md`
 

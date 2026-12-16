@@ -2,8 +2,8 @@
 
 How a drafting skill loads 3-5 real pieces of the operator's writing as few-shot examples at run time.
 
-Last Updated: 2026-09-27
-Consumed by: `/linkedin` (modes `post` and `series`), `/email-draft`, `/email-respond`, `/follow-up`, `/ceo-to-ceo`, `/tribe-message`, `/tribe-monday`, `/pitch` (mode `update`)
+Last Updated: 2026-12-07
+Consumed by: `/linkedin` (modes `post` and `series`), `/email-draft` (all four modes), `/tribe-message` (both modes), `/pitch` (mode `update`)
 
 ## Why
 

@@ -14,23 +14,20 @@ Models API is the lookup Anthropic ships for exactly this: it returns models
 newest-first with a `created_at`, so "newest in this family" is a filter and a
 max, not a guess.
 
-Resolution order, first hit wins:
+Resolution order, first hit wins (`newest`):
 
-  1. `config/claude-models.json` - an explicit operator override. Normally
-     ABSENT. It exists to pin a family deliberately (reproducing an old eval,
-     dodging a bad release), never as the routine way to stay current.
-  2. A fresh entry in the local cache (TTL below), so the common path costs no
+  1. A fresh entry in the local cache (TTL below), so the common path costs no
      network call.
-  3. A live Models API call, which refills the cache.
-  4. A stale cache entry, when the API is unreachable.
-  5. `BASELINE` below - the floor, and the ONLY version literal in the engine
-     outside the version-history files.
+  2. A live Models API call, which refills the cache.
+  3. A stale cache entry, when the API is unreachable.
 
-The chain never raises on a network, key, or parse failure: an offline machine
-or a public clone with no API key resolves to BASELINE and keeps working.
-A Claude version literal belongs here and nowhere else under `scripts/`. A
-check used to fail when one appeared elsewhere; since the 2026-09-21 test-suite
-split none does, so the rule holds only as far as the next reader enforces it.
+`latest` adds one step after those: 4. the `floor` of the role
+`claude-<family>` in the remote models file (registry name `remote-models`,
+scripts/utils/remote_models.py). No model name is written in this module
+(the operator, 2026-12-13; HOS-609 yard 2 removed the BASELINE table and the
+`config/claude-models.json` override, whose job is now an `id` on that role).
+With no cache, no API answer and no floor, `latest` raises RuntimeError naming
+the role and the file; it never substitutes a name of its own.
 """
 
 from __future__ import annotations
@@ -44,25 +41,21 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from scripts.utils.workspace import get_workspace_root  # noqa: E402
 from scripts.utils.data_path import DataPathError, data_path, data_write_dir  # noqa: E402
 from scripts.utils.user_agent import user_agent  # noqa: E402
+from scripts.utils import remote_models  # noqa: E402
+
+class ClaudeModelUnresolved(RuntimeError):
+    """`latest` found no id: no pin, no cache, no Models API answer and no
+    floor in the remote models file. The one error an install-time caller
+    catches and reports (code review max, finding 1); no model name is
+    written in code to stand in for it."""
+
 
 # The families a caller may ask for. A family is a capability tier, not a
 # release: "opus" means heaviest reasoning, "haiku" means fastest, and which
 # concrete model serves that tier is this module's problem, not the caller's.
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
-
-# Floor, not a pin. Used only when the override, the cache, and the API have all
-# failed to answer. Correct on 2026-11-17; going stale here degrades a caller to
-# an older model, it never breaks one. Refresh when a family's newest release
-# changes AND the machine is expected to run offline.
-BASELINE = {
-    "opus": "claude-opus-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "haiku": "claude-haiku-5-5",
-    "fable": "claude-fable-5-2",
-}
 
 # The fallback rule for which models think whether or not the request asks
 # them to: every Fable, and Opus, Sonnet and Haiku from generation 5 on. It
@@ -97,15 +90,10 @@ THINKING_MAX_TOKENS = 16000
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
-CONFIG_RELPATH = "config/claude-models.json"
 CACHE_NAME = "claude-models.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
 API_URL = "https://api.anthropic.com/v1/models?limit=100"
 API_TIMEOUT_SECONDS = 8
-
-
-def config_path() -> Path:
-    return get_workspace_root() / CONFIG_RELPATH
 
 
 def cache_path() -> Path | None:
@@ -114,12 +102,13 @@ def cache_path() -> Path | None:
     `runtime:claude-models/cache`. It was `<engine>/.cache/claude-models.json`
     until 2026-09-25, when HOS-5 section 7 took every artifact out of the engine
     checkout. A public clone has no data repository, so it resolves uncached:
-    every call asks the API or falls to `BASELINE`, which is slower and never
-    wrong.
+    every call asks the API or falls to the role's floor.
     """
     try:
         return data_path("runtime:claude-models/cache") / CACHE_NAME
-    except DataPathError as exc:
+    except (DataPathError, ImportError) as exc:
+        # ImportError: the registry is YAML, and PyYAML is not installed yet
+        # on a fresh clone (code review max, finding 0).
         print(f"claude_models: no cache on this tree ({exc}); resolving uncached",
               file=sys.stderr)
         return None
@@ -142,7 +131,7 @@ def _api_key() -> str | None:
     """The Anthropic key from the environment or `.env`, or None if absent.
 
     A missing key is a normal state, not an error: a public clone has none, and
-    the caller still gets a working model id from BASELINE.
+    the caller gets the role's floor from the remote models file.
     """
     # `key.strip()`, not `key`, decides whether the environment answered. A
     # variable set to whitespace - the ordinary result of
@@ -152,7 +141,7 @@ def _api_key() -> str | None:
     # MEASURED 2026-08-30: `ANTHROPIC_API_KEY=" "` yielded None while
     # `ANTHROPIC_API_KEY=""` correctly read the key out of `.env`. The failure
     # is silent - `fetch_from_api` returns `{}` before printing anything when
-    # there is no key - so every resolution degrades to cache or BASELINE with
+    # there is no key - so every resolution degrades to cache or the floor with
     # nothing said.
     key = os.environ.get("ANTHROPIC_API_KEY")
     if key and key.strip():
@@ -167,20 +156,28 @@ def _api_key() -> str | None:
     return key.strip() if key else None
 
 
+def _parts(model_id: str) -> list[str] | None:
+    """The dash-separated parts of a Claude id (the trust list's claude family
+    shape, remote_models.family_of), or None for any other id."""
+    fam = remote_models.family_of(model_id)
+    if fam is None or fam.name != "claude":
+        return None
+    return model_id.split("-")
+
+
 def _family_of(model_id: str) -> str | None:
     """Which family a model id belongs to, or None if it is not one of ours."""
-    for family in FAMILIES:
-        if model_id.startswith(f"claude-{family}-"):
-            return family
-    return None
+    parts = _parts(model_id)
+    if parts is None or len(parts) < 3 or parts[1] not in FAMILIES:
+        return None
+    return parts[1]
 
 
 def _major_version(model_id: str) -> int | None:
-    """The first numeric segment after the family, e.g. 5 for claude-opus-5-5."""
-    family = _family_of(model_id)
-    if family is None:
+    """The first numeric segment after the family: the release's generation."""
+    if _family_of(model_id) is None:
         return None
-    head = model_id[len(f"claude-{family}-"):].split("-", 1)[0]
+    head = _parts(model_id)[2]
     return int(head) if head.isdigit() else None
 
 
@@ -321,8 +318,8 @@ def fetch_from_api() -> dict:
             payload = json.loads(response.read().decode("utf-8"))
     except (urllib.error.HTTPError, urllib.error.URLError, OSError,
             json.JSONDecodeError, UnicodeDecodeError, TimeoutError) as e:
-        print(f"Warning: Models API unreachable ({e}); using cached or baseline "
-              f"model pins.", file=sys.stderr)
+        print(f"Warning: Models API unreachable ({e}); using the cached list or the "
+              f"remote models file's floor.", file=sys.stderr)
         return {}
 
     newest: dict[str, tuple[str, str]] = {}
@@ -458,23 +455,24 @@ def _cached_capabilities() -> dict[str, dict]:
     return out
 
 
-def latest(family: str, *, refresh: bool = False) -> str:
-    """The newest model id in `family`. Raises ValueError on an unknown family.
-
-    `refresh=True` skips the TTL and forces one API call, for a caller that
-    wants today's answer rather than yesterday's cached one.
-    """
-    global _FETCH_FAILED, _CAPABILITIES_MEMO
-
-    if family not in BASELINE:
+def _check_family(family: str) -> None:
+    if family not in FAMILIES:
         raise ValueError(
             f"Unknown model family: {family!r}. Known: {', '.join(FAMILIES)}"
         )
 
-    override = _read_json(config_path()).get(family)
-    if isinstance(override, str) and override.strip():
-        return override.strip()
 
+def newest(family: str, *, refresh: bool = False) -> str | None:
+    """The newest model id in `family` from the cache or the Models API; None
+    when neither answers. Raises ValueError on an unknown family.
+
+    `refresh=True` skips the TTL and forces one API call, for a caller that
+    wants today's answer rather than yesterday's cached one. The
+    `claude-family` rule of remote_models calls this and falls to the role's
+    own floor on None.
+    """
+    global _FETCH_FAILED, _CAPABILITIES_MEMO
+    _check_family(family)
     if refresh:
         _RESOLVED.clear()
         _CAPABILITIES_MEMO = None
@@ -498,9 +496,47 @@ def latest(family: str, *, refresh: bool = False) -> str:
         else:
             _FETCH_FAILED = True
 
-    resolved = _cached(allow_stale=True).get(family) or BASELINE[family]
-    _RESOLVED[family] = resolved
+    resolved = _cached(allow_stale=True).get(family)
+    if resolved:
+        _RESOLVED[family] = resolved
     return resolved
+
+
+def latest(family: str, *, refresh: bool = False) -> str:
+    """The model id to use for `family`, by the role `claude-<family>` of the
+    remote models file: its `id` when set (the deliberate pin that
+    `config/claude-models.json` used to hold), else the newest release
+    (`newest`), else the role's `floor`.
+
+    Raises ValueError on an unknown family, and ClaudeModelUnresolved (a
+    RuntimeError) when nothing answers and the role names no floor or the
+    file cannot be read: there is no built-in model name (HOS-609).
+    """
+    _check_family(family)
+    role = f"claude-{family}"
+    try:
+        entry, path = remote_models._entry(role)
+    except remote_models.ModelUnavailable as exc:
+        entry, path, missing = {}, None, exc.reason
+    else:
+        missing = None
+    route = "anthropic"
+    if missing is None:
+        route, _, _ = remote_models._policy(role, entry, path)
+    chosen = (remote_models._text(entry.get("id")) or newest(family, refresh=refresh)
+              or remote_models._text(entry.get("floor")))
+    if chosen:
+        # The pin, the cache, the API answer and the floor all pass the one
+        # trust check before an id leaves this module (review round 1, 1:8).
+        # UntrustedModel is a RuntimeError, as the unresolved case below.
+        try:
+            remote_models.assert_trusted(chosen, route=route)
+        except remote_models.UntrustedModel as exc:
+            raise remote_models.UntrustedModel(f"{role}: {exc.reason}", role=role) from exc
+        return chosen
+    why = missing or f"role {role} in {path} names no floor"
+    raise ClaudeModelUnresolved(f"claude_models: {family} unresolved (no cache and no Models API "
+                                f"answer), and {why}")
 
 
 def load_all(*, refresh: bool = False) -> dict:
@@ -546,7 +582,7 @@ def resolve(name: str | None, *, default_family: str = "sonnet") -> str:
     if name is None or not str(name).strip():
         return latest(default_family)
     value = str(name).strip()
-    return latest(value) if value in BASELINE else value
+    return latest(value) if value in FAMILIES else value
 
 
 def main() -> int:

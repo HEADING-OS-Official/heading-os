@@ -1,10 +1,9 @@
 ---
 name: prime
-description: Initialize a working session. Loads full workspace context (personal info, business, strategy, current data, pipeline, key contacts, datastore index), runs CRM and sync health checks, surfaces what needs attention, and lists available skills with recommendations for the day. Use at the start of every working session. NEVER auto-trigger from natural language - this is an explicit "/prime" command only.
+description: "Initialize a working session: load the workspace context, run the health checks, surface what needs attention and recommend skills for the day. Typed command only."
 argument-hint: "(no arguments)"
 disable-model-invocation: true
 allowed-tools: "Read, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -25,11 +24,7 @@ x-heading-routing:
   router: manual
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Ask the workspace's data-address resolver for
-the real address before the file operation, and use what it answers. An unknown
-name refuses rather than resolving to a plausible directory, and a path written
-out here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Prime
 
@@ -123,17 +118,7 @@ Run the health checks in parallel via one helper:
 
 **Run it from the launch directory, the engine clone; never `cd` into the data repository, which has no `scripts/`.** The scripts resolve all data themselves. If the helper errors, debug it in place. Never the bare `python`. On this machine it is the system 3.12 without the pinned packages. MEASURED 2026-10-01: it made the Memory panel print `orphans NOT checked`, because the system interpreter lacked a package the memory panel needed.
 
-This single invocation dispatches every check in the `CHECKS` registry of `scripts/prime-health-parallel.py` to a `ThreadPoolExecutor(max_workers=8)` and prints the aggregated output in the order /prime expects. The registry is the source of truth for the list. Since the 2026-09-21 test-suite split nothing holds this page to it, so a check added there has to be written in here by hand. Today it carries sixteen. The first is Session hooks armed. Then CRM health, Knowledge health, Memory file scan, the Hindsight memory server, Email-Intel state, and Threads archive-scan. Then Team-bot daemon, Sync-Exchange daemon, Odin cadence, Ops-radar, Reminders due, Dream-shadow worklist, the component update check, the Lific board, and the document version registry. Session hooks armed, the Hindsight panel and the last seven render nothing when they have nothing to say:
-
-- **### 2.4 Session Hooks** -- whether `.claude/settings.local.json` registers every session hook its platform template defines. It is gitignored, so a clone that never ran `bash scripts/setup-platform.sh` has none of them. Renders nothing when armed. A short clone gets the missing list and the fix command.
-- **### 2.5 Relationship Radar** -- RED contacts (overdue), YELLOW contacts (approaching), Active commitments due in the next 7 days, Total contacts tracked / individual CRM files. CEO workspace also surfaces company-wide CRM from the operator's own aggregate under the registry name `crm-aggregated`.
-- **### 2.7 Knowledge Base Health** -- total notes and status breakdown (seeds / growing / evergreen). Also stale seeds (>7 days old still seed status), orphan notes count, and top 5 keywords.
-- **### 2.9 Memory Health** -- count of memory files, MEMORY.md against BOTH budgets (N/200 lines, U/25000 units), files >45 days flagged. Also orphan files, which sit in the memory directory and are reachable through neither MEMORY.md nor the Hindsight bank `main`. Since 2026-09-20 the index links no record. The bank is therefore the only source that can say no. If it did not answer, or names under half the corpus, the panel says `Orphans NOT checked` rather than counting zero. All clean = "Memory: N files, M/200 lines, U/25000 units. All healthy." The harness truncates the END of an oversized index rather than refusing it. So the panel warns from 80% of the unit budget. Its only remedy: reorder the sections, or move one into its own file. Never shorten the labels.
-- **### 2.9a Hindsight Memory Server** -- the read-only half of the hourly check, `scripts/hindsight-health.py show`. It reads the tunnel and API, the web UI and the local verified backup copy. It also reads the server's own snapshot: services, queue movement, LLM 401/403, certificate, disk, backups. It never notifies and never writes the check's state. Renders nothing when healthy; otherwise one line per problem, or `state UNKNOWN` when the check itself failed or timed out.
-- **### 2.10 Email Intelligence Status** -- last_run age vs 20-hour threshold, pending P1 task count from tasks.md. "Never run" surfaced when state.json missing.
-- **### 2.11 Active Threads archive scan** -- dry-run results from `thread.py archive-scan`. Failure of this check never blocks /prime; the helper degrades the panel gracefully.
-- **### 2.13 Sync-Exchange Daemon** -- daemon liveness check via `daemon.pid` under `runtime:sync-exchange/tmp` (`.venv/bin/python scripts/data-path.py path runtime:sync-exchange/tmp`). If daemon is dead, pulse spawns a detached `sync-exchange-daemon.py daemon`. If alive, reports pid + relative time of the last successful sync (parsed from `daemon.log` under `runtime:sync-exchange/logs`). With no success within `EXCHANGE_SYNC_STALE_HOURS`, or none on record, the line says the daemon runs but the sync is FAILING. It names the age of the last success and the last failure's reason, for example `uv sync --extra email`, and exits 1. The verdict is `exchange_sync_from_log` in `scripts/utils/ops_signals.py`, the classifier the ops radar uses. The daemon runs `.venv/bin/python scripts/sync-exchange.py --calendar --emails` every 2 hours; the first run fires immediately on daemon start.
-- **### 2.19 Lific Board** -- the tracker's open work, from `scripts/lific-board.py`. Per project it counts three statuses. `active` means a yard holds the issue. `todo` means the operator approved it and it is ready to hand out. `backlog` means Claude captured it and nobody has triaged it yet. Below the counts sit the issues whose work is finished where no merge will close them. A yard asks for that by opening its closing comment with the marker. This panel is the only surface that shows them. It renders nothing when every project is idle, and nothing when `lific` is absent. It only READS. Closing an issue stays the operator's, per `.claude/rules/lific.md`. Before the board it flushes the task-dossier outbox (`scripts/dossier-journal.py flush`) and adds one line when `[dossier]` records still wait for Lific. It also shows, once, each issue that the first saved prompt after /clear dropped, with its relink command (HOS-259).
+This single invocation runs every check in the `CHECKS` registry of `scripts/prime-health-parallel.py` in parallel. It prints each check under its own banner, in the order /prime expects. The registry is the source of truth for the list. The first checks are Session hooks armed, CRM health, Knowledge health, Memory file scan, the Hindsight memory server, Email-Intel state and Threads archive-scan. Then come the daemon checks, Odin cadence, Ops-radar, Reminders due, the Dream-shadow worklist, component updates, the Lific board and the document version registry. Several panels print nothing when they have nothing to say.
 
 After the parallel block prints, render the **Active Threads panel**. This part is not in the parallel script, because it must read the per-thread files:
 
@@ -184,24 +169,19 @@ Also check sync output files. Three of them count: `exchange-calendar-cache` and
 
 > SYNC STALE: exchange-calendar-cache upcoming.md last refreshed Ndays ago — run `.venv/bin/python scripts/sync-exchange.py` (or expected automation has stopped).
 
-This catches a silent sync failure within one /prime cycle rather than 2 weeks later. The 48-hour threshold is intentional - allows a weekend gap, surfaces anything longer. If all sync files are fresh, the section reports "Sync data: fresh (all <48h)."
+If all sync files are fresh, the section reports "Sync data: fresh (all <48h)."
 
 ### 5.1 Terminal Entry Points
 
 The operator asks "how do I see X from here". Answer with a command he can type.
-Read `references/terminal-entry-points.md` first. It carries sixteen rows, each
+Read `references/terminal-entry-points.md` first. It carries fifteen rows, each
 run when it was added, each naming what the command leaves out, and the three actions
 no command reaches. Do not print the table unprompted, and never run a row here.
 
 ### 6. Available Skills
 
-The canonical skill registry lives in `.claude/rules/skill-router.md` (already loaded as an always-active rule, so no re-read needed). Surface a CEO-facing catalog by:
-
-1. Pulling skill names + one-line triggers from the skill-router skill registry tables (Intel / Communication / Content / CRM / Design / Strategy / Operations).
-2. Suggest the 2-3 most contextually relevant skills for today, drawing on the pipeline pulse and active threads loaded earlier.
-3. For a state-aware next-step recommendation mid-session, point the CEO at `/next`. It reads what just happened and names the logical next command.
-
-This section deliberately defers to the router rather than duplicating the catalog inline. The catalog lives only in the router, generated from each skill's `x-heading-routing` frontmatter; `scripts/generate-skill-router.py --check` (CI and pre-commit) verifies it matches.
+1. Suggest the 2-3 most contextually relevant skills for today, drawing on the pipeline pulse and active threads loaded earlier.
+2. For a state-aware next-step recommendation mid-session, point the CEO at `/next`. It reads what just happened and names the logical next command.
 
 ### 7. Ready
 

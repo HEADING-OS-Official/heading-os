@@ -1,6 +1,6 @@
 ---
 name: teach
-description: "Teach the operator a new skill or concept over several sessions, as a stateful course: a mission, trusted resources, short interactive HTML lessons, reference sheets, a glossary and learning records that set the next lesson. Every course file lives in the data repository under the registry name `teach-courses`, never in the engine and never in the current directory. EXPLICIT INVOCATION ONLY: /teach <topic or course>. Do NOT use for teaching Odin's brain (use /odin learn or /odin teach), for capturing a note (use /zk), or for a one-off researched answer (use /deep-research-advance or /osint)."
+description: "Teach the operator a skill or concept over several sessions as a stateful course, with every course file under the registry name `teach-courses`. Typed command only."
 disable-model-invocation: true
 argument-hint: "<what you want to learn, or an existing course name>"
 allowed-tools: "Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, Bash(.venv/bin/python scripts/teach.py:*), Bash(.venv/bin/python scripts/data-path.py:*), Bash(.venv/bin/python scripts/sanitize-text.py:*), Bash(.venv/bin/python scripts/humanization-check.py:*), Bash(hindsight memory recall:*)"
@@ -82,15 +82,7 @@ If `MISSION.md` is missing or vague, the first job is to ask why he wants to lea
 
 ## Phase 2: knowledge, then skills
 
-To learn deeply he needs three things:
-
-- **Knowledge**, from high-quality, high-trust resources.
-- **Skills**, from interactive lessons you devise on that knowledge.
-- **Wisdom**, from contact with other learners and practitioners.
-
 Until `RESOURCES.md` is well populated, finding resources is the focus. Never trust your parametric knowledge: search (WebSearch with the domain filtering of the registry name `search-domains`, `blocked_domains` always), read the source, and cite it. Nothing is invented; when no trustworthy source answers a point, say so and list it under `## Gaps`.
-
-Some topics are mostly knowledge (theory), some mostly skill (a physical practice).
 
 **Fluency versus storage strength.** Fluency is in-the-moment retrieval and gives an illusion of mastery; storage strength is long-term retention and is the goal. Design for desirable difficulty: retrieval practice, spacing across sessions, and interleaving of related topics (for skills practice only).
 
@@ -124,18 +116,13 @@ After the session, write what changed:
 - a learning record when he demonstrated real understanding, disclosed prior knowledge, had a misconception corrected, or the mission shifted (number from `teach.py next <course> learning-records`);
 - a glossary term only once he uses it correctly;
 - his stated preferences in `NOTES.md`;
-- resources added, annotated, or pruned in `RESOURCES.md`.
+- resources added, annotated, or marked dropped in `RESOURCES.md`.
 
 The course directory is in the data repository, so its files are mirrored into Hindsight by the file sync with nothing further to do.
-
-## Wisdom and communities
-
-When a question needs wisdom, try to answer it. Then point him to a **community** where he can test the skill for real: a moderated forum, a subreddit, a class, a local group. Find high-reputation ones and list them in `RESOURCES.md`. If he declines communities, record it and stop proposing them.
 
 ## Voice rules
 
 - Lessons and course files are in the language of his message unless `NOTES.md` says otherwise; Russian follows the workspace terminology dictionary.
-- No em-dash and no `--` as punctuation in prose you author; quotes from sources stay verbatim.
 - Before handing over a lesson or a reference sheet, run `.venv/bin/python scripts/sanitize-text.py <file> --scan` and `.venv/bin/python scripts/humanization-check.py <file>`, fix what they find, and give the confirmation line the workspace requires.
 - Address the operator by the name `NOTES.md` gives.
 

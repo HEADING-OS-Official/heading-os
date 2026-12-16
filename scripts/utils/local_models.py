@@ -23,6 +23,10 @@ Shape:
 The file is parsed with `yaml.safe_load` on every call, so an edit takes effect
 on the next run of a job with no restart.
 
+`request_fields(slot)` gives a chat builder the slot's thinking switch and, on
+every request that does not switch thinking off, `reasoning_effort` "low"
+(HOS-559). The effort is fixed in this file and is not a setting.
+
 Nothing here raises to a caller. A missing or unreadable file (a public clone
 with no data repository), a YAML syntax error, a wrong shape, a missing or
 empty `id`, or a `thinking` that is not a YAML boolean each log one line, once
@@ -188,6 +192,33 @@ def thinking(slot: int, *, path: Path | None = None) -> bool | None:
     _once(f"MODEL{slot}_THINKING", str(where),
           f"local_models: slot {slot} `thinking` in {where} is {value!r}, not true or false; ignored")
     return None
+
+
+# The one reasoning effort the workspace asks a local model for (HOS-559, operator
+# requirement 2026-12-08). Fixed here; never a setting. `reasoning_effort` is the
+# request field the llama.cpp server documents for its chat endpoint: the value is
+# handed to the model's chat template.
+REASONING_EFFORT = "low"
+
+
+def request_fields(slot: int, *, unset: bool | None = None, path: Path | None = None) -> dict:
+    """The thinking fields of a chat request for slot <slot>, to merge into its body.
+
+    `unset` is what the caller sends for a slot that has no `thinking`: False for a
+    builder that has always switched thinking off, None for one that sends no switch.
+    The switch is `chat_template_kwargs.enable_thinking`; it is left out when None.
+    Every request that does not switch thinking off also carries `reasoning_effort`
+    at REASONING_EFFORT. A request that switches thinking off carries no effort.
+    """
+    think = thinking(slot, path=path)
+    if think is None:
+        think = unset
+    fields: dict = {}
+    if think is not None:
+        fields["chat_template_kwargs"] = {"enable_thinking": think}
+    if think is not False:
+        fields["reasoning_effort"] = REASONING_EFFORT
+    return fields
 
 
 def show(path: Path | None = None) -> int:

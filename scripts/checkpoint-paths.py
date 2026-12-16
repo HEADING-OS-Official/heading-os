@@ -177,8 +177,8 @@ def _sealed(text: str, paths: dict, tasks: list[str],
     task_line = dossier.task_header(tasks)
     text = CP.set_header_lines(text, [*(facts or []), master_line, compacted_line,
                                       unattended_line])
-    # Not through `set_header_lines`, which drops a matching line ANYWHERE in the
-    # body: a handoff may well say "Task: ..." in its own prose.
+    # The `Task:` line goes directly under the `Unattended:` line. A `Task:` line
+    # anywhere else, the handoff's own prose included, is left as it is.
     lines = text.splitlines()
     at = lines.index(unattended_line) + 1
     if at < len(lines) and lines[at].startswith("Task:"):

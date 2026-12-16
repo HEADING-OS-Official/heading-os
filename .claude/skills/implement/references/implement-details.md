@@ -4,7 +4,7 @@ The full wave-execution procedure and the per-version emission-discipline change
 
 Consumed by: `.claude/skills/implement/SKILL.md`
 
-Last Updated: 2026-10-16
+Last Updated: 2026-12-07
 
 ## Wave execution mode
 
@@ -16,7 +16,7 @@ Execute waves in order. For each wave:
 
 3. **If the wave is marked `(parallel)` AND has 2+ steps:**
    - Announce: "Executing Wave N: {count} parallel tasks"
-   - Dispatch each step as an independent agent using `superpowers:dispatching-parallel-agents`
+   - Dispatch each step as an independent agent with the Agent tool, every step of the wave in one message
    - **Each child sub-agent brief MUST include**: (a) the `run_id`, (b) the path `scripts/implement-trajectory-log.py`, (c) instructions to emit its own `step_start` / `step_end` / `deviation` events via the typed flags (never `--data-json`), (d) a reminder that the JSONL is shared state and the helper handles atomic-append concurrency.
    - Each agent receives: the step's full text (not a file reference), relevant context files, and instructions to leave its work uncommitted (never `git commit`), then report the files it changed; the commit happens once, on the operator's word
    - Wait for ALL agents in the wave to complete

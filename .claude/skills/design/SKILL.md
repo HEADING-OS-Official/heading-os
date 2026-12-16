@@ -3,7 +3,6 @@ name: design
 description: Professional design system - illustrations, UI mockups, social graphics, brochures, logos, infographics, and image editing. Routes to optimal pipeline (HTML Studio for layouts, Replicate AI for creative imagery, PPTX for presentations). Use when user asks to design, create visuals, generate graphics, make a mockup, create a brochure, design a logo, build an infographic or social graphic, or edit an image. Do NOT use for simple one-off image generation (use /image generate instead).
 argument-hint: "[type] [brief]"
 allowed-tools: "Read, Write, Edit, Bash(.venv/bin/python:*)"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -99,10 +98,6 @@ IMAGES_DIR="$(.venv/bin/python scripts/data-path.py path generated-images)"
 - Self-contained: all CSS inline, no external dependencies except Google Fonts
 - Use CSS custom properties from brand.css: `var(--accent)`, `var(--bg)`, `var(--text)`, etc.
 - Use utility classes from brand.css: `.card`, `.container`, `.grid-2`, `.accent`, `.display`
-- Dark backgrounds ONLY - never white or light
-- Maximum 6 lines of text per visual
-- 40% empty space (breathing room)
-- One main message per visual
 
 ### Pipeline 2: Replicate AI (API-driven)
 
@@ -178,33 +173,16 @@ For PDF from HTML, use the design studio. Both paths are absolute, under
 .venv/bin/python scripts/design-studio.py pdf --file {html_path} --brand default -o {output}.pdf
 ```
 
-## Standard Dimensions
-
-| Format | Width | Height | Use Case |
-|---|---|---|---|
-| LinkedIn post | 1200 | 628 | Standard LinkedIn image |
-| LinkedIn square | 1080 | 1080 | Carousel slide |
-| Instagram | 1080 | 1080 | Square social |
-| Instagram story | 1080 | 1920 | Vertical story |
-| Twitter/X | 1200 | 675 | Twitter image |
-| Presentation | 1920 | 1080 | 16:9 slide |
-| A4 portrait | 2480 | 3508 | Print (300 dpi) |
-| A4 landscape | 3508 | 2480 | Print landscape |
-
 ## Output Locations
 
-Every asset lives under the DATA overlay. `$DESIGN_DIR` and `$IMAGES_DIR` below
-are the values resolved in Pipeline 1. Never a path built on the literal
-`outputs`, which the HEADING OS 2 move emptied:
+Pipeline 1 and Pipeline 2 say where a render and an AI image go. Two more cases, both under `$DESIGN_DIR`:
 
-- HTML Studio renders: `$DESIGN_DIR/{name}.png` + source `$DESIGN_DIR/source/{name}.html`
-- AI-generated images: `$IMAGES_DIR/{name}.png` (consistent with /flux-image)
 - Project work (brochures, campaigns): `$DESIGN_DIR/{project-name}/`
 - Multi-format exports: `$DESIGN_DIR/{name}-{W}x{H}.png`
 
 ## Model Reference
 
-Full model registry with capabilities, pricing, and prompt tips: [references/models.md](references/models.md)
+Full model registry with aliases, Replicate IDs, cost and inputs: [references/models.md](references/models.md)
 
 ## Brand CSS Reference
 
@@ -221,10 +199,8 @@ Source of truth for colors and fonts: `brand.json`. Source of truth for the bran
 
 ## Voice and Style
 
-- Hyphens only (never em-dashes)
 - Product names spelled exactly as `.claude/rules/terminology.md` gives them
 - The brand's own background rule, as `brand-system.md` states it
-- Signal over noise - every element earns its place
 - The brand principles in `brand-system.md`, applied as written
 
 ## Sensitive sessions (SENSITIVE_MODE)
@@ -247,7 +223,6 @@ query goes external. This replaces the removed `secure-design` vault wrapper.
 - Never pass a bare cwd-relative data path to a Bash command; resolve `$DESIGN_DIR` / `$IMAGES_DIR` by name first
 - Never use MCP servers for design work
 - Never call external APIs besides Replicate, and web search/fetch for references (both after the sensitivity check above)
-- Never hardcode API tokens in any file
 - Never use a background the brand's `brand-system.md` rules out
 - Never skip brand CSS injection for HTML Studio designs
 - Never generate final images without confirming the brief first

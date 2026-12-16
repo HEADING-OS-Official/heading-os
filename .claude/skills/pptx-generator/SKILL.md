@@ -1,22 +1,9 @@
 ---
 name: pptx-generator
 x-heading-requires: ["documents"]   # F-7.1: optional-dependency extras this skill needs
-description: |
-  Generate and edit presentation slides as PPTX files. Also create LinkedIn carousels and manage reusable slide layouts.
-
-  Use when the user says:
-  - "create slides for [brand]" / "generate presentation for [brand]" / "make slides for [brand]"
-  - "create a carousel for [brand]" / "linkedin carousel" / "make a carousel about [topic]"
-  - "edit this pptx" / "update the slides" / "modify this presentation"
-  - "create a new layout" / "add a layout to the cookbook" / "make a [type] layout template"
-  - "edit the [name] layout" / "update the cookbook" / "improve the [name] template"
-  - a request to create or edit slides, a presentation, a carousel, a PPTX file, or a layout for a named brand
-
-  Creates .pptx files compatible with PowerPoint, Google Slides, and Keynote.
-  Creates PDF carousels for LinkedIn (square 1:1 format).
+description: "Generate and edit presentation slides as PPTX files for a named brand, create LinkedIn carousels as square PDFs, and manage the reusable slide layouts of the cookbook. Use when the user says \"create slides for [brand]\", \"make a presentation\", \"linkedin carousel\", \"edit this pptx\", \"create a new layout\" or \"update the cookbook\"."
 argument-hint: "[brand] [topic]"
 allowed-tools: "Bash(.venv/bin/python:*), Read"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -27,7 +14,7 @@ x-heading-capability:
     builds square LinkedIn carousels exported to PDF, and manages the reusable cookbook layouts.
   how: >
     Run /pptx-generator <brand> <topic>. Reads the brand config and cookbook layouts, presents a slide
-    plan, then generates in batches of 5 max and combines into one file in the brand's output directory.
+    plan, then generates in batches and combines into one file in the brand's output directory.
   when: >
     Use for editable branded decks, carousels, or layout work. For non-slide visuals use /design; for a
     quick markdown-driven internal deck use /marp.
@@ -66,17 +53,7 @@ Before you generate any visual, read `.claude/rules/visual-design-discipline.md`
 
 ## CRITICAL: Batch Generation Rules
 
-**NEVER generate more than 5 slides at once.**
-
-| Rule | Details |
-|------|---------|
-| Max slides per batch | **5** (can be 1, 2, 3, 4, or 5) |
-| After each batch | **STOP and validate output** |
-| Validation required | Check: no duplicate titles, proper spacing, correct colors |
-| Continue when | Validation passes |
-| **After ALL batches** | **COMBINE into single file and DELETE part files** |
-
-**CRITICAL: Always clean up part files after combining.** The user should only see ONE final PPTX file.
+Generate at most `generation.slides_per_batch` slides at once. Read that number from the brand's `config.json` in Step 1. If `config.json` has no such key, use 5. After each batch, stop and validate the output. After the last batch, combine the parts into one file and delete the part files.
 
 ---
 
@@ -171,7 +148,7 @@ For each `.py` file, read the first 40 lines to extract the `# /// layout` front
 - [ ] Logical flow from slide to slide
 - [ ] Appropriate layout for each content type
 - [ ] Content fits the chosen layout
-- [ ] Batches are logically grouped (5 slides max each)
+- [ ] Batches are logically grouped
 - [ ] **VARIETY CHECK: Content-slide used <25% of total slides**
 - [ ] **VARIETY CHECK: No more than 2-3 consecutive slides with same layout**
 - [ ] **VARIETY CHECK: Visual layouts (cards, stats, columns, hero) are 50%+ of slides**
@@ -222,7 +199,6 @@ Map brand.json values to layout placeholders:
 **Key rules (always apply):**
 - **Output lands in the DATA overlay, never the engine** -- resolve `$DECK_DIR` (`.venv/bin/python scripts/data-path.py path deck-outputs`/{brand}) before any heredoc and save there (see `references/generation-workflow.md` § Execution Methods). A bare `output/{brand}` resolves into the engine tree.
 - **Keep the `$DECK_DIR` line when you copy a cookbook layout.** Every template reads that variable and exits non-zero when it is unset. Do not replace it with a bare filename.
-- **Max 5 slides per batch** -- stop and validate after each
 - **EVERY slide MUST have background explicitly set** -- `slide.background.fill.solid()` + `slide.background.fill.fore_color.rgb = hex_to_rgb(BRAND_BG)` -- this prevents white slides on dark brands
 - **Combining batches also requires background setting** -- `add_slide()` defaults to white
 - **Use heredoc or this checkout's scratch directory** (`.venv/bin/python scripts/data-path.py scratch` prints it) -- never create Python files anywhere in the engine checkout
@@ -235,10 +211,10 @@ Map brand.json values to layout placeholders:
 
 This skill builds files locally and calls no external API itself. Before any
 of its text leaves the machine (an image prompt handed to /design or
-/flux-image, a web lookup for reference material), check session sensitivity:
+/image, a web lookup for reference material), check session sensitivity:
 
 ```bash
-python3 -c "from scripts.utils.sensitive import is_sensitive, sanitize_prompt_guidance; print(sanitize_prompt_guidance()) if is_sensitive() else None"
+.venv/bin/python -c "from scripts.utils.sensitive import is_sensitive, sanitize_prompt_guidance; print(sanitize_prompt_guidance()) if is_sensitive() else None"
 ```
 
 It prints guidance when sensitivity is not explicitly cleared, the fail-closed
@@ -265,7 +241,7 @@ itself stays local.
 - [ ] Read brand.json, config.json, brand markdown files
 - [ ] Read ALL cookbook layout frontmatters (`references/layout-guide.md`)
 - [ ] Create slide plan table -- check variety rules
-- [ ] Present plan, then generate (max 5 per batch)
+- [ ] Present plan, then generate in batches
 - [ ] Set background on EVERY slide -- validate after each batch
 - [ ] Combine batches, clean up part files (`references/generation-workflow.md`)
 

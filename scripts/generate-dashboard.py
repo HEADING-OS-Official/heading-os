@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -636,11 +636,10 @@ def _calendar_day(section):
             # panel where an absent row is the worst outcome: a meeting the
             # CEO does not know about costs more than a row that reads
             # oddly. The unparsed text stays in the cell so it is visible.
-            if raw_time:
-                print(f"[generate-dashboard] calendar row kept with an "
-                      f"unparsed Time {raw_time!r}", file=sys.stderr)
-                m["_block"] = _is_block(m)
-                rows.append(m)
+            print(f"[generate-dashboard] calendar row kept with an "
+                  f"unparsed Time {raw_time!r}", file=sys.stderr)
+            m["_block"] = _is_block(m)
+            rows.append(m)
             continue
         m["Time"] = clock.strftime("%H:%M")
         m["_block"] = _is_block(m)
@@ -918,8 +917,7 @@ def collect_freshness():
 
     Each entry carries `label` (how the page names it), the `Last verified`
     date and its age, and `edited`, the file's own modification date, so a
-    record edited after its last check says so. The market figures record is
-    JSON and carries no marker: its age is its modification date.
+    record edited after its last check says so.
     """
     files_to_check = [
         # The helpers above: each file has its own registry name, so no single
@@ -962,17 +960,9 @@ def collect_freshness():
         else:
             result.append({**entry, "date": None, "age": None, "health": "gray"})
 
-    figures = metric_readings_file()
-    if figures.exists():
-        edited = _edited(figures)
-        age = (_today() - edited).days if edited else None
-        result.append({"name": figures.name, "label": "market figures",
-                       "date": edited.isoformat() if edited else None, "age": age,
-                       "health": _freshness_band(age) if age is not None else "gray",
-                       "edited": edited})
-    else:
-        result.append({"name": "dashboard-figures", "label": "market figures", "date": None,
-                       "age": None, "health": "red", "edited": None, "missing": True})
+    # The market figures record is not tracked here (HOS-573): `collect_metrics`,
+    # its only reader, has no caller, so a missing file was a permanent red line
+    # for a record nothing on the page reads. Track it again when section 06 is drawn.
     return result
 
 
@@ -1266,6 +1256,10 @@ def collect_approvals():
 
 #: The tracker project whose untriaged issues the page lists.
 TRACKER_PROJECT = "HOS"
+#: The --limit the backlog list asks for; lific answers at most this many.
+#: MEASURED 2026-12-11, lific 3.0.0 (the list cap recorded beside
+#: LIFIC_MIN_VERSION in scripts/audit-rotation.py); not measured on 2.11.1.
+TRACKER_LIST_CAP = 500
 
 
 def _foreign_tracker(config):
@@ -1279,23 +1273,27 @@ def _foreign_tracker(config):
     `runtime:lific/state` (`database_path` in scripts/utils/install_lific.py);
     the tracker is read only when the config's `[database] path` is that file.
     Any doubt answers "not this folder's": a missing read is a quiet panel,
-    another folder's issues on screen are not.
+    another folder's issues on screen are not. The comparison is
+    `tracker_config_problem` of scripts/utils/dossier.py, shared with the
+    audit rotation, which refuses a `~` or relative path (HOS-595 review,
+    round 25).
     """
-    import tomllib
-    try:
-        conf = tomllib.loads(config.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return "tracker: not read (its config cannot be read)", f"{config}: {exc}"
-    database = conf.get("database")
-    configured = database.get("path") if isinstance(database, dict) else None
+    from scripts.utils.dossier import tracker_config_problem
+
     try:
         here = data_path("runtime:lific/state").parent / "lific.db"
     except DataPathError as exc:
         return "tracker: not read (demo data folder)", f"this data folder places no tracker ({exc})"
-    if not isinstance(configured, str) or Path(configured).resolve() != here.resolve():
-        return ("tracker: not read (demo data folder)",
-                f"the configured database {configured!r} is not this data folder's {here}")
-    return "", ""
+    # The helper raises on a config it cannot read or parse, or a path it
+    # cannot resolve; the handler sits here, at the call site (K008, HOS-595
+    # review, round 28).
+    try:
+        why = tracker_config_problem(config, here)
+    except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+        return "tracker: not read (its config cannot be read)", f"{config}: {exc}"
+    if why is None:
+        return "", ""
+    return "tracker: not read (demo data folder)", f"{why} (this data folder's tracker)"
 
 
 def collect_tracker():
@@ -1322,7 +1320,7 @@ def collect_tracker():
         return result
     try:
         proc = subprocess.run([lific, "--config", str(config), "issue", "list", "-p", TRACKER_PROJECT, "-s", "backlog",
-                               "--limit", "500", "--json"],
+                               "--limit", str(TRACKER_LIST_CAP), "--json"],
                               capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"[generate-dashboard] lific issue list failed ({exc})", file=sys.stderr)
@@ -1341,7 +1339,20 @@ def collect_tracker():
     result["available"] = True
     result["issues"] = sorted((i for i in issues if isinstance(i, dict)),
                               key=lambda i: str(i.get("identifier") or ""))
+    # A list at the cap holds at least that many, as `_shown_count` of
+    # scripts/lific-board.py marks it (HOS-595 review, round 28).
+    result["capped"] = len(issues) >= TRACKER_LIST_CAP
     return result
+
+
+def tracker_count(tracker: dict, n: int | None = None) -> str:
+    """How many tracker issues to show: `n` (default: all read), with "+" when the list hit its cap.
+
+    HOS-598: every place the page or the console shows the count reads it here,
+    so a list cut at TRACKER_LIST_CAP never shows as an exact number.
+    """
+    shown = len(tracker.get("issues", [])) if n is None else n
+    return f"{shown}+" if tracker.get("capped") else str(shown)
 
 
 def collect_capture_payoff():
@@ -1755,7 +1766,7 @@ def _tab(href, label, count, red=False, on=False):
 
 
 def build_topbar(tabs):
-    logo = f"{_CO_SHORT} &middot; Morning" if _CO_SHORT else "Morning"
+    logo = f"{esc(_CO_SHORT)} &middot; Morning" if _CO_SHORT else "Morning"
     first, rest = tabs[:7], tabs[7:]
     return (f'<header class="tb" id="top"><div class="logo">{logo}</div><nav>'
             + "".join(first) + '<span class="sep"></span>' + "".join(rest) + "</nav></header>")
@@ -2052,10 +2063,13 @@ def _mail_when(stamp):
     if not m:
         return _md_plain(stamp)
     try:
-        day = date.fromisoformat(m.group(1))
+        # HOS-566 S14.N1: the mail cache writes the Date text in UTC with no zone marker
+        when = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H:%M").replace(
+            tzinfo=timezone.utc).astimezone(get_default_tz())
     except ValueError:
         return _md_plain(stamp)
-    return m.group(2) if day == _today() else f"{day.strftime('%a')} {m.group(2)}"
+    hm = when.strftime("%H:%M")
+    return hm if when.date() == _today() else f"{when.strftime('%a')} {hm}"
 
 
 def unread_mail(emails):
@@ -2206,8 +2220,10 @@ def build_action(pipeline, crm, promises, mail_actions, approvals, tracker, fres
         inbox.append(_na_item("mail review"))
     if tracker.get("available"):
         issues = sorted(tracker["issues"], key=_issue_number)
-        more = f"and {len(issues) - ACTION_ITEMS} more" if len(issues) > ACTION_ITEMS else ""
-        inbox.append(_item(len(issues), "tracker issues to triage",
+        more = (f"and {tracker_count(tracker, len(issues) - ACTION_ITEMS)} more"
+                if len(issues) > ACTION_ITEMS else "")
+        count = tracker_count(tracker)
+        inbox.append(_item(count, "tracker issues to triage",
                            [_short_title(i.get("title")) for i in issues[:ACTION_ITEMS]], more=more))
     elif tracker.get("note"):
         inbox.append(f'<div class="it quiet"><div class="hd"><b>-</b><span>{esc(tracker["note"])}'
@@ -2418,7 +2434,7 @@ def generate_html(crm, pipeline, calendar, emails, strategy, freshness, hiring, 
         _tab("#company", "Hiring", f"{hiring.get('total', 0)} open" if hiring.get("available") else "?"),
         _tab("#company", "Content", f"{li_n} of {LINKEDIN_TARGET}" if li_known else "?",
              red=li_known and li_n < LINKEDIN_TARGET),
-        _tab("#action-inbox", "Tracker", len(tracker.get("issues", [])) if tracker.get("available") else "?"),
+        _tab("#action-inbox", "Tracker", tracker_count(tracker) if tracker.get("available") else "?"),
         _tab("#company", "Heading check", quarter.group(0) if quarter else "-", red=bool(past)),
         _tab("#action-records", "Data freshness", fresh_txt, red=bool(stale or unreadable)),
     ]
@@ -2485,7 +2501,7 @@ def main():
     crm = collect_crm_health()
     # Four buckets, four numbers.
     print(f"  CRM: {crm['total']} contacts ({len(crm['red'])} red, {len(crm['yellow'])} yellow, "
-          f"{len(crm['green'])} green, {len(crm['gray'])} unreadable)")
+          f"{len(crm['green'])} green, {len(crm['gray'])} paused)")
 
     pipeline = collect_pipeline()
     print(f"  Pipeline: {pipeline['total_deals']} deals, {pipeline['total_investors']} investors, {pipeline['total_partnerships']} partnerships")
@@ -2531,7 +2547,7 @@ def main():
                                   else NOT_AVAILABLE))
 
     tracker = collect_tracker()
-    print("  " + (f"Tracker: {len(tracker['issues'])} at backlog" if tracker["available"]
+    print("  " + (f"Tracker: {tracker_count(tracker)} at backlog" if tracker["available"]
                   else tracker.get("note") or f"Tracker: {NOT_AVAILABLE}"))
 
     capture_payoff = collect_capture_payoff()

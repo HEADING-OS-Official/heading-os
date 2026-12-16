@@ -495,12 +495,34 @@ Then: {Path(__file__).name} unblind --run {run}""")
         return 0
     _engine()
     from scripts.utils.proxy_transport import call_model
+    from scripts.utils import remote_models
+    # The Kimi judge is the first id of `benchmarks.hindsight-model-bench` in
+    # the remote models file (HOS-609); no model id is written here.
+    listed = remote_models.section("benchmarks").get("hindsight-model-bench", [])
+    if not isinstance(listed, list):
+        # A scalar or an explicit null is refused, never iterated (review
+        # round 1, 1:5; round 2, 2:3).
+        print(f"no judge: benchmarks.hindsight-model-bench in {remote_models.config_path()} is not a list",
+              file=sys.stderr)
+        return 3
+    # The judge is the FIRST entry: an empty one is no judge, never a reason
+    # to promote the next candidate (review round 2, 2:4).
+    judges = listed[:1] if listed and isinstance(listed[0], str) and listed[0] else []
+    if not judges:
+        print(f"no judge: benchmarks.hindsight-model-bench in {remote_models.config_path()} lists no id",
+              file=sys.stderr)
+        return 3
+    try:
+        remote_models.assert_trusted(judges[0], route="proxy")
+    except remote_models.UntrustedModel as exc:
+        print(f"no judge: {exc.reason}", file=sys.stderr)
+        return 3
     parts = [(run / "judge-instructions.md").read_text(encoding="utf-8")]
     if extraction.is_file():
         parts.append("=== extraction-system-prompt.md ===\n" + extraction.read_text(encoding="utf-8"))
     parts += ["=== PACKET ===\n" + (run / "judge-packet.md").read_text(encoding="utf-8"),
               f"Now output the {n} JSON lines."]
-    raw = call_model("k3", "\n\n".join(parts), temperature=0.2, max_tokens=16384, timeout=900,
+    raw = call_model(judges[0], "\n\n".join(parts), temperature=0.2, max_tokens=16384, timeout=900,
                      reasoning_effort="high")
     write_text(run / "verdicts-kimi.raw", raw)
     verdicts = parse_verdicts(raw)
@@ -698,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--seed", type=int)
     k.add_argument("--samples")
 
-    j = sub.add_parser("judge", help="Kimi K3 judge, or the brief for a Claude subagent")
+    j = sub.add_parser("judge", help="the Kimi judge, or the brief for a Claude subagent")
     j.add_argument("--run", required=True)
     j.add_argument("--judge", choices=("kimi", "claude"), required=True)
 

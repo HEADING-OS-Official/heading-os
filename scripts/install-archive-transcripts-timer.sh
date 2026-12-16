@@ -99,16 +99,9 @@ for unit in archive-transcripts.service archive-transcripts.timer; do
         "$WORKSPACE" "$PYTHON" "$TZ_VALUE"
 done
 
-# Validate the RENDERED calendar expression before enabling, so a too-old systemd
-# that rejects a timezone suffix fails here with an explanation rather than
-# opaquely at enable time.
-RENDERED_CAL="$(grep -m1 '^OnCalendar=' "$DEST_DIR/archive-transcripts.timer" | sed 's|^OnCalendar=||')"
-if ! systemd-analyze calendar "$RENDERED_CAL" >/dev/null 2>&1; then
-    echo "[warn] this systemd rejects the calendar expression: $RENDERED_CAL" >&2
-    echo "       Drop the trailing timezone from $DEST_DIR/archive-transcripts.timer and set" >&2
-    echo "       the host timezone to ${TZ_VALUE}, then re-run." >&2
-    exit 6
-fi
+# Check the rendered calendar before enabling; on a rejection the helper
+# prints the drop-in and the remaining steps, and exits 6.
+calendar_or_advise "$DEST_DIR/archive-transcripts.timer" "$TZ_VALUE" archive-transcripts.timer
 
 systemctl --user daemon-reload
 systemctl --user enable --now archive-transcripts.timer

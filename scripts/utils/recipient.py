@@ -44,10 +44,11 @@ from __future__ import annotations
 import re
 
 # Shaped like an address: one `@`, no whitespace, no address-list or
-# display-name punctuation, and a dotted domain ending in letters. Angle
+# display-name punctuation, and a dotted domain ending in letters of any script
+# or in a punycode label (`xn--...`), the unusual TLDs the docstring keeps. Angle
 # brackets are refused rather than unwrapped: `<a@b.com>` in a card's `to` field
 # means a template was never filled, not that a display name needs stripping.
-_ADDR = re.compile(r"^[^@\s<>,;:\"\\]+@[^@\s<>,;:\"\\]+\.[A-Za-z]{2,}$")
+_ADDR = re.compile(r"^[^@\s<>,;:\"\\]+@[^@\s<>,;:\"\\]+\.(?:[^\W\d_]{2,}|xn--[A-Za-z0-9-]+)$")
 
 # RFC 2606 section 3 reserved documentation domains, plus the `.example` TLD
 # from RFC 6761. These are the addresses that templates and drafting tools emit

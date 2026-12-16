@@ -851,6 +851,10 @@ def _harvest_contact_frontmatter(data_root: Path, tokens: dict[str, str]) -> Non
         # fail-open this file's `build_denylist` comment already records as a
         # past defect.
         #
+        # Since HOS-526 (2026-12-08) `scripts/content-guard.py` REFUSES on
+        # `degraded` while the overlay is present instead of skipping. Raising
+        # here would then block every commit over one card, so the print stays.
+        #
         # A record reaching this line after the splitter fix has an opening
         # fence with no close, or no fence at all. Say which files, so the
         # operator can fix the record instead of the gate.
@@ -878,17 +882,19 @@ def _data_config_files(data_root: Path) -> dict[str, Path]:
     """
     legacy = data_root / "config"
     found: dict[str, Path] = {}
-    from scripts.utils.data_path import DataPathError, data_path
-    try:
-        configs = data_path("data-config", data_root=data_root)
-        if configs.is_dir():
-            for path in configs.iterdir():
-                if path.is_file():
-                    found.setdefault(path.name, path)
-    except DataPathError as exc:
-        print(f"content-denylist: the registry name 'data-config' did not "
-              f"resolve ({type(exc).__name__}: {exc}); the legacy directory "
-              f"answered alone.", file=sys.stderr)
+    from scripts.utils.data_path import data_path
+    # No local `except` since HOS-526 (2026-12-08): fails closed, as
+    # `_contact_records` says why. A `DataPathError` here was caught and
+    # printed, the legacy directory answered alone, and on a tree with no
+    # legacy directory the curated list and the config e-mails left the token
+    # set with `degraded` still False. It now reaches `build_denylist`, which
+    # sets `degraded` and prints the cause, and the content gate and the push
+    # wall refuse on that while the overlay is present.
+    configs = data_path("data-config", data_root=data_root)
+    if configs.is_dir():
+        for path in configs.iterdir():
+            if path.is_file():
+                found.setdefault(path.name, path)
     if legacy.is_dir():
         for f in legacy.iterdir():
             if f.is_file():
@@ -1203,8 +1209,12 @@ def build_denylist(data_root: Path | None, curated_path: Path | None = None,
         # overlay); skipped." and exits 0. So a malformed
         # `config/content-denylist.yaml` on the operator's own machine switched
         # off the only content-leak layer while blaming an absent overlay.
+        # Since HOS-526 (2026-12-08) `scripts/content-guard.py` REFUSES on
+        # `degraded` while the overlay directory is present; it skips only
+        # when there is no overlay.
         print(f"content-denylist: harvest failed ({type(exc).__name__}: {exc}); "
-              f"the denylist is INCOMPLETE and the content gate will skip.",
+              f"the denylist is INCOMPLETE and the content gate refuses while "
+              f"the overlay is present.",
               file=sys.stderr)
         # The tokens harvested BEFORE the failure are kept on purpose. Clearing
         # them was tried and reverted: `egress_proof` already refuses on

@@ -114,7 +114,19 @@ def pytest_runtest_teardown(item, nextitem):
     new-style wrapper to replace the hook's result: pytest records it as the
     item's own teardown error, so the summary line names the leaker.
     """
-    result = yield
+    try:
+        result = yield
+    except BaseException as exc:
+        # A fixture teardown raised: still restore, and say on that error what
+        # this test left changed.
+        before = item.stash.get(_SYS_PATH_BEFORE_ITEM, None)
+        if before is not None and sys.path[:] != before:
+            added, removed = membership_drift(before, sys.path[:])
+            sys.path[:] = before
+            if added or removed:
+                exc.add_note(f"{item.nodeid} also left sys.path changed (added={added}, "
+                             f"removed={removed}); restored")
+        raise
     before = item.stash.get(_SYS_PATH_BEFORE_ITEM, None)
     if before is None:
         return result

@@ -12,7 +12,6 @@ description: >
   clear NotebookLM context (could be /yt-pulse).
 argument-hint: "[status|create|add|query|audio|research|report|describe|download] [args]"
 allowed-tools: "Read, Write, Bash(nlm:*), Bash(.venv/bin/python:*), Glob"
-model: haiku
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -42,16 +41,7 @@ x-heading-routing:
 ---
 # NotebookLM Integration
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 CLI wrapper for Google NotebookLM via `notebooklm-mcp-cli`. Creates topic notebooks, ingests sources, queries with grounded citations, generates audio overviews, runs research discovery, and bridges to Odin for knowledge ingestion.
 
@@ -173,10 +163,11 @@ Filename pattern across all modes: `YYYY-MM-DD-<slug>.<ext>` where `<slug>` is k
 5. **Never auto-upgrade the CLI.** Upgrades are manual and tested.
 6. **Never invoke Odin/ZK directly.** Suggest handoffs. Let the CEO approve. Claude routes to the downstream skill.
 7. **Never use the MCP server.** This skill uses CLI only. Do not add `notebooklm-mcp` to Claude Code settings or MCP config.
+8. **Never add a data-repository file unless the operator names it.** `add` uploads the file to Google NotebookLM, a service outside the workspace.
 
 ## Voice Rules
 
-- Single hyphens `-` in prose, never double dashes
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 - Product names exactly as the company writes them
 - The company's own terms per `.claude/rules/terminology.md`
 - Language matches the user's language (Russian question = Russian output)

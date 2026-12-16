@@ -281,6 +281,7 @@ def check_stale_files(project_dir):
         if not fname.endswith(".md"):
             continue
         fpath = os.path.join(context_dir, fname)
+        dated = False
         try:
             with open(fpath, "r", encoding="utf-8") as f:
                 for line in f:
@@ -297,6 +298,7 @@ def check_stale_files(project_dir):
                             try:
                                 d = datetime.strptime(token, "%Y-%m-%d").replace(tzinfo=datetime.now().astimezone().tzinfo)
                                 days_old = (datetime.now().astimezone() - d).days
+                                dated = True
                                 if d < crit_threshold:
                                     stale.append((fname, days_old, "CRITICAL"))
                                 elif d < warn_threshold:
@@ -308,6 +310,9 @@ def check_stale_files(project_dir):
         except Exception as e:
             print(f"[session-start] check_stale_files error reading {fname}: {e}", file=sys.stderr)
             continue
+        if not dated:
+            # No date to judge is "could not look", never "fresh".
+            stale.append((f"{fname}: no YYYY-MM-DD Last verified date", 0, "NOT_CHECKED"))
     return stale
 
 
@@ -1046,6 +1051,28 @@ def main():
     if not isinstance(project_dir, str) or not project_dir:
         project_dir = os.getcwd()
     workspace_root = Path(project_dir)
+
+    # A session opened in a subfolder still checks its checkout (HOS-566): the
+    # root is the nearest folder at or above `cwd` that is an engine tree.
+    def _import_paths():
+        from scripts.utils.paths import is_engine_tree
+        return is_engine_tree
+
+    is_engine_tree = _load_engine_module(
+        "scripts/utils/paths.py", "paths", _import_paths,
+        "the checkout checks run against the session folder")
+    if is_engine_tree is not None:
+        try:
+            found = next((d for d in [workspace_root, *workspace_root.parents]
+                          if is_engine_tree(d)), None)
+        except OSError as exc:   # a folder above that cannot be searched
+            print(f"session-start: checkout search failed ({exc})", file=sys.stderr)
+            found = None
+        if found is not None:
+            workspace_root, project_dir = found, str(found)
+        else:
+            print("session-start: no engine checkout at or above the session folder; "
+                  "the checkout checks ran against the session folder", file=sys.stderr)
     alerts = []
 
     yard_alert = check_yard_bootstrap(workspace_root)

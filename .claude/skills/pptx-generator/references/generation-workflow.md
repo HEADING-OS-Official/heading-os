@@ -8,9 +8,9 @@ Consumed by: `.claude/skills/pptx-generator/SKILL.md`, section "Step 5: Generate
 
 ## Batch Generation Rules
 
-**MAXIMUM 5 SLIDES PER BATCH. This is a hard limit.**
+**The batch limit is the one `SKILL.md` § CRITICAL: Batch Generation Rules sets. This is a hard limit.**
 
-1. Generate 1-5 slides in a single PPTX file
+1. Generate one batch of slides in a single PPTX file
 2. **STOP and review the output** before generating more
 3. Only after validation passes, continue with the next batch
 4. Repeat until all slides are generated

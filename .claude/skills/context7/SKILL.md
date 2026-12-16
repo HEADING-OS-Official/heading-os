@@ -1,6 +1,6 @@
 ---
 name: context7
-description: Fetch up-to-date, version-specific library documentation from Context7 for accurate API references, code examples, and usage patterns. Use when working with any library or framework and you need current documentation instead of relying on training data. Trigger when the user says "context7", "/context7", "look up docs for [library]", "get documentation for [library]", or when you need to validate code against current library APIs. Also use when writing code against an external library whose current API you have not verified.
+description: "Fetch current, version-specific library documentation from Context7 through scripts/context7.py. Typed command only."
 disable-model-invocation: true
 metadata:
   author: Misha Hanin
@@ -27,8 +27,6 @@ x-heading-routing:
 # Context7 - Library Documentation
 
 Fetch live, version-specific documentation for any library or framework via the Context7 REST API. Returns authoritative docs formatted for LLM consumption.
-
-> **Naming note.** A user-level Claude Code plugin also exposes a skill called `context7:context7` (namespaced form). When the user types `/context7` without the namespace, the local skill in this file wins per Claude Code's bare-name lookup precedence (local > plugin). To force the plugin variant, type the namespaced form explicitly. Both skills do similar things; the local one uses the workspace's own CONTEXT7_API_KEY and `scripts/context7.py`, the plugin uses its own MCP-style backend.
 
 ## Prerequisites
 

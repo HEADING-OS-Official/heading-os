@@ -1,9 +1,9 @@
 # Learning Record Format
 
 Consumed by: `/teach` (`.claude/skills/teach/SKILL.md`). Reproduced from `mattpocock/skills` (MIT License, Copyright (c) 2026 Matt Pocock); course files live under the registry name `teach-courses`, never in the current directory.
-Last Updated: 2026-10-28
+Last Updated: 2026-12-07
 
-Learning records live in `./learning-records/` and use sequential numbering: `0001-slug.md`, `0002-slug.md`, etc. Create the directory lazily: only when the first record is written.
+Learning records live in `learning-records/` inside the course directory and use sequential numbering: `0001-slug.md`, `0002-slug.md`, etc. `scripts/teach.py init` creates the directory with the course.
 
 They are the teaching equivalent of ADRs: they capture non-obvious lessons, key insights, and stated prior knowledge that will steer future sessions. They are used to calculate the zone of proximal development.
 
@@ -27,7 +27,7 @@ Only include these when they add genuine value. Most records won't need them.
 
 ## Numbering
 
-Scan `./learning-records/` for the highest existing number and increment by one.
+Take the next number from `.venv/bin/python scripts/teach.py next <course> learning-records`.
 
 ## When to write a learning record
 

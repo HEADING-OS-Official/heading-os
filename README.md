@@ -75,7 +75,7 @@ Each scenario below is a command you type, or the same request in your own words
 | Forty replies to write, each one needing the right tone. | Point it at a message and get a reply drafted in your voice, which reads what the sender actually wants and answers that. You edit, approve, and it goes. |
 
 ```text
-/email-respond keep it short, offer two slots next week
+/email-draft reply keep it short, offer two slots next week
 ```
 
 ### 4. Know a company before you reply to it
@@ -96,7 +96,7 @@ Each scenario below is a command you type, or the same request in your own words
 
 ```text
 /email-draft Dana Whitfield, confirm renewal terms and next steps
-/follow-up Dana Whitfield, after today's renewal meeting
+/email-draft follow-up Dana Whitfield, after today's renewal meeting
 ```
 
 ```mermaid
@@ -142,7 +142,7 @@ sequenceDiagram
 /weekly-review
 ```
 
-There is more inside, including LinkedIn posts in your voice, event debriefs, negotiation coaching, presentations and a searchable memory of everything you have worked on. Type `/next` at any time and it suggests the sensible next step.
+There is more inside, including LinkedIn posts in your voice, negotiation coaching, presentations and a searchable memory of everything you have worked on. Type `/next` at any time and it suggests the sensible next step.
 
 ## A day with HEADING OS
 
@@ -177,7 +177,7 @@ Assistant:  Brief ready. Dana joined as CFO in March and has asked twice about
 
 **15:00, a new name.** A company you have never heard of asks for a call. `/osint` returns who owns it, what it does and whether it competes with you, each claim with its source.
 
-**17:30, after the meeting.** `/follow-up Dana Whitfield` drafts the thank-you with the price sheet you promised. You read it and send it.
+**17:30, after the meeting.** `/email-draft follow-up Dana Whitfield` drafts the thank-you with the price sheet you promised. You read it and send it.
 
 **Friday.** `/weekly-review` turns the week into two pages you can act on next Monday.
 
@@ -268,7 +268,7 @@ It drafts, you decide. Nothing goes out without your approval, and research arri
 ## Status
 
 <!-- version: set from pyproject.toml by the official build; checked by scripts/check-version-sync.py -->
-`v3.5.0`, HEADING OS 3.5. The engine and data separation and the security model are stable. Versions follow Semantic Versioning: an incompatible change raises the major number.
+`v4.0.0`, HEADING OS 4.0. The engine and data separation and the security model are stable. Versions follow Semantic Versioning: an incompatible change raises the major number.
 
 ## Support, contributing and contact
 

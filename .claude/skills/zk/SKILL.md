@@ -9,7 +9,6 @@ description: >
   from other skills into durable knowledge.
 argument-hint: "[add|enrich|find|connect|distill|garden|stats|brief] [target]"
 allowed-tools: "Read, Write, Edit, Glob, Grep, Bash(.venv/bin/python:*), WebSearch, WebFetch"
-model: sonnet
 metadata:
   author: Misha Hanin
   email: misha.hanin@headingos.com
@@ -35,16 +34,7 @@ x-heading-routing:
   router: auto
 ---
 
-**Data addresses.** Resources in the data repository are named here by their
-logical name, never by a path. Resolve the name before the file operation and
-use what it prints:
-
-    .venv/bin/python scripts/data-path.py path <name>
-
-Use `read <name>` for a source that may legitimately be absent, and
-`read --required <name>` for one whose absence is a defect. An unknown name
-refuses; it never resolves to a plausible directory, and a path written out
-here goes stale the day the directory moves.
+**Data addresses.** A name in backticks is a logical name, never a path. Resolve it with `.venv/bin/python scripts/data-path.py path <name>` before the file operation.
 
 # Zettelkasten Knowledge Base
 
@@ -95,7 +85,7 @@ enrichment rules. The table names only the command lines and the approval gates.
 - **Wiki-links**: `[[ID|Label]]` format for Zettlr graph compatibility
 - **Cross-references**: cite a data-repository file by its logical name in backticks (e.g., `crm-contact` with person=victor-stein), and an engine file by its path in backticks
 - **Validation**: Run `.venv/bin/python scripts/sanitize-text.py <note> --scan` on every generated note and report what it found, per `.claude/rules/hidden-chars.md`. Never pre-write the word "clean".
-- **Hyphens only** (-) never em-dashes
+- No em-dash and no `--` as punctuation in prose you write. Restructure the sentence, and never put a single hyphen in their place. Quoted text keeps its own dashes (`.claude/rules/voice.md`).
 
 ## Rules
 

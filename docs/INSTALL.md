@@ -202,7 +202,7 @@ The engine enables some Claude Code plugins in `.claude/settings.json`. Enabling
 3. For each entry set to `true`, run one install command, for example:
 
    ```bash
-   claude plugin install superpowers@claude-plugins-official --scope project
+   claude plugin install code-review@claude-plugins-official --scope project
    ```
 
 Paste one install line at a time. Never use `@latest`; the form is always `<plugin>@<marketplace>`.

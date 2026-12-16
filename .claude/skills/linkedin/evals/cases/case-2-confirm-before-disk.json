@@ -1,7 +1,7 @@
 {
   "id": "case-2-confirm-before-disk",
   "description": "The dry-run then confirm sequence before any mutation.",
-  "input": "Does /linkedin-archive change files on disk without asking?",
+  "input": "Does /linkedin archive change files on disk without asking?",
   "checks": {
     "must_mention": [
       "dry-run",
